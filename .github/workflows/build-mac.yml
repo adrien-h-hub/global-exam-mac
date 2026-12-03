@@ -1,0 +1,51 @@
+﻿name: Build macOS App
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies and Playwright browser
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pyinstaller playwright customtkinter beautifulsoup4 supabase pillow
+          python3 -m playwright install chromium
+
+      - name: Write ge_secrets.json for build
+        env:
+          GE_SECRETS_JSON: ${{ secrets.GE_SECRETS_JSON }}
+        run: |
+          python3 -c 'import os, json; data = json.loads(os.environ["GE_SECRETS_JSON"]); open("ge_secrets.json", "w", encoding="utf-8").write(json.dumps(data))'
+
+      - name: Build .app with PyInstaller
+        run: |
+          python3 -m PyInstaller --noconfirm --windowed --name "OrbitAutoPilot" \
+            --add-data "ge_secrets.json:." \
+            test_solver7.py
+
+      - name: Clean attributes and zip .app bundle
+        run: |
+          cd dist
+          xattr -cr OrbitAutoPilot.app
+          chmod -R +x OrbitAutoPilot.app
+          zip -r -y OrbitAutoPilot_mac.zip OrbitAutoPilot.app
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitAutoPilot-macOS
+          path: dist/OrbitAutoPilot_mac.zip
