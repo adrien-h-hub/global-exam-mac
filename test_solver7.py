@@ -8,6 +8,7 @@ import threading
 import uuid
 import base64
 import time
+import platform
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import customtkinter as ctk
@@ -17,6 +18,7 @@ from supabase import create_client, Client
 
 CURRENT_VERSION = "3.4.7"
 HWID_RAW = str(uuid.getnode())
+IS_MAC = platform.system() == "Darwin"
 
 # Resolve absolute directory where the executable/script resides to prevent path bugs
 if getattr(sys, 'frozen', False):
@@ -24,24 +26,39 @@ if getattr(sys, 'frozen', False):
 else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
-KEYSTORE_PATH = os.path.join(APP_DIR, "ge_keystore.json")
-PROFILE_DIR = os.path.join(APP_DIR, "bot_browser_profile")
+# Use a guaranteed writable user data directory on macOS to avoid AppTranslocation read-only errors
+if IS_MAC:
+    DATA_DIR = os.path.expanduser("~/Library/Application Support/OrbitAutoPilot")
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+    except OSError:
+        DATA_DIR = "/tmp/OrbitAutoPilot"
+        os.makedirs(DATA_DIR, exist_ok=True)
+else:
+    DATA_DIR = APP_DIR
+
+KEYSTORE_PATH = os.path.join(DATA_DIR, "ge_keystore.json")
+PROFILE_DIR = os.path.join(DATA_DIR, "bot_browser_profile")
 
 # =====================================================================
 # SECURITY & ENCRYPTION PROTOCOLS (SELF-HEALING KEYSTORE)
 # =====================================================================
 def secure_encrypt(data_str):
-    if not data_str: return ""
+    if not data_str:
+        return ""
     encoded = ''.join(chr(ord(c) ^ ord(HWID_RAW[i % len(HWID_RAW)])) for i, c in enumerate(data_str))
     return base64.b64encode(encoded.encode('utf-8')).decode('utf-8')
 
+
 def secure_decrypt(b64_str):
-    if not b64_str: return ""
+    if not b64_str:
+        return ""
     try:
         decoded = base64.b64decode(b64_str.encode('utf-8')).decode('utf-8')
         return ''.join(chr(ord(c) ^ ord(HWID_RAW[i % len(HWID_RAW)])) for i, c in enumerate(decoded))
     except Exception:
         return ""
+
 
 def load_keystore():
     if os.path.exists(KEYSTORE_PATH):
@@ -61,8 +78,10 @@ def load_keystore():
             return "", ""
     return "", ""
 
+
 def save_keystore(username, license_key):
     try:
+        os.makedirs(os.path.dirname(KEYSTORE_PATH), exist_ok=True)
         with open(KEYSTORE_PATH, "w", encoding="utf-8") as f:
             json.dump({
                 "u": secure_encrypt(username.strip()),
@@ -71,11 +90,13 @@ def save_keystore(username, license_key):
     except Exception:
         pass
 
+
 # =====================================================================
 # GLOBAL CONFIGURATION
 # =====================================================================
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
+
 
 # =====================================================================
 # PLAYWRIGHT ENGINE CONTROLLER
@@ -96,7 +117,7 @@ class BotController:
         self.target_activities = 5
         self.target_accuracy = 85
         self.time_per_activity_mins = 15
-        self.authorized_email = "" 
+        self.authorized_email = ""
         self.auto_chain = True
 
         self.loop = None
@@ -194,9 +215,11 @@ class BotController:
         while elapsed < timeout:
             await asyncio.sleep(step)
             elapsed += step
-            if "/result" in self.page.url: return True
+            if "/result" in self.page.url:
+                return True
             live = await self.extract_initial_props()
-            if live and "examPart" in live: self.current_props = live
+            if live and "examPart" in live:
+                self.current_props = live
             new_id = self.current_props.get("examPart", {}).get("data", {}).get("id") if self.current_props else None
             if new_id and new_id != old_part_id:
                 await asyncio.sleep(0.8)
@@ -205,7 +228,8 @@ class BotController:
 
     @staticmethod
     def clean_text(val):
-        if not val: return ""
+        if not val:
+            return ""
         text = re.sub(r"<[^>]+>", "", str(val))
         text = text.replace("’", "'").replace("‘", "'").replace("\u00a0", " ")
         return re.sub(r"\s+", " ", text).strip()
@@ -221,68 +245,84 @@ class BotController:
         for key in ["name", "value", "content", "label"]:
             val = str(ans_dict.get(key) or "")
             match = re.search(r'<img[^>]+src=["\']([^"\']+)["\']', val, re.IGNORECASE)
-            if match: raw_sources.append(match.group(1))
+            if match:
+                raw_sources.append(match.group(1))
 
         for key in ["image", "media", "illustration", "picture", "file", "url", "src"]:
             item = ans_dict.get(key)
-            if isinstance(item, str) and item: raw_sources.append(item)
+            if isinstance(item, str) and item:
+                raw_sources.append(item)
             elif isinstance(item, dict):
                 for subkey in ["url", "src", "path", "original_url", "file_name", "name"]:
-                    if isinstance(item.get(subkey), str) and item.get(subkey): raw_sources.append(item[subkey])
+                    if isinstance(item.get(subkey), str) and item.get(subkey):
+                        raw_sources.append(item[subkey])
                 if isinstance(item.get("data"), dict):
                     for subkey in ["url", "src", "path", "file_name"]:
-                        if isinstance(item["data"].get(subkey), str): raw_sources.append(item["data"][subkey])
+                        if isinstance(item["data"].get(subkey), str):
+                            raw_sources.append(item["data"][subkey])
 
         for src in raw_sources:
             parsed_path = urlparse(src).path
             filename = parsed_path.split("/")[-1]
-            if filename: return filename
+            if filename:
+                return filename
         return None
 
     def extract_answer_objects(self, q, sabotage=False):
         answers = q.get("exam_answers", [])
         if not answers:
             direct = self.clean_text(q.get("answer") or q.get("solution") or q.get("right_answer"))
-            if sabotage and direct: direct = direct + "x"
+            if sabotage and direct:
+                direct = direct + "x"
             return [{"text": direct, "id": None, "index": 0, "img_slug": None}] if direct else []
 
         indexed = []
         for idx, a in enumerate(answers):
             raw_text = a.get("name") or a.get("value") or a.get("content") or a.get("label") or ""
             indexed.append({
-                "raw": a, "index": idx, "id": a.get("id"),
-                "text": self.clean_text(raw_text), "img_slug": self.extract_image_slug(a),
-                "is_right": self.is_right_flag(a), "order": a.get("order") if a.get("order") is not None else a.get("position")
+                "raw": a,
+                "index": idx,
+                "id": a.get("id"),
+                "text": self.clean_text(raw_text),
+                "img_slug": self.extract_image_slug(a),
+                "is_right": self.is_right_flag(a),
+                "order": a.get("order") if a.get("order") is not None else a.get("position")
             })
 
         if any(item["order"] is not None for item in indexed):
             sorted_ans = sorted(indexed, key=lambda x: x["order"] if x["order"] is not None else 999)
             if any(item["is_right"] for item in sorted_ans):
                 sorted_ans = [item for item in sorted_ans if item["is_right"]]
-            if sabotage and len(sorted_ans) >= 2: return list(reversed(sorted_ans))
+            if sabotage and len(sorted_ans) >= 2:
+                return list(reversed(sorted_ans))
             return sorted_ans
 
         right = [item for item in indexed if item["is_right"]]
         wrong = [item for item in indexed if not item["is_right"]]
 
         if sabotage:
-            if wrong: return [random.choice(wrong)]
+            if wrong:
+                return [random.choice(wrong)]
             elif len(right) == 1 and right[0]["text"]:
                 mutated = dict(right[0])
                 if " " in mutated["text"]:
                     words = mutated["text"].split()
                     words.reverse()
                     mutated["text"] = " ".join(words)
-                else: mutated["text"] = mutated["text"] + "s"
+                else:
+                    mutated["text"] = mutated["text"] + "s"
                 return [mutated]
 
-        if right: return right
-        if sabotage and len(indexed) >= 2: return list(reversed(indexed))
+        if right:
+            return right
+        if sabotage and len(indexed) >= 2:
+            return list(reversed(indexed))
         return indexed
 
     async def real_click_word_on_screen(self, target_text):
-        if not target_text: return False
-        
+        if not target_text:
+            return False
+
         for attempt in range(2):
             coords = await self.page.evaluate(
                 """(word) => {
@@ -330,7 +370,8 @@ class BotController:
                     clickTarget.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
                     const finalRect = best.el.getBoundingClientRect();
                     return { x: finalRect.left + finalRect.width / 2, y: finalRect.top + finalRect.height / 2 };
-                }""", target_text
+                }""",
+                target_text
             )
 
             if coords:
@@ -343,7 +384,7 @@ class BotController:
                 await self.page.mouse.up()
                 await asyncio.sleep(0.42)
                 return True
-            
+
             if attempt == 0:
                 try:
                     await self.page.evaluate("() => document.querySelectorAll('[data-bot-used]').forEach(el => delete el.dataset.botUsed)")
@@ -418,7 +459,8 @@ class BotController:
                 target.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
                 const r = target.getBoundingClientRect();
                 return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-            }""", q_idx
+            }""",
+            q_idx
         )
         if slot_coords:
             await asyncio.sleep(0.15)
@@ -430,27 +472,33 @@ class BotController:
     async def try_type_into_input(self, ans_text, q_idx=0):
         inputs = self.page.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='submit']):not([type='button']):visible, textarea:visible, [contenteditable='true']:visible")
         count = await inputs.count()
-        if count == 0: return False
+        if count == 0:
+            return False
 
         target_input = None
         for i in range(count):
             candidate = inputs.nth(i)
-            try: val = await candidate.input_value()
-            except Exception: val = await candidate.inner_text()
+            try:
+                val = await candidate.input_value()
+            except Exception:
+                val = await candidate.inner_text()
             if not val.strip():
                 target_input = candidate
                 break
 
-        if target_input is None: target_input = inputs.nth(q_idx) if count > q_idx else inputs.first
+        if target_input is None:
+            target_input = inputs.nth(q_idx) if count > q_idx else inputs.first
         await target_input.evaluate("el => el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' })")
         await asyncio.sleep(0.15)
         box = await target_input.bounding_box()
-        if not box: return False
+        if not box:
+            return False
 
         self.log(f"   [KEYBOARD TYPE] -> '{ans_text}'")
         await self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         await asyncio.sleep(0.15)
-        await self.page.keyboard.press("Control+A")
+        select_all_shortcut = "Meta+A" if IS_MAC else "Control+A"
+        await self.page.keyboard.press(select_all_shortcut)
         await self.page.keyboard.press("Backspace")
         await self.page.keyboard.type(ans_text, delay=28)
         await asyncio.sleep(0.15)
@@ -461,7 +509,8 @@ class BotController:
     async def try_native_select(self, ans_text, q_idx=0):
         selects = self.page.locator("select:visible")
         count = await selects.count()
-        if count == 0: return False
+        if count == 0:
+            return False
         target_select = selects.nth(q_idx) if count > q_idx else selects.first
         await target_select.evaluate("el => el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' })")
         await asyncio.sleep(0.15)
@@ -469,7 +518,8 @@ class BotController:
             await target_select.select_option(label=ans_text)
             await asyncio.sleep(0.35)
             return True
-        except Exception: return False
+        except Exception:
+            return False
 
     async def solve_question(self, q, q_idx=0, sabotage=False):
         q_type = (q.get("exam_question_type_code") or "").upper()
@@ -479,16 +529,19 @@ class BotController:
         summary = [a["text"] or f"Image#{a['index']+1}" for a in ans_objects]
         self.log(f"[Q#{q_idx + 1} | {mode_tag}] {q_type} -> {summary}")
 
-        if not ans_objects: return False
+        if not ans_objects:
+            return False
         if await self.page.locator("select:visible").count() > 0:
             for ans in ans_objects:
-                if ans["text"]: await self.try_native_select(ans["text"], q_idx)
+                if ans["text"]:
+                    await self.try_native_select(ans["text"], q_idx)
             return True
 
         visible_text_inputs = await self.page.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='submit']):not([type='button']):visible, textarea:visible, [contenteditable='true']:visible").count()
         if visible_text_inputs > 0:
             for ans in ans_objects:
-                if ans["text"]: await self.try_type_into_input(ans["text"], q_idx)
+                if ans["text"]:
+                    await self.try_type_into_input(ans["text"], q_idx)
             return True
 
         clicked_all = True
@@ -498,20 +551,26 @@ class BotController:
             if ans_text:
                 ok = await self.real_click_word_on_screen(ans_text)
                 if not ok and len(ans_objects) == 1:
-                    if await self.try_open_blank_slot(q_idx): ok = await self.real_click_word_on_screen(ans_text)
+                    if await self.try_open_blank_slot(q_idx):
+                        ok = await self.real_click_word_on_screen(ans_text)
                 if not ok and " " in ans_text:
                     words = ans_text.split()
-                    if sabotage and len(words) >= 2: words = list(reversed(words))
+                    if sabotage and len(words) >= 2:
+                        words = list(reversed(words))
                     split_ok = True
                     for w in words:
                         w_ok = await self.real_click_word_on_screen(w)
                         if not w_ok:
                             w_clean = w.strip(".,!?;:")
-                            if w_clean and w_clean != w: w_ok = await self.real_click_word_on_screen(w_clean)
-                        if not w_ok: split_ok = False
+                            if w_clean and w_clean != w:
+                                w_ok = await self.real_click_word_on_screen(w_clean)
+                        if not w_ok:
+                            split_ok = False
                     ok = split_ok
-            if not ok: ok = await self.click_image_or_indexed_option(ans, total_options, q_idx)
-            if not ok: clicked_all = False
+            if not ok:
+                ok = await self.click_image_or_indexed_option(ans, total_options, q_idx)
+            if not ok:
+                clicked_all = False
         return clicked_all
 
     def build_sabotage_set(self, total_slides=10):
@@ -525,18 +584,56 @@ class BotController:
         self.log(f"[ACCURACY PLAN] Target: {self.target_accuracy}% -> Will intentionally miss {num_wrong}/{total_slides} slide(s).")
         return sabotage_slides
 
+    async def _launch_browser_context(self, p, browser_args):
+        profile_suffix = "_mac" if IS_MAC else "_win"
+        active_profile_dir = PROFILE_DIR + profile_suffix
+        try:
+            os.makedirs(active_profile_dir, exist_ok=True)
+        except OSError:
+            active_profile_dir = f"/tmp/orbit_browser_profile{profile_suffix}"
+            os.makedirs(active_profile_dir, exist_ok=True)
+
+        for lock_file in ["SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile"]:
+            lock_path = os.path.join(active_profile_dir, lock_file)
+            if os.path.exists(lock_path):
+                try:
+                    os.remove(lock_path)
+                except Exception:
+                    pass
+
+        if IS_MAC:
+            launch_plan = [
+                ("Google Chrome (macOS Persistent)", {"user_data_dir": active_profile_dir, "channel": "chrome", "headless": False, "viewport": {"width": 1280, "height": 800}, "args": browser_args, "timeout": 12000}, True),
+                ("Playwright Chromium (macOS Persistent)", {"user_data_dir": active_profile_dir, "headless": False, "viewport": {"width": 1280, "height": 800}, "args": browser_args, "timeout": 12000}, True),
+                ("Playwright Chromium (macOS Clean)", {"headless": False, "args": browser_args, "timeout": 15000}, False),
+            ]
+        else:
+            launch_plan = [
+                ("Microsoft Edge (Persistent Profile)", {"user_data_dir": active_profile_dir, "channel": "msedge", "headless": False, "viewport": {"width": 1280, "height": 800}, "args": browser_args, "timeout": 12000}, True),
+                ("Microsoft Edge (Clean Instance)", {"channel": "msedge", "headless": False, "args": browser_args, "timeout": 15000}, False),
+                ("Google Chrome (Persistent Profile)", {"user_data_dir": active_profile_dir, "channel": "chrome", "headless": False, "viewport": {"width": 1280, "height": 800}, "args": browser_args, "timeout": 12000}, True),
+                ("Playwright Chromium (Clean Instance)", {"headless": False, "args": browser_args, "timeout": 15000}, False),
+            ]
+
+        for label, opts, is_persistent in launch_plan:
+            try:
+                self.log(f"[SYSTEM] Launching {label}...")
+                if is_persistent:
+                    ctx = await p.chromium.launch_persistent_context(**opts)
+                    return ctx, None
+                else:
+                    launch_opts = {k: v for k, v in opts.items() if k != "viewport"}
+                    br = await p.chromium.launch(**launch_opts)
+                    ctx = await br.new_context(viewport={"width": 1280, "height": 800})
+                    return ctx, br
+            except Exception as err:
+                self.log(f"[WARNING] {label} unavailable ({str(err)[:50]}...).")
+
+        return None, None
+
     async def main_loop(self):
         async with async_playwright() as p:
-            self.log("[SYSTEM] Preparing Edge Browser environment...")
-            
-            os.makedirs(PROFILE_DIR, exist_ok=True)
-            for lock_file in ["SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile"]:
-                lock_path = os.path.join(PROFILE_DIR, lock_file)
-                if os.path.exists(lock_path):
-                    try:
-                        os.remove(lock_path)
-                    except Exception:
-                        pass
+            self.log("[SYSTEM] Preparing Browser environment...")
 
             browser_args = [
                 "--disable-background-timer-throttling",
@@ -547,40 +644,17 @@ class BotController:
                 "--disable-extensions"
             ]
 
-            self.context = None
-            self.browser = None
-
-            try:
-                self.log("[SYSTEM] Launching Edge (Persistent Profile)...")
-                self.context = await p.chromium.launch_persistent_context(
-                    user_data_dir=PROFILE_DIR,
-                    channel="msedge",
-                    headless=False,
-                    viewport={"width": 1280, "height": 800},
-                    args=browser_args,
-                    timeout=12000
-                )
-            except Exception as e:
-                self.log(f"[WARNING] Persistent profile locked by Windows ({str(e)[:45]}...).")
-                self.log("[SYSTEM] Bypassing lock -> Launching clean Edge instance...")
-                try:
-                    self.browser = await p.chromium.launch(
-                        channel="msedge",
-                        headless=False,
-                        args=browser_args,
-                        timeout=15000
-                    )
-                    self.context = await self.browser.new_context(viewport={"width": 1280, "height": 800})
-                except Exception as e2:
-                    self.log(f"[FATAL] Edge failed to start: {e2}")
-                    self.set_status("Error: Edge failed to launch. See logs.")
-                    return
+            self.context, self.browser = await self._launch_browser_context(p, browser_args)
+            if not self.context:
+                self.log("[FATAL] No compatible browser could be launched.")
+                self.set_status("Error: Browser failed to launch. See logs.")
+                return
 
             self.update_telemetry("ENG", True)
 
             self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
             self.page.on("response", self.handle_response)
-            
+
             self.log("[SYSTEM] Navigating to GlobalExam login...")
             try:
                 await self.page.goto("https://auth.global-exam.com/login", wait_until="domcontentloaded", timeout=20000)
@@ -588,7 +662,7 @@ class BotController:
                 self.log(f"[WARNING] Initial page load slow, continuing anyway: {nav_err}")
 
             self.browser_ready = True
-            
+
             self.set_status("En attente de connexion manuelle...")
             self.log(f"\n[ATTENTION] Connecte-toi MANUELLEMENT avec le compte : {self.authorized_email}")
             self.log("Ouvre ta première activité, ferme les pop-ups, puis clique sur 'START BOT'.\n")
@@ -614,7 +688,7 @@ class BotController:
 
                 last_solved_part_id = None
                 slide_counter = 0
-                
+
                 total_q = self.current_props.get("activityPagination", {}).get("meta", {}).get("total", 10) if self.current_props else 10
                 if not isinstance(total_q, int) or total_q <= 0:
                     total_q = 10
@@ -637,7 +711,7 @@ class BotController:
 
                         self.log("[NEXT ACTIVITY] Checking for module transition...")
                         await asyncio.sleep(2.0)
-                        
+
                         await self.real_click_button_or_link(["Plus tard"])
                         await asyncio.sleep(1.0)
 
@@ -645,32 +719,33 @@ class BotController:
                             self.log("[PAUSE] Auto-chain is OFF. Bot paused.")
                             self.set_status("Paused — Click START BOT for next activity")
                             self.running = False
-                            continue 
-                        
+                            continue
+
                         next_act_btn = await self.real_click_button_or_link([
-                            "Module suivant", 
-                            "Terminer le module", 
+                            "Module suivant",
+                            "Terminer le module",
                             "Retour aux modules",
                             "Aller au module suivant",
-                            "Passer à la suite", 
-                            "Activité suivante", 
-                            "Exercice suivant", 
-                            "Prochaine activité", 
-                            "Suivant", 
-                            "Continuer", 
-                            "Next activity", 
+                            "Passer à la suite",
+                            "Activité suivante",
+                            "Exercice suivant",
+                            "Prochaine activité",
+                            "Suivant",
+                            "Continuer",
+                            "Next activity",
                             "Next"
                         ], allow_links=True)
-                        
+
                         if next_act_btn:
                             for _ in range(25):
                                 await asyncio.sleep(0.5)
-                                if "/result" not in self.page.url and "/activity/" in self.page.url: break
+                                if "/result" not in self.page.url and "/activity/" in self.page.url:
+                                    break
                             await asyncio.sleep(1.5)
                             self.current_props = await self.extract_initial_props()
                             last_solved_part_id = None
                             slide_counter = 0
-                            
+
                             total_q = self.current_props.get("activityPagination", {}).get("meta", {}).get("total", 10) if self.current_props else 10
                             if not isinstance(total_q, int) or total_q <= 0:
                                 total_q = 10
@@ -681,8 +756,10 @@ class BotController:
                         continue
 
                     live_props = await self.extract_initial_props()
-                    if live_props and "examPart" in live_props: self.current_props = live_props
-                    if not self.current_props: continue
+                    if live_props and "examPart" in live_props:
+                        self.current_props = live_props
+                    if not self.current_props:
+                        continue
 
                     exam_part = self.current_props.get("examPart", {}).get("data", {})
                     part_id = exam_part.get("id")
@@ -691,13 +768,15 @@ class BotController:
 
                     if "/correction" in self.current_url or "/correction" in self.page.url:
                         clicked = await self.real_click_button_or_link(["Suivant", "Terminer", "Voir mes résultats", "Continuer"])
-                        if clicked: await self.wait_for_slide_change(part_id, timeout=6.0)
+                        if clicked:
+                            await self.wait_for_slide_change(part_id, timeout=6.0)
                         continue
 
                     if not is_scorable and len(questions) == 0:
                         self.log(f"[INTRO SLIDE] Advancing past intro ({part_id})...")
                         clicked = await self.real_click_button_or_link(["Suivant", "Continuer", "Commencer", "Démarrer"])
-                        if clicked: await self.wait_for_slide_change(part_id, timeout=6.0)
+                        if clicked:
+                            await self.wait_for_slide_change(part_id, timeout=6.0)
                         continue
 
                     if len(questions) > 0:
@@ -706,14 +785,14 @@ class BotController:
 
                         if current_slide_key != last_solved_part_id:
                             slide_counter += 1
-                            
+
                             meta_total = self.current_props.get("activityPagination", {}).get("meta", {}).get("total")
                             if isinstance(meta_total, int) and meta_total > 0 and meta_total != total_q:
                                 total_q = meta_total
                                 sabotage_slides = self.build_sabotage_set(total_q)
 
                             self.set_status(f"Activity {completed_activities + 1}/{target_total} — Solving Slide #{q_num}/{total_q}")
-                            
+
                             try:
                                 await self.page.evaluate("() => document.querySelectorAll('[data-bot-used]').forEach(el => delete el.dataset.botUsed)")
                             except Exception:
@@ -724,28 +803,34 @@ class BotController:
                             for q_idx, q in enumerate(questions):
                                 sab_this = should_sabotage and (q_idx == 0)
                                 ok = await self.solve_question(q, q_idx, sabotage=sab_this)
-                                if not ok: all_handled = False
+                                if not ok:
+                                    all_handled = False
 
                             last_solved_part_id = current_slide_key
-                            
+
                             target_delay_per_slide = (self.time_per_activity_mins * 60) / float(total_q)
                             actual_sleep = max(1.2, target_delay_per_slide - 10)
-                            
+
                             self.log(f"[PACING] Q#{q_num}/{total_q} solved. Waiting {int(actual_sleep)}s before validation...")
                             await asyncio.sleep(actual_sleep)
 
                             if all_handled:
                                 val_clicked = await self.real_click_button_or_link(["Valider"])
-                                if val_clicked: await asyncio.sleep(1.8)
+                                if val_clicked:
+                                    await asyncio.sleep(1.8)
                                 next_clicked = await self.real_click_button_or_link(["Suivant", "Terminer", "Voir mes résultats", "Continuer"])
-                                if next_clicked: await self.wait_for_slide_change(part_id, timeout=7.0)
+                                if next_clicked:
+                                    await self.wait_for_slide_change(part_id, timeout=7.0)
 
             try:
-                if self.context: await self.context.close()
-                if self.browser: await self.browser.close()
+                if self.context:
+                    await self.context.close()
+                if self.browser:
+                    await self.browser.close()
             except Exception:
                 pass
             self.update_telemetry("ENG", False)
+
 
 # =====================================================================
 # SUPABASE LOGIN GATEWAY
@@ -756,50 +841,52 @@ class LoginWindow(ctk.CTk):
         self.title(f"Auto-Pilot Auth (v{CURRENT_VERSION})")
         self.geometry("380x440")
         self.resizable(False, False)
-        
+
         self.authenticated = False
         self.authorized_email = ""
         self.logged_username = ""
         self.show_pass = False
-        
+
         try:
             self.supabase: Client = create_client(supabase_url, supabase_key)
             self.db_connected = True
         except Exception:
             self.supabase = None
             self.db_connected = False
-            
+
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _build_ui(self):
         container = ctk.CTkFrame(self, corner_radius=12)
         container.pack(fill="both", expand=True, padx=25, pady=25)
-        
+
         ctk.CTkLabel(container, text="RESTRICTED ACCESS", font=ctk.CTkFont(size=18, weight="bold")).pack(pady=(20, 15))
-        
+
         saved_user, saved_key = load_keystore()
-        
+
         self.user_entry = ctk.CTkEntry(container, placeholder_text="Username", height=40)
         self.user_entry.pack(fill="x", padx=30, pady=(0, 12))
-        if saved_user: self.user_entry.insert(0, saved_user)
-        
+        if saved_user:
+            self.user_entry.insert(0, saved_user)
+
         pass_row = ctk.CTkFrame(container, fg_color="transparent")
         pass_row.pack(fill="x", padx=30, pady=(0, 12))
-        
+
         self.pass_entry = ctk.CTkEntry(pass_row, placeholder_text="Password", show="*", height=40)
         self.pass_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        
+
         self.eye_btn = ctk.CTkButton(pass_row, text="👁", width=40, height=40, command=self.toggle_password_visibility)
         self.eye_btn.pack(side="right")
-        
+
         self.key_entry = ctk.CTkEntry(container, placeholder_text="License Key", height=40)
         self.key_entry.pack(fill="x", padx=30, pady=(0, 20))
-        if saved_key: self.key_entry.insert(0, saved_key)
-        
+        if saved_key:
+            self.key_entry.insert(0, saved_key)
+
         self.login_btn = ctk.CTkButton(container, text="AUTHENTICATE", height=40, font=ctk.CTkFont(weight="bold"), command=self.verify_license)
         self.login_btn.pack(fill="x", padx=30, pady=(0, 15))
-        
+
         self.error_lbl = ctk.CTkLabel(container, text="", text_color="#EF4444", font=ctk.CTkFont(size=12))
         self.error_lbl.pack()
 
@@ -816,18 +903,18 @@ class LoginWindow(ctk.CTk):
         if not self.supabase:
             self.error_lbl.configure(text="Erreur de connexion serveur.")
             return
-            
+
         username = self.user_entry.get().strip()
         password = self.pass_entry.get().strip()
         license_key = self.key_entry.get().strip()
-        
+
         if not username or not password or not license_key:
             self.error_lbl.configure(text="Veuillez remplir tous les champs.", text_color="#EF4444")
             return
 
         self.login_btn.configure(state="disabled", text="VERIFICATION...")
         self.update()
-        
+
         try:
             bl_response = self.supabase.table("hwid_blacklist").select("*").eq("hwid", HWID_RAW).execute()
             if bl_response.data:
@@ -835,20 +922,20 @@ class LoginWindow(ctk.CTk):
                 return
 
             response = self.supabase.table("licenses").select("*").eq("license_key", license_key).eq("app_username", username).eq("app_password", password).execute()
-            
+
             if not response.data:
                 self.error_lbl.configure(text="Identifiants ou clé invalides.", text_color="#EF4444")
                 self.login_btn.configure(state="normal", text="AUTHENTICATE")
                 return
-                
+
             license_data = response.data[0]
             expires_at = datetime.fromisoformat(license_data['expires_at'].replace('Z', '+00:00'))
-            
+
             if datetime.now(timezone.utc) > expires_at:
                 self.error_lbl.configure(text="Cette licence a expiré.", text_color="#EF4444")
                 self.login_btn.configure(state="normal", text="AUTHENTICATE")
                 return
-                
+
             db_hwid = license_data.get('hwid')
             if not db_hwid:
                 self.supabase.table("licenses").update({"hwid": HWID_RAW}).eq("license_key", license_key).execute()
@@ -856,19 +943,20 @@ class LoginWindow(ctk.CTk):
                 self.error_lbl.configure(text="Clé verrouillée sur un autre ordinateur.", text_color="#EF4444")
                 self.login_btn.configure(state="normal", text="AUTHENTICATE")
                 return
-                
+
             save_keystore(username, license_key)
             self.authenticated = True
             self.authorized_email = license_data['ge_email']
             self.logged_username = username
             self.destroy()
-            
+
         except Exception:
             self.error_lbl.configure(text="Erreur réseau ou base de données.", text_color="#EF4444")
             self.login_btn.configure(state="normal", text="AUTHENTICATE")
 
     def on_close(self):
         self.destroy()
+
 
 # =====================================================================
 # MAIN DASHBOARD UI
@@ -881,10 +969,10 @@ class GlobalExamDashboard(ctk.CTk):
         self.title(f"GlobalExam Automation Suite v{CURRENT_VERSION}")
         self.geometry("680x780")
         self.resizable(False, False)
-        
+
         self.stealth_active = False
         self.db_status = db_connected
-        
+
         self.countdown_active = False
         self.remaining_seconds = 0
 
@@ -904,24 +992,24 @@ class GlobalExamDashboard(ctk.CTk):
     def _build_ui(self):
         self.header_frame = ctk.CTkFrame(self, corner_radius=12)
         self.header_frame.pack(fill="x", padx=20, pady=(18, 10))
-        
+
         top_bar = ctk.CTkFrame(self.header_frame, fg_color="transparent")
         top_bar.pack(fill="x", padx=18, pady=(12, 0))
 
         title_lbl = ctk.CTkLabel(top_bar, text="GLOBALEXAM AUTO-PILOT", font=ctk.CTkFont(size=20, weight="bold"))
         title_lbl.pack(side="left")
-        
+
         self.tel_db = ctk.CTkLabel(top_bar, text="DB: 🟢" if self.db_status else "DB: 🔴", font=ctk.CTkFont(size=12))
         self.tel_db.pack(side="right", padx=5)
         self.tel_lic = ctk.CTkLabel(top_bar, text="LIC: 🟢", font=ctk.CTkFont(size=12))
         self.tel_lic.pack(side="right", padx=5)
         self.tel_eng = ctk.CTkLabel(top_bar, text="ENG: 🔴", font=ctk.CTkFont(size=12))
         self.tel_eng.pack(side="right", padx=5)
-        
+
         email_lbl = ctk.CTkLabel(self.header_frame, text=f"Licence verrouillée sur : {self.bot.authorized_email}", text_color="#34D399", font=ctk.CTkFont(size=12))
         email_lbl.pack(anchor="w", padx=18, pady=(0, 2))
 
-        self.status_lbl = ctk.CTkLabel(self.header_frame, text="Status: Starting Microsoft Edge...", text_color="#60A5FA", font=ctk.CTkFont(size=13))
+        self.status_lbl = ctk.CTkLabel(self.header_frame, text="Status: Starting Browser...", text_color="#60A5FA", font=ctk.CTkFont(size=13))
         self.status_lbl.pack(anchor="w", padx=18, pady=(0, 12))
 
         self.controls_frame = ctk.CTkFrame(self, corner_radius=12)
@@ -935,7 +1023,7 @@ class GlobalExamDashboard(ctk.CTk):
         self.act_slider = ctk.CTkSlider(self.controls_frame, from_=1, to=25, number_of_steps=24, command=self.on_settings_change)
         self.act_slider.set(5)
         self.act_slider.pack(fill="x", padx=18, pady=(0, 12))
-        
+
         time_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
         time_row.pack(fill="x", padx=18, pady=(6, 6))
         ctk.CTkLabel(time_row, text="Time per Activity (minutes):", font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
@@ -953,11 +1041,11 @@ class GlobalExamDashboard(ctk.CTk):
         self.acc_slider = ctk.CTkSlider(self.controls_frame, from_=75, to=95, number_of_steps=20, command=self.on_settings_change)
         self.acc_slider.set(85)
         self.acc_slider.pack(fill="x", padx=18, pady=(0, 16))
-        
+
         switch_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
         switch_row.pack(fill="x", padx=18, pady=(0, 12))
         self.auto_chain_switch = ctk.CTkSwitch(switch_row, text="Auto-Chain Activities", font=ctk.CTkFont(size=13, weight="bold"), command=self.on_settings_change)
-        self.auto_chain_switch.select() 
+        self.auto_chain_switch.select()
         self.auto_chain_switch.pack(side="left")
 
         est_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
@@ -976,7 +1064,7 @@ class GlobalExamDashboard(ctk.CTk):
 
         self.btn_frame = ctk.CTkFrame(self, fg_color="transparent")
         self.btn_frame.pack(fill="x", padx=20, pady=8)
-        
+
         self.start_btn = ctk.CTkButton(self.btn_frame, text="▶  START BOT", fg_color="#10B981", hover_color="#059669", height=42, font=ctk.CTkFont(size=15, weight="bold"), command=self.start_bot)
         self.start_btn.pack(side="left", expand=True, fill="x", padx=(0, 8))
         self.stop_btn = ctk.CTkButton(self.btn_frame, text="⏹  PAUSE", fg_color="#EF4444", hover_color="#DC2626", height=42, font=ctk.CTkFont(size=15, weight="bold"), command=self.stop_bot)
@@ -987,7 +1075,7 @@ class GlobalExamDashboard(ctk.CTk):
         self.log_box = ctk.CTkTextbox(self, height=190, corner_radius=10, font=ctk.CTkFont(family="Consolas", size=12))
         self.log_box.pack(fill="both", expand=True, padx=20, pady=(6, 18))
         self.log_box.configure(state="disabled")
-        
+
         self.on_settings_change()
 
     def toggle_stealth(self):
@@ -1015,19 +1103,19 @@ class GlobalExamDashboard(ctk.CTk):
         acts = int(round(self.act_slider.get()))
         acc = int(round(self.acc_slider.get()))
         mins = int(round(self.time_slider.get()))
-        
+
         self.act_val_lbl.configure(text=f"{acts} {'Activity' if acts == 1 else 'Activities'}")
         self.acc_val_lbl.configure(text=f"{acc}%")
         self.time_val_lbl.configure(text=f"{mins} mins")
-        
-        if not self.bot.running: 
+
+        if not self.bot.running:
             self.prog_lbl.configure(text=f"Batch Progress: 0 / {acts}")
             total_mins = acts * mins
             self.remaining_seconds = total_mins * 60
             hours = total_mins // 60
             leftover_mins = total_mins % 60
             self.est_val_lbl.configure(text=f"{hours}h {leftover_mins}m 0s" if hours > 0 else f"{leftover_mins}m 0s")
-            
+
         self.bot.target_activities = acts
         self.bot.target_accuracy = acc
         self.bot.time_per_activity_mins = mins
@@ -1057,14 +1145,14 @@ class GlobalExamDashboard(ctk.CTk):
 
     def start_bot(self):
         if not self.bot.browser_ready:
-            self.append_log("[!] Wait for Microsoft Edge to finish launching first.")
+            self.append_log("[!] Wait for the browser to finish launching first.")
             return
         self.bot.running = True
-        
+
         if not self.countdown_active:
             self.countdown_active = True
             self._tick_timer()
-            
+
         self.update_status("Running Auto-Pilot...")
         self.append_log(f"\n[STARTED] Queue: {self.bot.target_activities} activities")
 
@@ -1108,7 +1196,7 @@ class GlobalExamDashboard(ctk.CTk):
                     except Exception:
                         pass
                 time.sleep(60)
-                
+
         t = threading.Thread(target=ping, daemon=True)
         t.start()
 
@@ -1140,22 +1228,23 @@ class GlobalExamDashboard(ctk.CTk):
                 pass
         self.destroy()
 
+
 # =====================================================================
 # APPLICATION ENTRY POINT
 # =====================================================================
 if __name__ == "__main__":
     secrets_path = os.path.join(sys._MEIPASS, "ge_secrets.json") if getattr(sys, 'frozen', False) else os.path.join(APP_DIR, "ge_secrets.json")
-    
+
     if not os.path.exists(secrets_path):
         print("[!] FATAL: ge_secrets.json missing. Memory Scraping Protection active.")
         sys.exit(1)
-    
+
     with open(secrets_path, "r", encoding="utf-8") as f:
         secrets = json.load(f)
-        
+
     login = LoginWindow(secrets.get("SUPABASE_URL"), secrets.get("SUPABASE_KEY"))
     login.mainloop()
-    
+
     if login.authenticated:
         app = GlobalExamDashboard(login.authorized_email, login.supabase, login.logged_username, login.db_connected)
         app.mainloop()
