@@ -16,7 +16,7 @@ from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 from supabase import create_client, Client
 
-CURRENT_VERSION = "3.4.7"
+CURRENT_VERSION = "3.4.8"
 HWID_RAW = str(uuid.getnode())
 IS_MAC = platform.system() == "Darwin"
 
