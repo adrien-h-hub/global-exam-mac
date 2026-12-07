@@ -58,6 +58,23 @@ Because the helper runs detached, an update can replace an app bundle that lives
 in `/Applications` (or the per-user `~/Applications` fallback) while it is still
 running.
 
+## Release verification
+
+Three layers check a build, from cheapest to most realistic:
+
+| Command | What it proves |
+| --- | --- |
+| `python -m pytest client/tests -q` | Unit tests plus `client/tests/test_macos_e2e_simulation.py`, which runs the real client code against executable `ioreg`/`security`/`hdiutil`/`ditto` shims, a TLS manifest server and a full update cycle. |
+| `<app>/Contents/MacOS/OrbitAutoPilot --self-test` | The bundle imports its dependencies and can read its bundled secrets. |
+| `<app>/Contents/MacOS/OrbitAutoPilot --smoke-test [--smoke-report <path>]` | Real machine checks: platform UUID, Keychain session round trip, Chromium cache, Tk, `Info.plist` version and icon, updater contract. Exits non-zero when a check fails. |
+
+The workflow's `Live DMG smoke test` job mounts the published DMG on a
+`macos-15` runner, installs it into a temporary Applications folder, runs
+`scripts/verify_bundle.sh` (universal slices, version, icon, signature when
+present), launches `--smoke-test`, and finally runs
+`scripts/dmg_smoke_test.py`, which stages the real DMG and lets the generated
+`apply-update.sh` replace a throwaway installed bundle.
+
 ## Signing and notarization
 
 When the five `APPLE_*` secrets are configured (see the workflow), the universal

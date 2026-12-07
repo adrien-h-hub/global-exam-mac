@@ -19,6 +19,9 @@ from . import config
 KEYCHAIN_SERVICE = "OrbitAutoPilot"
 KEYCHAIN_ACCOUNT = "session"
 KEYCHAIN_ENABLED_DEFAULT = True
+# A locked Keychain or a pending access prompt would otherwise block the Tk thread
+# (and CI) forever; `security` is expected to answer in well under this bound.
+KEYCHAIN_TIMEOUT = 10
 
 
 class SessionError(Exception):
@@ -94,6 +97,7 @@ class SessionStore:
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=KEYCHAIN_TIMEOUT,
             )
         except (OSError, subprocess.SubprocessError):
             return None
@@ -120,6 +124,7 @@ class SessionStore:
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=KEYCHAIN_TIMEOUT,
             )
         except (OSError, subprocess.SubprocessError):
             return False
@@ -138,13 +143,13 @@ class SessionStore:
                     "-a",
                     self.account,
                 ],
-                capture_output=True,
+                                capture_output=True,
                 text=True,
                 check=False,
+                timeout=KEYCHAIN_TIMEOUT,
             )
         except (OSError, subprocess.SubprocessError):
             return
-
     # -- file -------------------------------------------------------------
     def _file_read(self):
         try:

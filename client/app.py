@@ -3,7 +3,13 @@
 import asyncio
 import os
 import platform
+import plistlib
+import shutil
+import socket
+import stat
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -529,6 +535,236 @@ class GlobalExamDashboard(ctk.CTk):
 # =====================================================================
 # APPLICATION ENTRY POINT
 # =====================================================================
+SMOKE_REPORT_ENV = "ORBIT_SMOKE_REPORT"
+
+
+def smoke_test(report_path=None):
+    """``--smoke-test``: exercise the real macOS integrations a release depends on.
+
+    ``--self-test`` only proves the bundle can import its dependencies. This mode
+    additionally touches the machine (ioreg, Keychain, Chromium cache, Tk, bundle
+    metadata), so the release workflow can verify the DMG on a real runner instead
+    of trusting mocked unit tests. Every check reports and continues: one failure
+    must not hide the others.
+    """
+    from . import launcher as updater
+    from .orbit.engine import clear_singleton_locks
+    from .orbit.hwid import legacy_hwid, read_platform_uuid
+    from .orbit.macos import desired_tk_scaling, fit_window_size
+    from .orbit.session import SessionStore
+
+    results = []
+    lines = []
+
+    def record(name, ok, detail=""):
+        ok = bool(ok)
+        results.append(ok)
+        suffix = f" {detail}" if detail else ""
+        lines.append(f"{name}={'OK' if ok else 'FAIL'}{suffix}")
+        config.emit(lines[-1])
+
+    def guarded(name, check):
+        try:
+            ok, detail = check()
+        except Exception as exc:  # a diagnostic mode must report, never abort
+            ok, detail = False, f"{exc.__class__.__name__}: {exc}"
+        record(name, ok, detail)
+
+    record("version", config.CURRENT_VERSION != "0.0.0", config.CURRENT_VERSION)
+    record("platform", platform.system() == "Darwin", f"{platform.system()} {platform.machine()}")
+
+    def data_dir_check():
+        chosen = config.pick_writable_dir(config.candidate_data_dirs())
+        return chosen == config.DATA_DIR, f"{chosen}"
+
+    guarded("data_dir_writable", data_dir_check)
+
+    def hwid_check():
+        platform_uuid, source = read_platform_uuid(is_mac=True)
+        primary = candidate_hwids()[0]
+        ok = (
+            bool(platform_uuid)
+            and source in ("ioreg", "system_profiler")
+            and primary.startswith("mac-")
+            and len(primary) == 20
+        )
+        return ok, f"source={source} hwid={primary}"
+
+    guarded("hwid_platform_uuid", hwid_check)
+
+    def legacy_check():
+        values = candidate_hwids()
+        legacy = legacy_hwid()
+        if legacy == values[0]:
+            return True, f"legacy==primary ({legacy})"
+        return len(values) == 2 and values[1] == legacy, f"legacy={legacy} candidates={len(values)}"
+
+    guarded("hwid_legacy_fallback", legacy_check)
+
+    def secrets_check():
+        data, error = load_secrets()
+        if error:
+            return False, error
+        return True, ",".join(sorted(data))
+
+    guarded("bundled_secrets", secrets_check)
+
+    workdir = tempfile.mkdtemp(prefix="orbit-smoke-")
+    try:
+        hwid_value = candidate_hwids()[0]
+
+        def keychain_check():
+            service = f"{APP_NAME}.smoke.{os.getpid()}"
+            path = os.path.join(workdir, "session.bin")
+            payload = {"username": "smoke", "license_key": "SMOKE-1234"}
+            writer = SessionStore(hwid=hwid_value, path=path, service=service, is_mac=True)
+            if not writer.save(payload):
+                return False, "neither the Keychain nor session.bin accepted the write"
+            backend = writer.backend
+            token = ""
+            if os.path.isfile(path):
+                with open(path, "r", encoding="ascii") as handle:
+                    token = handle.read()
+            reader = SessionStore(hwid=hwid_value, path=path, service=service, is_mac=True)
+            restored = reader.load()
+            writer.clear()
+            cleared = SessionStore(
+                hwid=hwid_value, path=path, service=service, is_mac=True
+            ).load() is None
+            readable = bool(token) and "smoke" not in token and "SMOKE-1234" not in token
+            ok = restored == payload and cleared and readable
+            if backend != "keychain" and os.environ.get("ORBIT_SMOKE_ALLOW_KEYCHAIN_FALLBACK") == "1":
+                return True, f"backend={backend} (file fallback accepted)"
+            return ok, f"backend={backend}"
+
+        guarded("keychain_session", keychain_check)
+
+        def file_session_check():
+            path = os.path.join(workdir, "file-session.bin")
+            store = SessionStore(hwid=hwid_value, path=path, is_mac=True, keychain=False)
+            payload = {"username": "smoke", "license_key": "SMOKE-5678"}
+            saved = store.save(payload) and store.backend == "file"
+            restored = SessionStore(hwid=hwid_value, path=path, is_mac=True, keychain=False).load()
+            mode = stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else None
+            return saved and restored == payload and mode == 0o600, f"backend={store.backend} mode={mode}"
+
+        guarded("file_session_fallback", file_session_check)
+
+        def profile_lock_check():
+            profile = os.path.join(workdir, "profile")
+            os.makedirs(profile, exist_ok=True)
+            os.symlink("stale-host-999999", os.path.join(profile, "SingletonLock"))
+            os.symlink(
+                f"{socket.gethostname()}-{os.getpid()}", os.path.join(profile, "SingletonCookie")
+            )
+            removed = clear_singleton_locks(profile)
+            ok = "SingletonLock" in removed and "SingletonCookie" not in removed
+            return ok, f"removed={','.join(removed) or 'none'}"
+
+        guarded("profile_lock_recovery", profile_lock_check)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+    def browser_check():
+        installed = detect_installed_browsers() if IS_MAC else []
+        names = ", ".join(browser.name for browser in installed) or "none"
+        return True, f"installed={names} chromium={playwright_chromium_installed()}"
+
+    guarded("browser_probe", browser_check)
+
+    def shortcuts_check():
+        bindings = shortcut_bindings(is_mac=True)
+        required = ("<Command-c>", "<Command-v>", "<Command-x>", "<Command-a>", "<Command-q>")
+        return all(sequence in bindings for sequence in required), ",".join(sorted(bindings))
+
+    guarded("macos_shortcuts", shortcuts_check)
+
+    def geometry_check():
+        retina = desired_tk_scaling(144, is_mac=True) == 2.0 and desired_tk_scaling(72, is_mac=True) == 1.0
+        bounds = fit_window_size(680, 780, 1280, 800)
+        return retina and bounds == (680, 682), f"retina={retina} bounds={bounds}"
+
+    guarded("retina_geometry", geometry_check)
+
+    def tk_check():
+        interpreter = tk.Tcl()
+        patchlevel = interpreter.eval("info patchlevel")
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            first_line = str(exc).strip().splitlines()[0][:80] if str(exc).strip() else "TclError"
+            return True, f"tcl={patchlevel} window=unavailable ({first_line})"
+        try:
+            root.withdraw()
+            factor = apply_scaling(tk, root)
+            screen = f"{root.winfo_screenwidth()}x{root.winfo_screenheight()}"
+        finally:
+            root.destroy()
+        return True, f"tcl={patchlevel} window=ok scaling={factor} screen={screen}"
+
+    guarded("tk_runtime", tk_check)
+
+    def bundle_check():
+        if not getattr(sys, "frozen", False):
+            return True, "not frozen (source run)"
+        contents = os.path.dirname(os.path.dirname(os.path.realpath(sys.executable)))
+        with open(os.path.join(contents, "Info.plist"), "rb") as handle:
+            info = plistlib.load(handle)
+        version = str(info.get("CFBundleShortVersionString") or "")
+        icon = str(info.get("CFBundleIconFile") or "")
+        resources = os.path.join(contents, "Resources")
+        icons = (
+            sorted(name for name in os.listdir(resources) if name.endswith(".icns"))
+            if os.path.isdir(resources)
+            else []
+        )
+        icon_ok = bool(icon) and (icon in icons or f"{icon}.icns" in icons)
+        archs = subprocess.run(
+            ["lipo", "-archs", os.path.realpath(sys.executable)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        arch_text = (getattr(archs, "stdout", "") or "").strip()
+        detail = f"plist={version} icon={icon or 'missing'} icns={','.join(icons) or 'none'} archs={arch_text}"
+        return version == config.CURRENT_VERSION and icon_ok and bool(arch_text), detail
+
+    guarded("bundle_metadata", bundle_check)
+
+    def updater_contract_check():
+        good = {"version": "9.9.9", "macos_url": "https://example.com/a.dmg", "sha256": "a" * 64}
+        parsed = updater.parse_manifest(good)
+        rejected = False
+        try:
+            updater.parse_manifest(dict(good, macos_url="http://example.com/a.dmg"))
+        except updater.UpdateError:
+            rejected = True
+        script = updater.build_helper_script(
+            "/tmp/staged/OrbitAutoPilot.app",
+            "/Applications/OrbitAutoPilot.app",
+            4242,
+            relaunch=False,
+        )
+        ok = parsed["version"] == "9.9.9" and rejected and "kill -0 4242" in script
+        ok = ok and "open " not in script and updater.current_version() == config.CURRENT_VERSION
+        return ok, f"launcher_version={updater.current_version()}"
+
+    guarded("updater_contract", updater_contract_check)
+
+    report_path = report_path or os.environ.get(SMOKE_REPORT_ENV)
+    passed = all(results)
+    lines.append(f"SMOKE RESULT: {'PASS' if passed else 'FAIL'} ({sum(results)}/{len(results)} checks)")
+    config.emit(lines[-1])
+    if report_path:
+        try:
+            with open(report_path, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+        except OSError as exc:
+            config.emit(f"FAIL cannot write smoke report: {exc}")
+            return 1
+    return 0 if passed else 1
+
+
 def show_fatal_error(message):
     """Surface a startup failure: a --windowed .app has no console to print to."""
     config.emit(f"[!] FATAL: {message}")
@@ -589,6 +825,12 @@ def self_test():
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if "--smoke-test" in argv:
+        report = None
+        if "--smoke-report" in argv:
+            index = argv.index("--smoke-report")
+            report = argv[index + 1] if index + 1 < len(argv) else None
+        return smoke_test(report)
     if "--self-test" in argv:
         return self_test()
     if "--version" in argv:

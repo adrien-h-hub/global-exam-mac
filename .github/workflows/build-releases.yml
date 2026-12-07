@@ -108,6 +108,11 @@ jobs:
             --collect-submodules playwright \
             main.py
 
+      - name: Stamp the bundle version
+        run: |
+          set -euo pipefail
+          python scripts/set_bundle_version.py "dist/OrbitAutoPilot.app" "$(cat client/VERSION)"
+
       - name: Smoke test the bundle
         run: |
           set -euo pipefail
@@ -155,10 +160,11 @@ jobs:
             "work-x86_64/OrbitAutoPilot.app" \
             "dist/OrbitAutoPilot.app"
 
-      - name: Smoke test the universal bundle
+      - name: Stamp and verify the universal bundle
         run: |
           set -euo pipefail
-          lipo -archs "dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot"
+          python scripts/set_bundle_version.py "dist/OrbitAutoPilot.app" "$(cat client/VERSION)"
+          scripts/verify_bundle.sh "dist/OrbitAutoPilot.app" "$(cat client/VERSION)" --require-universal
           "dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot" --self-test
 
       - name: Detect signing credentials
@@ -309,3 +315,57 @@ jobs:
             dist/OrbitAutoPilot-*.dmg
             dist/manifest.json
           if-no-files-found: error
+
+  smoke:
+    name: Live DMG smoke test
+    needs: universal
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download the published DMG
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-universal2
+          path: downloaded
+
+      - name: Mount the DMG and install it into a simulated /Applications
+        run: |
+          set -euo pipefail
+          DMG="$(find downloaded -name 'OrbitAutoPilot-*.dmg' -print -quit)"
+          test -n "$DMG" || { echo "::error::no DMG in the downloaded artifact"; exit 1; }
+          MOUNT="$RUNNER_TEMP/dmg"
+          INSTALL="$RUNNER_TEMP/Applications"
+          mkdir -p "$MOUNT" "$INSTALL"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG"
+          trap 'hdiutil detach "$MOUNT" -quiet || true' EXIT
+          test -d "$MOUNT/OrbitAutoPilot.app" || { echo "::error::the DMG has no OrbitAutoPilot.app"; exit 1; }
+          test -L "$MOUNT/Applications" || echo "::warning::the DMG has no /Applications shortcut"
+          ditto "$MOUNT/OrbitAutoPilot.app" "$INSTALL/OrbitAutoPilot.app"
+          scripts/verify_bundle.sh "$INSTALL/OrbitAutoPilot.app" "$(cat client/VERSION)" --require-universal
+          hdiutil detach "$MOUNT" -quiet
+          trap - EXIT
+          echo "APP=$INSTALL/OrbitAutoPilot.app" >> "$GITHUB_ENV"
+
+      - name: Run the compiled --smoke-test on real macOS
+        run: |
+          set -euo pipefail
+          REPORT="$RUNNER_TEMP/smoke-report.txt"
+          "$APP/Contents/MacOS/OrbitAutoPilot" --smoke-test --smoke-report "$REPORT"
+          cat "$REPORT"
+          grep -q "SMOKE RESULT: PASS" "$REPORT"
+
+      - name: Replace an installed bundle with the real DMG (updater)
+        run: |
+          set -euo pipefail
+          DMG="$(find downloaded -name 'OrbitAutoPilot-*.dmg' -print -quit)"
+          python3 scripts/dmg_smoke_test.py "$DMG" | tee "$RUNNER_TEMP/dmg-smoke.txt"
+          grep -q "DMG SMOKE RESULT: PASS" "$RUNNER_TEMP/dmg-smoke.txt"

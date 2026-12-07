@@ -133,8 +133,12 @@ def installed_app_path(base_dir=None):
     return os.path.join(base_dir, f"{APP_BUNDLE_NAME}.app")
 
 
-def build_helper_script(source_app, target_app, parent_pid, quarantine=True, workdir=None):
-    """Shell script that replaces the bundle once the current process exits."""
+def build_helper_script(source_app, target_app, parent_pid, quarantine=True, workdir=None, relaunch=True):
+    """Shell script that replaces the bundle once the current process exits.
+
+    ``relaunch=False`` is for headless verification (a runner has no GUI session
+    to open the replaced bundle in); production always relaunches.
+    """
     lines = [
         "#!/bin/sh",
         "set -eu",
@@ -145,7 +149,8 @@ def build_helper_script(source_app, target_app, parent_pid, quarantine=True, wor
     ]
     if quarantine:
         lines.append(f'xattr -dr {QUARANTINE_ATTR} "{target_app}" || true')
-    lines.append(f'open "{target_app}"')
+    if relaunch:
+        lines.append(f'open "{target_app}"')
     if workdir:
         lines.append(f'rm -rf "{workdir}"')
     return "\n".join(lines) + "\n"
@@ -208,7 +213,16 @@ def apply_update(staged_app, target_app, parent_pid=None, workdir=None, spawn=su
     return path, process
 
 
-def run(manifest_url=MANIFEST_URL, target_app=None, force=False, opener=urllib.request.urlopen, runner=subprocess.run, workdir=None):
+def run(
+    manifest_url=MANIFEST_URL,
+    target_app=None,
+    force=False,
+    opener=urllib.request.urlopen,
+    runner=subprocess.run,
+    workdir=None,
+    parent_pid=None,
+    spawn=subprocess.Popen,
+):
     """Download, verify and apply an update. Returns the manifest that was applied."""
     manifest = fetch_manifest(manifest_url, opener=opener)
     if not force and not is_newer(manifest["version"], current_version()):
@@ -217,12 +231,15 @@ def run(manifest_url=MANIFEST_URL, target_app=None, force=False, opener=urllib.r
         )
 
     workdir = workdir or tempfile.mkdtemp(prefix="orbit-update-")
+    # A caller-supplied staging directory may not exist yet; the download writes
+    # into it before stage_archive() gets a chance to create its subdirectories.
+    os.makedirs(workdir, exist_ok=True)
     archive = os.path.join(workdir, os.path.basename(manifest["macos_url"].split("?")[0]) or "update.dmg")
     download(manifest["macos_url"], archive, opener=opener)
     verify_checksum(archive, manifest["sha256"])
     staged = stage_archive(archive, workdir, runner=runner)
     target = target_app or installed_app_path()
-    apply_update(staged, target, workdir=workdir)
+    apply_update(staged, target, parent_pid=parent_pid, workdir=workdir, spawn=spawn)
     return manifest
 
 

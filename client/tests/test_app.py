@@ -181,6 +181,22 @@ def test_main_without_secrets_shows_a_fatal_error(monkeypatch):
     assert shown == ["missing secrets"]
 
 
+def test_smoke_report_is_written_and_never_raises(tmp_path):
+    report = tmp_path / "smoke.txt"
+    code = app.smoke_test(str(report))
+    text = report.read_text(encoding="utf-8")
+    assert "version=OK" in text
+    assert "SMOKE RESULT:" in text
+    assert code in (0, 1)
+
+
+def test_main_routes_smoke_test_and_report_path(monkeypatch):
+    seen = []
+    monkeypatch.setattr(app, "smoke_test", lambda report: seen.append(report) or 7)
+    assert app.main(["--smoke-test", "--smoke-report", "/tmp/report.txt"]) == 7
+    assert seen == ["/tmp/report.txt"]
+
+
 def test_entry_point_module_is_importable():
     import importlib
 

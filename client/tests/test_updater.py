@@ -111,6 +111,13 @@ def test_helper_script_can_skip_the_quarantine_reset():
     assert "xattr" not in script
 
 
+def test_helper_script_can_skip_the_relaunch_for_headless_verification():
+    script = launcher.build_helper_script("/tmp/a.app", "/tmp/b.app", 1, relaunch=False)
+    assert "open " not in script
+    default = launcher.build_helper_script("/tmp/a.app", "/tmp/b.app", 1)
+    assert 'open "/tmp/b.app"' in default
+
+
 def test_write_helper_is_owner_executable(tmp_path):
     path = launcher.write_helper("#!/bin/sh\necho hi\n", workdir=str(tmp_path))
     assert os.path.isfile(path)

@@ -54,7 +54,7 @@ def test_icon_generator_is_deterministic(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "script", ["merge_universal2.sh", "sign_app.sh", "make_dmg.sh"]
+    "script", ["merge_universal2.sh", "sign_app.sh", "make_dmg.sh", "verify_bundle.sh"]
 )
 def test_scripts_exist_and_are_executable(script):
     path = SCRIPTS / script
@@ -64,7 +64,7 @@ def test_scripts_exist_and_are_executable(script):
 
 
 @pytest.mark.parametrize(
-    "script", ["merge_universal2.sh", "sign_app.sh", "make_dmg.sh"]
+    "script", ["merge_universal2.sh", "sign_app.sh", "make_dmg.sh", "verify_bundle.sh"]
 )
 def test_scripts_parse(script):
     completed = subprocess.run(
@@ -114,7 +114,7 @@ def test_workflow_builds_tests_universal2_dmg_and_manifest():
     body = read(WORKFLOW)
     assert "python -m pytest client/tests -q" in body
     assert "merge_universal2.sh" in body
-    assert "lipo -archs" in body
+    assert "lipo -archs" in read(SCRIPTS / "verify_bundle.sh")
     assert "--icon \"assets/OrbitAutoPilot.icns\"" in body
     assert "xcrun notarytool submit" in body
     assert "xcrun stapler staple" in body
@@ -129,6 +129,50 @@ def test_workflow_only_releases_when_the_tag_matches_the_version():
     assert 'client/VERSION' in body
     assert "--clobber" in body
     assert "force" not in body.split("Publish release assets")[1]
+
+
+def test_workflow_runs_a_live_dmg_smoke_test_on_a_macos_runner():
+    body = read(WORKFLOW)
+    assert "Live DMG smoke test" in body
+    assert "runs-on: macos-15" in body.split("Live DMG smoke test")[1]
+    assert "hdiutil attach" in body
+    assert "--smoke-test" in body
+    assert "dmg_smoke_test.py" in body
+    assert "scripts/verify_bundle.sh" in body
+    assert "set_bundle_version.py" in body
+
+
+def test_set_bundle_version_stamps_the_info_plist(tmp_path):
+    from scripts.set_bundle_version import set_bundle_version
+
+    bundle = tmp_path / "OrbitAutoPilot.app"
+    (bundle / "Contents").mkdir(parents=True)
+    info_path = bundle / "Contents" / "Info.plist"
+    info_path.write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleShortVersionString": "0.0.0",
+                "CFBundleIdentifier": "com.orbitautopilot.app",
+            }
+        )
+    )
+    returned = set_bundle_version(str(bundle), "3.4.8")
+    assert returned["CFBundleShortVersionString"] == "3.4.8"
+    assert returned["CFBundleIdentifier"] == "com.orbitautopilot.app"
+    with open(info_path, "rb") as handle:
+        stored = plistlib.load(handle)
+    assert stored["CFBundleShortVersionString"] == "3.4.8"
+    assert stored["CFBundleVersion"] == "3.4.8"
+
+
+def test_set_bundle_version_refuses_a_placeholder_version(tmp_path):
+    from scripts.set_bundle_version import set_bundle_version
+
+    bundle = tmp_path / "OrbitAutoPilot.app"
+    (bundle / "Contents").mkdir(parents=True)
+    (bundle / "Contents" / "Info.plist").write_bytes(plistlib.dumps({}))
+    with pytest.raises(ValueError, match="empty version"):
+        set_bundle_version(str(bundle), "0.0.0")
 
 
 def test_contract_keeps_a_single_macos_url_and_digest():
