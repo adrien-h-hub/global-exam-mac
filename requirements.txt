@@ -5,3 +5,11 @@ beautifulsoup4>=4.12,<5
 playwright>=1.44,<2
 supabase>=2,<3
 pillow>=10
+
+# Transitive via supabase-auth -> pyjwt[crypto]. Held below 49 on purpose:
+# from 49.0.0 on, cryptography only publishes arm64 macOS wheels, so the Intel
+# build falls back to the sdist, compiles against the build machine's OpenSSL,
+# and then dies at launch inside the .app with
+# "dlopen(_rust.abi3.so): Symbol not found: _SSL_get0_group_name".
+# 48.x ships macosx_10_9_universal2 wheels that work on both architectures.
+cryptography>=48,<49
