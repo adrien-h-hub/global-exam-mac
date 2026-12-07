@@ -1,0 +1,311 @@
+name: Build macOS Releases
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Tk runtime (customtkinter imports tkinter)
+        run: sudo apt-get update && sudo apt-get install -y python3-tk
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install --only-binary=cryptography -r requirements.txt pytest
+
+      - name: Run tests
+        run: python -m pytest client/tests -q
+
+  build:
+    name: Build .app (${{ matrix.arch }})
+    needs: tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          # A source build of cryptography links the build machine's OpenSSL and
+          # produces a bundle that cannot load in the .app; refuse to fall back.
+          python -m pip install --only-binary=cryptography -r requirements.txt "pyinstaller>=6.10,<7"
+
+      - name: Write ge_secrets.json for build
+        env:
+          GE_SECRETS_JSON: ${{ secrets.GE_SECRETS_JSON }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          import sys
+
+          raw = os.environ.get("GE_SECRETS_JSON", "").strip()
+          if not raw:
+              sys.exit("GE_SECRETS_JSON repository secret is not set")
+          try:
+              data = json.loads(raw)
+          except ValueError as exc:
+              sys.exit(f"GE_SECRETS_JSON is not valid JSON: {exc}")
+          missing = [key for key in ("SUPABASE_URL", "SUPABASE_KEY") if not data.get(key)]
+          if missing:
+              sys.exit(f"GE_SECRETS_JSON is missing: {', '.join(missing)}")
+          with open("ge_secrets.json", "w", encoding="utf-8") as handle:
+              json.dump(data, handle)
+          PY
+
+      - name: Build .app with PyInstaller
+        run: |
+          set -euo pipefail
+          python -m PyInstaller --noconfirm --clean --windowed \
+            --name "OrbitAutoPilot" \
+            --osx-bundle-identifier "com.orbitautopilot.app" \
+            --icon "assets/OrbitAutoPilot.icns" \
+            --add-data "ge_secrets.json:." \
+            --add-data "client/VERSION:client" \
+            --collect-data playwright \
+            --collect-submodules playwright \
+            main.py
+
+      - name: Smoke test the bundle
+        run: |
+          set -euo pipefail
+          "dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot" --self-test
+
+      - name: Archive the per-architecture bundle
+        run: |
+          set -euo pipefail
+          ditto -c -k --sequesterRsrc --keepParent \
+            "dist/OrbitAutoPilot.app" "OrbitAutoPilot-${{ matrix.arch }}.zip"
+
+      - name: Upload per-architecture bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.arch }}
+          path: OrbitAutoPilot-${{ matrix.arch }}.zip
+          if-no-files-found: error
+
+  universal:
+    name: Universal2 DMG, signing and notarization
+    needs: build
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download per-architecture bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Merge arm64 and x86_64 into universal2
+        run: |
+          set -euo pipefail
+          ditto -x -k "artifacts/app-arm64/OrbitAutoPilot-arm64.zip" work-arm64
+          ditto -x -k "artifacts/app-x86_64/OrbitAutoPilot-x86_64.zip" work-x86_64
+          scripts/merge_universal2.sh \
+            "work-arm64/OrbitAutoPilot.app" \
+            "work-x86_64/OrbitAutoPilot.app" \
+            "dist/OrbitAutoPilot.app"
+
+      - name: Smoke test the universal bundle
+        run: |
+          set -euo pipefail
+          lipo -archs "dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot"
+          "dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot" --self-test
+
+      - name: Detect signing credentials
+        id: signing
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APPLE_CERTIFICATE_P12:-}" ] \
+            && [ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ] \
+            && [ -n "${APPLE_ID:-}" ] \
+            && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] \
+            && [ -n "${APPLE_TEAM_ID:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Signing and notarization enabled."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Apple secrets absent - publishing unsigned artifacts."
+          fi
+
+      - name: Import signing certificate
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/orbit-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          python3 -c 'import base64, os, sys; open(sys.argv[1], "wb").write(base64.b64decode(os.environ["APPLE_CERTIFICATE_P12"]))' "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$KEYCHAIN" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          echo "ORBIT_SIGNING_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+
+      - name: Sign the universal bundle
+        if: steps.signing.outputs.enabled == 'true'
+        run: scripts/sign_app.sh "dist/OrbitAutoPilot.app" "" "assets/entitlements.plist"
+
+      - name: Create DMG
+        id: dmg
+        run: |
+          set -euo pipefail
+          VERSION="$(cat client/VERSION)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          DMG="dist/OrbitAutoPilot-${VERSION}-universal2.dmg"
+          scripts/make_dmg.sh "dist/OrbitAutoPilot.app" "$DMG"
+          echo "path=$DMG" >> "$GITHUB_OUTPUT"
+
+      - name: Sign the DMG
+        if: steps.signing.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          IDENTITY="$(security find-identity -v -p codesigning | awk '/Developer ID Application/{print $2; exit}')"
+          codesign --force --timestamp --sign "$IDENTITY" "${{ steps.dmg.outputs.path }}"
+
+      - name: Notarize and staple
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          DMG="${{ steps.dmg.outputs.path }}"
+          xcrun notarytool submit "$DMG" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+          spctl -a -vvv -t install "$DMG" || true
+
+      - name: Clean up the signing keychain
+        if: always() && steps.signing.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          if [ -n "${ORBIT_SIGNING_KEYCHAIN:-}" ]; then
+            security delete-keychain "$ORBIT_SIGNING_KEYCHAIN" || true
+          fi
+
+      - name: Write manifest.json
+        id: manifest
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.dmg.outputs.version }}"
+          DMG="${{ steps.dmg.outputs.path }}"
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+
+          version = os.environ["VERSION"]
+          dmg = os.environ["DMG"]
+          repository = os.environ["GITHUB_REPOSITORY"]
+          tag = f"v{version}"
+          digest = hashlib.sha256(open(dmg, "rb").read()).hexdigest()
+          manifest = {
+              "version": version,
+              "macos_url": f"https://github.com/{repository}/releases/download/{tag}/{os.path.basename(dmg)}",
+              "sha256": digest,
+              "min_macos": "11.0",
+              "notes": f"OrbitAutoPilot {version} (universal2)",
+          }
+          with open("dist/manifest.json", "w", encoding="utf-8") as handle:
+              json.dump(manifest, handle, indent=2)
+          print(json.dumps(manifest, indent=2))
+          PY
+        env:
+          VERSION: ${{ steps.dmg.outputs.version }}
+          DMG: ${{ steps.dmg.outputs.path }}
+
+      - name: Publish release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="$(cat client/VERSION)"
+          TAG="${GITHUB_REF_NAME}"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG does not match client/VERSION ($VERSION)"
+            exit 1
+          fi
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "OrbitAutoPilot $VERSION" --notes "OrbitAutoPilot $VERSION"
+          gh release upload "$TAG" \
+            "dist/OrbitAutoPilot-${VERSION}-universal2.dmg" \
+            "dist/manifest.json" \
+            --clobber
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal2
+          path: |
+            dist/OrbitAutoPilot-*.dmg
+            dist/manifest.json
+          if-no-files-found: error

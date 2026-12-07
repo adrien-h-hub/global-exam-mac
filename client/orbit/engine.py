@@ -1,0 +1,1031 @@
+"""Playwright engine: browser discovery, first-run Chromium bootstrap and the solver.
+
+Playwright is imported lazily so that ``--self-test`` and the UI can start (and
+report problems) even when the driver is missing.
+"""
+
+import asyncio
+import json
+import os
+import random
+import re
+import socket
+import subprocess
+import tempfile
+from urllib.parse import urlparse
+
+from bs4 import BeautifulSoup
+
+from .config import IS_MAC, PROFILE_DIR, restrict_permissions
+
+# =====================================================================
+# BROWSER DISCOVERY
+# =====================================================================
+MAC_BROWSER_BUNDLES = (
+    ("Google Chrome", "Google Chrome", "channel", "chrome"),
+    ("Microsoft Edge", "Microsoft Edge", "channel", "msedge"),
+    ("Brave Browser", "Brave Browser", "executable", "Brave Browser"),
+)
+APPLICATIONS_DIR = "/Applications"
+
+CHROMIUM_BUNDLE_PREFIXES = ("chromium-", "chromium_headless_shell-")
+
+
+class BrowserCandidate:
+    """An installed, Playwright-drivable browser."""
+
+    def __init__(self, name, app_path, kind, value):
+        self.name = name
+        self.app_path = app_path
+        self.kind = kind
+        self.value = value
+
+    @property
+    def executable_path(self):
+        if self.kind != "executable":
+            return None
+        return os.path.join(self.app_path, "Contents", "MacOS", self.value)
+
+    def launch_options(self):
+        if self.kind == "channel":
+            return {"channel": self.value}
+        return {"executable_path": self.executable_path}
+
+    def __repr__(self):
+        return f"BrowserCandidate(name={self.name!r}, kind={self.kind!r})"
+
+
+def mac_browser_candidates(applications_dir=APPLICATIONS_DIR):
+    candidates = []
+    for name, bundle, kind, value in MAC_BROWSER_BUNDLES:
+        app_path = os.path.join(applications_dir, f"{bundle}.app")
+        candidates.append(BrowserCandidate(name, app_path, kind, value))
+    return candidates
+
+
+def detect_installed_browsers(exists=os.path.exists, candidates=None):
+    """Installed supported browsers, in preference order.
+
+    Channel-based browsers are probed through their .app bundle; Brave is launched
+    by executable path, so the binary itself (not just the bundle) must exist.
+    """
+    candidates = candidates if candidates is not None else mac_browser_candidates()
+    installed = []
+    for candidate in candidates:
+        probe = candidate.executable_path or candidate.app_path
+        if exists(probe):
+            installed.append(candidate)
+    return installed
+
+
+def chromium_cache_dirs(environ=None, home=None, is_mac=None):
+    """Directories where Playwright keeps downloaded browsers."""
+    environ = os.environ if environ is None else environ
+    home = os.path.expanduser("~") if home is None else home
+    is_mac = IS_MAC if is_mac is None else is_mac
+
+    override = (environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+    if override and override != "0":
+        return [override]
+    if override == "0":
+        package_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+        return [os.path.join(package_root, ".local-browsers")]
+    if is_mac:
+        return [os.path.join(home, "Library", "Caches", "ms-playwright")]
+    return [os.path.join(home, ".cache", "ms-playwright")]
+
+
+def playwright_chromium_installed(directories=None, listdir=os.listdir, isdir=os.path.isdir):
+    directories = directories if directories is not None else chromium_cache_dirs()
+    for directory in directories:
+        try:
+            entries = listdir(directory)
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.startswith(CHROMIUM_BUNDLE_PREFIXES) and isdir(os.path.join(directory, entry)):
+                return True
+    return False
+
+
+def browser_status_message(installed, chromium_ready):
+    """User-facing status shown before the engine starts."""
+    if installed:
+        names = ", ".join(candidate.name for candidate in installed)
+        return f"Navigateur détecté : {names}"
+    if chromium_ready:
+        return "Moteur Chromium installé"
+    return (
+        "Aucun navigateur compatible trouvé. Installez Google Chrome, Microsoft Edge "
+        "ou Brave, ou laissez OrbitAutoPilot installer Chromium automatiquement."
+    )
+
+
+def build_launch_plan(profile_dir, browser_args, installed, chromium_ready):
+    """Ordered launch attempts: installed browsers first, then Playwright Chromium."""
+    viewport = {"width": 1280, "height": 800}
+    plan = []
+    for candidate in installed:
+        options = {
+            "user_data_dir": profile_dir,
+            "headless": False,
+            "viewport": viewport,
+            "args": browser_args,
+            "timeout": 15000,
+        }
+        options.update(candidate.launch_options())
+        plan.append((f"{candidate.name} (persistent)", options, True))
+    if chromium_ready:
+        plan.append((
+            "Playwright Chromium (persistent)",
+            {
+                "user_data_dir": profile_dir,
+                "headless": False,
+                "viewport": viewport,
+                "args": browser_args,
+                "timeout": 15000,
+            },
+            True,
+        ))
+        plan.append((
+            "Playwright Chromium (clean)",
+            {"headless": False, "args": browser_args, "timeout": 15000},
+            False,
+        ))
+    return plan
+
+
+# =====================================================================
+# CHROMIUM BOOTSTRAP
+# =====================================================================
+def playwright_driver_command():
+    """argv prefix that runs Playwright's CLI, including inside a frozen bundle."""
+    try:
+        from playwright._impl._driver import compute_driver_executable
+    except ImportError:
+        return None
+    try:
+        driver = compute_driver_executable()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if isinstance(driver, (tuple, list)):
+        argv = [str(part) for part in driver if part]
+    else:
+        argv = [str(driver)] if driver else []
+    if argv and os.name == "posix" and os.path.isfile(argv[0]) and not os.access(argv[0], os.X_OK):
+        # PyInstaller ships the driver's node binary as package data and does not
+        # always keep its executable bit inside the .app bundle.
+        try:
+            os.chmod(argv[0], 0o755)
+        except OSError:
+            return None
+    return argv or None
+
+
+def install_playwright_chromium(log_callback, timeout=1800, runner=subprocess.run):
+    """One-time Chromium download for machines without a supported browser."""
+    argv = playwright_driver_command()
+    if not argv:
+        log_callback(
+            "[WARNING] Playwright CLI introuvable. Installez Google Chrome, "
+            "ou lancez: python -m playwright install chromium"
+        )
+        return False
+    log_callback("[SETUP] Téléchargement de Chromium (une seule fois)...")
+    try:
+        completed = runner(
+            argv + ["install", "chromium"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log_callback(f"[WARNING] Téléchargement Chromium impossible: {exc}")
+        return False
+    if getattr(completed, "returncode", 1) != 0:
+        lines = (completed.stderr or completed.stdout or "").strip().splitlines()
+        details = " | ".join(lines[-2:]) if lines else f"code {completed.returncode}"
+        log_callback(f"[WARNING] Téléchargement Chromium échoué: {details}")
+        return False
+    log_callback("[SETUP] Chromium installé.")
+    return True
+
+
+def ensure_browser(log_callback, status_callback=None, is_mac=None, installer=None):
+    """Return ``(installed, chromium_ready)``, installing Chromium when needed."""
+    installer = installer or install_playwright_chromium
+    installed = detect_installed_browsers() if (IS_MAC if is_mac is None else is_mac) else []
+    chromium_ready = playwright_chromium_installed()
+    if installed or chromium_ready:
+        return installed, chromium_ready
+
+    log_callback("[SETUP] " + browser_status_message(installed, chromium_ready))
+    if status_callback:
+        status_callback("Installation de Chromium...")
+    installer(log_callback)
+    return installed, playwright_chromium_installed()
+
+
+# =====================================================================
+# PROFILE LOCKS
+# =====================================================================
+def _process_is_alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _singleton_lock_owner(path):
+    """Chromium stores `<hostname>-<pid>` as the SingletonLock symlink target."""
+    try:
+        target = os.readlink(path)
+    except OSError:
+        return None
+    host, separator, pid_text = target.rpartition("-")
+    if not separator:
+        return None
+    try:
+        return host, int(pid_text)
+    except ValueError:
+        return None
+
+
+def clear_singleton_locks(profile_dir):
+    """Remove Chromium profile locks left behind by an earlier crash.
+
+    On macOS and Linux Chrome writes SingletonLock/SingletonCookie/SingletonSocket
+    as symlinks. os.path.exists() follows them, so the dangling link left by a
+    crash was invisible and Chrome refused to reuse the profile. A lock owned by
+    a live process on this host is kept so a running session is never corrupted.
+    """
+    removed = []
+    hostname = socket.gethostname()
+    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile"):
+        path = os.path.join(profile_dir, name)
+        if not os.path.lexists(path):
+            continue
+        owner = _singleton_lock_owner(path)
+        if owner and owner[0] == hostname and _process_is_alive(owner[1]):
+            continue
+        try:
+            os.unlink(path)
+        except OSError:
+            continue
+        removed.append(name)
+    return removed
+
+
+# =====================================================================
+# PLAYWRIGHT ENGINE CONTROLLER
+# =====================================================================
+class BotController:
+    def __init__(self, log_callback, status_callback, progress_callback, telemetry_callback):
+        self.log = log_callback
+        self.set_status = status_callback
+        self.set_progress = progress_callback
+        self.update_telemetry = telemetry_callback
+
+        self.current_props = None
+        self.current_url = ""
+        self.browser_ready = False
+        self.running = False
+        self.shutdown_requested = False
+
+        self.target_activities = 5
+        self.target_accuracy = 85
+        self.time_per_activity_mins = 15
+        self.authorized_email = ""
+        self.auto_chain = True
+
+        self.loop = None
+        self.page = None
+        self.context = None
+        self.browser = None
+
+    async def handle_response(self, response):
+        content_type = response.headers.get("content-type", "").lower()
+        if "json" in content_type:
+            try:
+                url = response.url
+                if "/activity/" in url and "/content/" in url:
+                    data = await response.json()
+                    if "props" in data:
+                        self.current_props = data["props"]
+                        self.current_url = url
+                        q_num = self.current_props.get("activityPagination", {}).get("meta", {}).get("current_question_number", 0)
+                        part_id = self.current_props.get("examPart", {}).get("data", {}).get("id")
+                        self.log(f"[SYNC] Slide ID: {part_id} | Question {q_num}")
+            except Exception:
+                pass
+
+    async def extract_initial_props(self):
+        try:
+            live_props = await self.page.evaluate(
+                """() => {
+                    const app = document.getElementById('app');
+                    if (app && app.__vue_app__) {
+                        const pageProps = app.__vue_app__.config?.globalProperties?.$page?.props;
+                        if (pageProps) return JSON.parse(JSON.stringify(pageProps));
+                    }
+                    if (app && app.dataset && app.dataset.page) {
+                        return JSON.parse(app.dataset.page).props || null;
+                    }
+                    return null;
+                }"""
+            )
+            if live_props and ("examPart" in live_props or "examQuestions" in live_props):
+                return live_props
+        except Exception:
+            pass
+
+        try:
+            raw_html = await self.page.content()
+            soup = BeautifulSoup(raw_html, "html.parser")
+            app_div = soup.find(id="app")
+            if app_div and app_div.get("data-page"):
+                return json.loads(app_div["data-page"]).get("props", {})
+        except Exception:
+            pass
+        return None
+
+    async def scroll_page_down(self):
+        await self.page.evaluate(
+            """() => {
+                window.scrollBy({ top: 550, behavior: 'instant' });
+                const scrollables = Array.from(document.querySelectorAll('#app div, #app main, #app section')).filter(el => {
+                    const style = window.getComputedStyle(el);
+                    return (style.overflowY === 'auto' || style.overflowY === 'scroll') && el.scrollHeight > el.clientHeight;
+                });
+                for (const el of scrollables) {
+                    el.scrollTop = el.scrollHeight;
+                }
+            }"""
+        )
+        await asyncio.sleep(0.2)
+
+    async def real_click_button_or_link(self, text_list, allow_links=False):
+        selector_prefix = "button, a, [role='button']" if allow_links else "button"
+        for attempt in range(2):
+            for text in text_list:
+                for tag in selector_prefix.split(", "):
+                    loc = self.page.locator(f"{tag}:has-text('{text}')")
+                    count = await loc.count()
+                    for i in range(count):
+                        el = loc.nth(i)
+                        if await el.is_visible() and await el.is_enabled():
+                            await el.evaluate("node => node.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' })")
+                            await asyncio.sleep(0.2)
+                            box = await el.bounding_box()
+                            self.log(f"   [CLICK] '{text}'")
+                            if box and 0 <= box["y"] <= 800:
+                                await self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                            else:
+                                await el.click(force=True)
+                            return text
+            if attempt == 0:
+                await self.scroll_page_down()
+        return None
+
+    async def wait_for_slide_change(self, old_part_id, timeout=6.5):
+        elapsed = 0.0
+        step = 0.3
+        while elapsed < timeout:
+            await asyncio.sleep(step)
+            elapsed += step
+            if "/result" in self.page.url:
+                return True
+            live = await self.extract_initial_props()
+            if live and "examPart" in live:
+                self.current_props = live
+            new_id = self.current_props.get("examPart", {}).get("data", {}).get("id") if self.current_props else None
+            if new_id and new_id != old_part_id:
+                await asyncio.sleep(0.8)
+                return True
+        return False
+
+    @staticmethod
+    def clean_text(val):
+        if not val:
+            return ""
+        text = re.sub(r"<[^>]+>", "", str(val))
+        text = text.replace("’", "'").replace("‘", "'").replace("\u00a0", " ")
+        return re.sub(r"\s+", " ", text).strip()
+
+    @staticmethod
+    def is_right_flag(a):
+        val = a.get("is_right_answer")
+        return val is True or val == 1 or str(val).lower() == "true"
+
+    @staticmethod
+    def extract_image_slug(ans_dict):
+        raw_sources = []
+        for key in ["name", "value", "content", "label"]:
+            val = str(ans_dict.get(key) or "")
+            match = re.search(r'<img[^>]+src=["\']([^"\']+)["\']', val, re.IGNORECASE)
+            if match:
+                raw_sources.append(match.group(1))
+
+        for key in ["image", "media", "illustration", "picture", "file", "url", "src"]:
+            item = ans_dict.get(key)
+            if isinstance(item, str) and item:
+                raw_sources.append(item)
+            elif isinstance(item, dict):
+                for subkey in ["url", "src", "path", "original_url", "file_name", "name"]:
+                    if isinstance(item.get(subkey), str) and item.get(subkey):
+                        raw_sources.append(item[subkey])
+                if isinstance(item.get("data"), dict):
+                    for subkey in ["url", "src", "path", "file_name"]:
+                        if isinstance(item["data"].get(subkey), str):
+                            raw_sources.append(item["data"][subkey])
+
+        for src in raw_sources:
+            parsed_path = urlparse(src).path
+            filename = parsed_path.split("/")[-1]
+            if filename:
+                return filename
+        return None
+
+    def extract_answer_objects(self, q, sabotage=False):
+        answers = q.get("exam_answers", [])
+        if not answers:
+            direct = self.clean_text(q.get("answer") or q.get("solution") or q.get("right_answer"))
+            if sabotage and direct:
+                direct = direct + "x"
+            return [{"text": direct, "id": None, "index": 0, "img_slug": None}] if direct else []
+
+        indexed = []
+        for idx, a in enumerate(answers):
+            raw_text = a.get("name") or a.get("value") or a.get("content") or a.get("label") or ""
+            indexed.append({
+                "raw": a,
+                "index": idx,
+                "id": a.get("id"),
+                "text": self.clean_text(raw_text),
+                "img_slug": self.extract_image_slug(a),
+                "is_right": self.is_right_flag(a),
+                "order": a.get("order") if a.get("order") is not None else a.get("position")
+            })
+
+        if any(item["order"] is not None for item in indexed):
+            sorted_ans = sorted(indexed, key=lambda x: x["order"] if x["order"] is not None else 999)
+            if any(item["is_right"] for item in sorted_ans):
+                sorted_ans = [item for item in sorted_ans if item["is_right"]]
+            if sabotage and len(sorted_ans) >= 2:
+                return list(reversed(sorted_ans))
+            return sorted_ans
+
+        right = [item for item in indexed if item["is_right"]]
+        wrong = [item for item in indexed if not item["is_right"]]
+
+        if sabotage:
+            if wrong:
+                return [random.choice(wrong)]
+            elif len(right) == 1 and right[0]["text"]:
+                mutated = dict(right[0])
+                if " " in mutated["text"]:
+                    words = mutated["text"].split()
+                    words.reverse()
+                    mutated["text"] = " ".join(words)
+                else:
+                    mutated["text"] = mutated["text"] + "s"
+                return [mutated]
+
+        if right:
+            return right
+        if sabotage and len(indexed) >= 2:
+            return list(reversed(indexed))
+        return indexed
+
+    async def real_click_word_on_screen(self, target_text):
+        if not target_text:
+            return False
+
+        for attempt in range(2):
+            coords = await self.page.evaluate(
+                """(word) => {
+                    const norm = s => (s || '').replace(/[’‘]/g, "'").replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+                    const target = norm(word);
+                    const targetLower = target.toLowerCase();
+                    const all = Array.from(document.querySelectorAll('#app *'));
+                    const matches = [];
+
+                    for (const el of all) {
+                        if (el.dataset.botUsed === 'true') continue;
+                        if (['SCRIPT', 'STYLE', 'SVG', 'PATH'].includes(el.tagName)) continue;
+
+                        const btnParent = el.closest('button, [role="button"], label');
+                        if (btnParent) {
+                            if (btnParent.dataset.botUsed === 'true') continue;
+                            if (btnParent.disabled || btnParent.getAttribute('aria-disabled') === 'true') continue;
+                            const cls = btnParent.className || '';
+                            if (typeof cls === 'string' && (cls.includes('disabled') || cls.includes('opacity-50') || cls.includes('pointer-events-none'))) continue;
+                        }
+
+                        const rect = el.getBoundingClientRect();
+                        if (rect.width < 5 || rect.height < 5) continue;
+                        const style = window.getComputedStyle(el);
+                        if (style.visibility === 'hidden' || style.display === 'none' || parseFloat(style.opacity) < 0.2) continue;
+
+                        const text = norm(el.innerText || el.textContent || '');
+                        if (text === target || text.toLowerCase() === targetLower) {
+                            matches.push({ el, btnParent, area: rect.width * rect.height, y: rect.top, exactCase: text === target });
+                        }
+                    }
+
+                    if (matches.length === 0) return null;
+                    matches.sort((a, b) => {
+                        if (a.exactCase !== b.exactCase) return a.exactCase ? -1 : 1;
+                        if (Math.abs(a.area - b.area) > 50) return a.area - b.area;
+                        return b.y - a.y;
+                    });
+
+                    const best = matches[0];
+                    const clickTarget = best.btnParent || best.el;
+                    best.el.dataset.botUsed = 'true';
+                    if (best.btnParent) best.btnParent.dataset.botUsed = 'true';
+
+                    clickTarget.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+                    const finalRect = best.el.getBoundingClientRect();
+                    return { x: finalRect.left + finalRect.width / 2, y: finalRect.top + finalRect.height / 2 };
+                }""",
+                target_text
+            )
+
+            if coords:
+                await asyncio.sleep(0.15)
+                self.log(f"   [CLICK WORD] '{target_text}'")
+                await self.page.mouse.move(coords["x"], coords["y"])
+                await asyncio.sleep(0.06)
+                await self.page.mouse.down()
+                await asyncio.sleep(0.06)
+                await self.page.mouse.up()
+                await asyncio.sleep(0.42)
+                return True
+
+            if attempt == 0:
+                try:
+                    await self.page.evaluate("() => document.querySelectorAll('[data-bot-used]').forEach(el => delete el.dataset.botUsed)")
+                except Exception:
+                    pass
+
+        return False
+
+    async def click_image_or_indexed_option(self, ans_obj, total_options, q_idx=0):
+        coords = await self.page.evaluate(
+            """({ ansId, imgSlug, optionIndex, totalOptions, qIdx }) => {
+                let targetEl = null;
+                if (ansId) {
+                    const idStr = String(ansId);
+                    targetEl = document.querySelector(`input[value="${idStr}"], [data-id="${idStr}"], [id$="-${idStr}"], [id="${idStr}"], label[for*="${idStr}"]`);
+                    if (targetEl) targetEl = targetEl.closest('label, button, [role="button"]') || targetEl;
+                }
+                if (!targetEl && imgSlug) {
+                    const allNodes = Array.from(document.querySelectorAll('#app *'));
+                    const matchedNode = allNodes.find(el => {
+                        if (el.tagName === 'IMG' && (el.src || '').includes(imgSlug)) return true;
+                        const style = window.getComputedStyle(el);
+                        if (style.backgroundImage !== 'none' && style.backgroundImage.includes(imgSlug)) return true;
+                        return false;
+                    });
+                    if (matchedNode) targetEl = matchedNode.closest('label, button, [role="button"], .cursor-pointer') || matchedNode;
+                }
+                if (!targetEl && optionIndex !== null && optionIndex !== undefined) {
+                    const allLabels = Array.from(document.querySelectorAll('#app label')).filter(el => {
+                        const r = el.getBoundingClientRect();
+                        return r.width > 15 && r.height > 15;
+                    });
+                    if (allLabels.length >= totalOptions && totalOptions > 0) {
+                        const idx = (qIdx * totalOptions) + optionIndex;
+                        targetEl = allLabels[idx] || allLabels[optionIndex];
+                    } else {
+                        const imgCards = Array.from(document.querySelectorAll('#app button:has(img), #app [role="button"]:has(img), #app .cursor-pointer:has(img)')).filter(el => {
+                            const r = el.getBoundingClientRect();
+                            return r.width > 30 && r.height > 30;
+                        });
+                        if (imgCards.length >= totalOptions && totalOptions > 0) targetEl = imgCards[optionIndex];
+                    }
+                }
+                if (!targetEl) return null;
+                targetEl.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+                const rect = targetEl.getBoundingClientRect();
+                return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            }""",
+            {"ansId": ans_obj.get("id"), "imgSlug": ans_obj.get("img_slug"), "optionIndex": ans_obj.get("index"), "totalOptions": total_options, "qIdx": q_idx}
+        )
+
+        if coords:
+            await asyncio.sleep(0.15)
+            self.log(f"   [IMAGE/OPTION CLICK] Option #{ans_obj.get('index', 0) + 1}")
+            await self.page.mouse.click(coords["x"], coords["y"])
+            await asyncio.sleep(0.45)
+            return True
+        return False
+
+    async def try_open_blank_slot(self, q_idx=0):
+        slot_coords = await self.page.evaluate(
+            """(idx) => {
+                const selectors = ['[role="combobox"]', '[aria-haspopup="listbox"]', '[aria-haspopup="true"]', '.vs__dropdown-toggle', '.multiselect', 'button:has(svg)'];
+                const candidates = Array.from(document.querySelectorAll(selectors.join(','))).filter(el => {
+                    const r = el.getBoundingClientRect();
+                    const t = (el.innerText || '').trim();
+                    if (['Valider', 'Suivant', 'Terminer', 'Continuer'].some(w => t.includes(w))) return false;
+                    return r.width > 20 && r.height > 15;
+                });
+                if (candidates.length === 0) return null;
+                const target = candidates[idx] || candidates[0];
+                target.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+                const r = target.getBoundingClientRect();
+                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            }""",
+            q_idx
+        )
+        if slot_coords:
+            await asyncio.sleep(0.15)
+            await self.page.mouse.click(slot_coords["x"], slot_coords["y"])
+            await asyncio.sleep(0.4)
+            return True
+        return False
+
+    async def try_type_into_input(self, ans_text, q_idx=0):
+        inputs = self.page.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='submit']):not([type='button']):visible, textarea:visible, [contenteditable='true']:visible")
+        count = await inputs.count()
+        if count == 0:
+            return False
+
+        target_input = None
+        for i in range(count):
+            candidate = inputs.nth(i)
+            try:
+                val = await candidate.input_value()
+            except Exception:
+                val = await candidate.inner_text()
+            if not val.strip():
+                target_input = candidate
+                break
+
+        if target_input is None:
+            target_input = inputs.nth(q_idx) if count > q_idx else inputs.first
+        await target_input.evaluate("el => el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' })")
+        await asyncio.sleep(0.15)
+        box = await target_input.bounding_box()
+        if not box:
+            return False
+
+        self.log(f"   [KEYBOARD TYPE] -> '{ans_text}'")
+        await self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        await asyncio.sleep(0.15)
+        select_all_shortcut = "Meta+A" if IS_MAC else "Control+A"
+        await self.page.keyboard.press(select_all_shortcut)
+        await self.page.keyboard.press("Backspace")
+        await self.page.keyboard.type(ans_text, delay=28)
+        await asyncio.sleep(0.15)
+        await self.page.keyboard.press("Tab")
+        await asyncio.sleep(0.35)
+        return True
+
+    async def try_native_select(self, ans_text, q_idx=0):
+        selects = self.page.locator("select:visible")
+        count = await selects.count()
+        if count == 0:
+            return False
+        target_select = selects.nth(q_idx) if count > q_idx else selects.first
+        await target_select.evaluate("el => el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' })")
+        await asyncio.sleep(0.15)
+        try:
+            await target_select.select_option(label=ans_text)
+            await asyncio.sleep(0.35)
+            return True
+        except Exception:
+            return False
+
+    async def solve_question(self, q, q_idx=0, sabotage=False):
+        q_type = (q.get("exam_question_type_code") or "").upper()
+        total_options = len(q.get("exam_answers", []))
+        ans_objects = self.extract_answer_objects(q, sabotage=sabotage)
+        mode_tag = "SABOTAGE (Intentional Error)" if sabotage else "ACCURATE"
+        summary = [a["text"] or f"Image#{a['index']+1}" for a in ans_objects]
+        self.log(f"[Q#{q_idx + 1} | {mode_tag}] {q_type} -> {summary}")
+
+        if not ans_objects:
+            return False
+        if await self.page.locator("select:visible").count() > 0:
+            for ans in ans_objects:
+                if ans["text"]:
+                    await self.try_native_select(ans["text"], q_idx)
+            return True
+
+        visible_text_inputs = await self.page.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='submit']):not([type='button']):visible, textarea:visible, [contenteditable='true']:visible").count()
+        if visible_text_inputs > 0:
+            for ans in ans_objects:
+                if ans["text"]:
+                    await self.try_type_into_input(ans["text"], q_idx)
+            return True
+
+        clicked_all = True
+        for ans in ans_objects:
+            ans_text = ans["text"]
+            ok = False
+            if ans_text:
+                ok = await self.real_click_word_on_screen(ans_text)
+                if not ok and len(ans_objects) == 1:
+                    if await self.try_open_blank_slot(q_idx):
+                        ok = await self.real_click_word_on_screen(ans_text)
+                if not ok and " " in ans_text:
+                    words = ans_text.split()
+                    if sabotage and len(words) >= 2:
+                        words = list(reversed(words))
+                    split_ok = True
+                    for w in words:
+                        w_ok = await self.real_click_word_on_screen(w)
+                        if not w_ok:
+                            w_clean = w.strip(".,!?;:")
+                            if w_clean and w_clean != w:
+                                w_ok = await self.real_click_word_on_screen(w_clean)
+                        if not w_ok:
+                            split_ok = False
+                    ok = split_ok
+            if not ok:
+                ok = await self.click_image_or_indexed_option(ans, total_options, q_idx)
+            if not ok:
+                clicked_all = False
+        return clicked_all
+
+    def build_sabotage_set(self, total_slides=10):
+        exact_wrong = total_slides * (1.0 - (self.target_accuracy / 100.0))
+        base_wrong = int(exact_wrong)
+        remainder = exact_wrong - base_wrong
+        num_wrong = base_wrong + (1 if random.random() < remainder else 0)
+        num_wrong = max(0, min(total_slides, num_wrong))
+        slides = list(range(1, total_slides + 1))
+        sabotage_slides = set(random.sample(slides, num_wrong))
+        self.log(f"[ACCURACY PLAN] Target: {self.target_accuracy}% -> Will intentionally miss {num_wrong}/{total_slides} slide(s).")
+        return sabotage_slides
+
+    def _prepare_profile(self):
+        profile_suffix = "_mac" if IS_MAC else "_win"
+        active_profile_dir = PROFILE_DIR + profile_suffix
+        try:
+            os.makedirs(active_profile_dir, mode=0o700, exist_ok=True)
+        except OSError:
+            active_profile_dir = tempfile.mkdtemp(prefix=f"orbit_browser_profile{profile_suffix}-")
+        restrict_permissions(active_profile_dir, 0o700)
+
+        removed_locks = clear_singleton_locks(active_profile_dir)
+        if removed_locks:
+            self.log(f"[SYSTEM] Cleared stale browser lock(s): {', '.join(removed_locks)}")
+        return active_profile_dir
+
+    async def _launch_browser_context(self, playwright, browser_args, allow_install=True):
+        active_profile_dir = self._prepare_profile()
+        installed, chromium_ready = ensure_browser(self.log, self.set_status)
+        plan = build_launch_plan(active_profile_dir, browser_args, installed, chromium_ready)
+
+        if not plan:
+            self.log("[FATAL] " + browser_status_message(installed, chromium_ready))
+            self.set_status("Aucun navigateur disponible. Voir les logs.")
+            return None, None
+
+        missing_engine = False
+        for label, opts, is_persistent in plan:
+            try:
+                self.log(f"[SYSTEM] Launching {label}...")
+                if is_persistent:
+                    context = await playwright.chromium.launch_persistent_context(**opts)
+                    return context, None
+                launch_opts = {key: value for key, value in opts.items() if key != "viewport"}
+                browser = await playwright.chromium.launch(**launch_opts)
+                context = await browser.new_context(viewport={"width": 1280, "height": 800})
+                return context, browser
+            except Exception as err:
+                message = str(err)
+                if "Executable doesn't exist" in message or "playwright install" in message:
+                    missing_engine = True
+                first_line = message.strip().splitlines()[0] if message.strip() else err.__class__.__name__
+                self.log(f"[WARNING] {label} unavailable: {first_line[:160]}")
+
+        if missing_engine and allow_install:
+            if await asyncio.to_thread(install_playwright_chromium, self.log):
+                return await self._launch_browser_context(playwright, browser_args, allow_install=False)
+
+        self.log("[FATAL] Aucun navigateur compatible. Installez Google Chrome, "
+                 "ou lancez: python -m playwright install chromium")
+        return None, None
+
+    async def main_loop(self):
+        try:
+            await self._run_engine()
+        except Exception as exc:
+            self.log(f"[FATAL] Engine stopped unexpectedly: {exc}")
+            self.set_status("Error: engine stopped — see logs.")
+        finally:
+            self.update_telemetry("ENG", False)
+
+    async def _run_engine(self):
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as playwright:
+            self.log("[SYSTEM] Preparing Browser environment...")
+
+            browser_args = [
+                "--disable-background-timer-throttling",
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-extensions"
+            ]
+
+            self.context, self.browser = await self._launch_browser_context(playwright, browser_args)
+            if not self.context:
+                self.log("[FATAL] No compatible browser could be launched.")
+                self.set_status("Error: Browser failed to launch. See logs.")
+                return
+
+            self.update_telemetry("ENG", True)
+
+            self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+            self.page.on("response", self.handle_response)
+
+            self.log("[SYSTEM] Navigating to GlobalExam login...")
+            try:
+                await self.page.goto("https://auth.global-exam.com/login", wait_until="domcontentloaded", timeout=20000)
+            except Exception as nav_err:
+                self.log(f"[WARNING] Initial page load slow, continuing anyway: {nav_err}")
+
+            self.browser_ready = True
+
+            self.set_status("En attente de connexion manuelle...")
+            self.log(f"\n[ATTENTION] Connecte-toi MANUELLEMENT avec le compte : {self.authorized_email}")
+            self.log("Ouvre ta première activité, ferme les pop-ups, puis clique sur 'START BOT'.\n")
+
+            while not self.shutdown_requested:
+                if not self.running:
+                    await asyncio.sleep(0.4)
+                    continue
+
+                completed_activities = 0
+                target_total = self.target_activities
+                self.set_progress(0.0, f"Activity 0 / {target_total}")
+
+                self.current_props = await self.extract_initial_props()
+                if not self.current_props or "examPart" not in self.current_props:
+                    self.log("[SYNC] Reloading page to capture Inertia state...")
+                    try:
+                        await self.page.reload(wait_until="domcontentloaded", timeout=15000)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(2.0)
+                    self.current_props = await self.extract_initial_props()
+
+                last_solved_part_id = None
+                slide_counter = 0
+
+                total_q = self.current_props.get("activityPagination", {}).get("meta", {}).get("total", 10) if self.current_props else 10
+                if not isinstance(total_q, int) or total_q <= 0:
+                    total_q = 10
+                sabotage_slides = self.build_sabotage_set(total_q)
+
+                while self.running and completed_activities < target_total:
+                    await asyncio.sleep(1.3)
+
+                    if "/result" in self.page.url:
+                        completed_activities += 1
+                        prog = completed_activities / max(1, target_total)
+                        self.set_progress(prog, f"Activity {completed_activities} / {target_total}")
+                        self.log(f"\n[COMPLETED] Activity {completed_activities}/{target_total} finished!")
+
+                        if completed_activities >= target_total:
+                            self.log("[BATCH DONE] All requested activities completed!")
+                            self.set_status(f"Completed {completed_activities}/{target_total} Activities!")
+                            self.running = False
+                            break
+
+                        self.log("[NEXT ACTIVITY] Checking for module transition...")
+                        await asyncio.sleep(2.0)
+
+                        await self.real_click_button_or_link(["Plus tard"])
+                        await asyncio.sleep(1.0)
+
+                        if not self.auto_chain:
+                            self.log("[PAUSE] Auto-chain is OFF. Bot paused.")
+                            self.set_status("Paused — Click START BOT for next activity")
+                            self.running = False
+                            continue
+
+                        next_act_btn = await self.real_click_button_or_link([
+                            "Module suivant",
+                            "Terminer le module",
+                            "Retour aux modules",
+                            "Aller au module suivant",
+                            "Passer à la suite",
+                            "Activité suivante",
+                            "Exercice suivant",
+                            "Prochaine activité",
+                            "Suivant",
+                            "Continuer",
+                            "Next activity",
+                            "Next"
+                        ], allow_links=True)
+
+                        if next_act_btn:
+                            for _ in range(25):
+                                await asyncio.sleep(0.5)
+                                if "/result" not in self.page.url and "/activity/" in self.page.url:
+                                    break
+                            await asyncio.sleep(1.5)
+                            self.current_props = await self.extract_initial_props()
+                            last_solved_part_id = None
+                            slide_counter = 0
+
+                            total_q = self.current_props.get("activityPagination", {}).get("meta", {}).get("total", 10) if self.current_props else 10
+                            if not isinstance(total_q, int) or total_q <= 0:
+                                total_q = 10
+                            sabotage_slides = self.build_sabotage_set(total_q)
+                        else:
+                            self.log("[!] Could not find transition button. Pausing.")
+                            self.running = False
+                        continue
+
+                    live_props = await self.extract_initial_props()
+                    if live_props and "examPart" in live_props:
+                        self.current_props = live_props
+                    if not self.current_props:
+                        continue
+
+                    exam_part = self.current_props.get("examPart", {}).get("data", {})
+                    part_id = exam_part.get("id")
+                    is_scorable = exam_part.get("is_scorable", False)
+                    questions = self.current_props.get("examQuestions", {}).get("data", [])
+
+                    if "/correction" in self.current_url or "/correction" in self.page.url:
+                        clicked = await self.real_click_button_or_link(["Suivant", "Terminer", "Voir mes résultats", "Continuer"])
+                        if clicked:
+                            await self.wait_for_slide_change(part_id, timeout=6.0)
+                        continue
+
+                    if not is_scorable and len(questions) == 0:
+                        self.log(f"[INTRO SLIDE] Advancing past intro ({part_id})...")
+                        clicked = await self.real_click_button_or_link(["Suivant", "Continuer", "Commencer", "Démarrer"])
+                        if clicked:
+                            await self.wait_for_slide_change(part_id, timeout=6.0)
+                        continue
+
+                    if len(questions) > 0:
+                        q_num = self.current_props.get("activityPagination", {}).get("meta", {}).get("current_question_number", slide_counter)
+                        current_slide_key = f"{part_id}_Q{q_num}"
+
+                        if current_slide_key != last_solved_part_id:
+                            slide_counter += 1
+
+                            meta_total = self.current_props.get("activityPagination", {}).get("meta", {}).get("total")
+                            if isinstance(meta_total, int) and meta_total > 0 and meta_total != total_q:
+                                total_q = meta_total
+                                sabotage_slides = self.build_sabotage_set(total_q)
+
+                            self.set_status(f"Activity {completed_activities + 1}/{target_total} — Solving Slide #{q_num}/{total_q}")
+
+                            try:
+                                await self.page.evaluate("() => document.querySelectorAll('[data-bot-used]').forEach(el => delete el.dataset.botUsed)")
+                            except Exception:
+                                pass
+
+                            should_sabotage = (q_num in sabotage_slides) or (slide_counter in sabotage_slides)
+                            all_handled = True
+                            for q_idx, q in enumerate(questions):
+                                sab_this = should_sabotage and (q_idx == 0)
+                                ok = await self.solve_question(q, q_idx, sabotage=sab_this)
+                                if not ok:
+                                    all_handled = False
+
+                            last_solved_part_id = current_slide_key
+
+                            target_delay_per_slide = (self.time_per_activity_mins * 60) / float(total_q)
+                            actual_sleep = max(1.2, target_delay_per_slide - 10)
+
+                            self.log(f"[PACING] Q#{q_num}/{total_q} solved. Waiting {int(actual_sleep)}s before validation...")
+                            await asyncio.sleep(actual_sleep)
+
+                            if all_handled:
+                                val_clicked = await self.real_click_button_or_link(["Valider"])
+                                if val_clicked:
+                                    await asyncio.sleep(1.8)
+                                next_clicked = await self.real_click_button_or_link(["Suivant", "Terminer", "Voir mes résultats", "Continuer"])
+                                if next_clicked:
+                                    await self.wait_for_slide_change(part_id, timeout=7.0)
+
+            try:
+                if self.context:
+                    await self.context.close()
+                if self.browser:
+                    await self.browser.close()
+            except Exception as exc:
+                self.log(f"[WARNING] Browser shutdown error: {exc}")

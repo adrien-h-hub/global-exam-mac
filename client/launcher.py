@@ -1,0 +1,244 @@
+"""Self-contained updater for the macOS .app bundle.
+
+Contract (see CONTRACTS.md): the release publishes a JSON manifest with a single
+``macos_url`` and the artifact's ``sha256``. The updater downloads that URL,
+refuses anything whose digest does not match, stages the bundle in a temporary
+directory and hands the replacement of the installed ``.app`` to a detached
+``/tmp`` helper so a running bundle can replace itself.
+"""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+from .orbit import config
+
+APP_BUNDLE_NAME = "OrbitAutoPilot"
+SYSTEM_APPLICATIONS = "/Applications"
+QUARANTINE_ATTR = "com.apple.quarantine"
+MANIFEST_URL = os.environ.get(
+    "ORBIT_MANIFEST_URL",
+    "https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json",
+)
+
+_VERSION_RE = re.compile(r"^\d+(\.\d+)*([.-][0-9A-Za-z]+)*$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class UpdateError(Exception):
+    """Raised when a manifest, download or install step cannot be trusted."""
+
+
+def version_key(value):
+    numbers = re.findall(r"\d+", str(value) or "")
+    return tuple(int(part) for part in numbers) if numbers else (0,)
+
+
+def is_newer(remote, local):
+    return version_key(remote) > version_key(local)
+
+
+def parse_manifest(raw):
+    """Validate the release manifest; returns a normalised dict."""
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError as exc:
+            raise UpdateError(f"manifest JSON invalide: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise UpdateError("manifest invalide: objet JSON attendu.")
+
+    version = str(raw.get("version") or "").strip()
+    if not _VERSION_RE.match(version):
+        raise UpdateError("manifest invalide: 'version' manquante ou mal formée.")
+
+    url = str(raw.get("macos_url") or "").strip()
+    if not url.lower().startswith("https://"):
+        raise UpdateError("manifest invalide: 'macos_url' doit être une URL https.")
+
+    digest = str(raw.get("sha256") or "").strip().lower()
+    if not _SHA256_RE.match(digest):
+        raise UpdateError("manifest invalide: 'sha256' doit être un condensat hexadécimal de 64 caractères.")
+
+    return {
+        "version": version,
+        "macos_url": url,
+        "sha256": digest,
+        "notes": str(raw.get("notes") or ""),
+        "min_macos": str(raw.get("min_macos") or ""),
+    }
+
+
+def fetch_manifest(url=MANIFEST_URL, opener=urllib.request.urlopen, timeout=30):
+    try:
+        with opener(url, timeout=timeout) as response:
+            payload = response.read()
+    except (urllib.error.URLError, OSError) as exc:
+        raise UpdateError(f"manifest inaccessible: {exc}") from exc
+    return parse_manifest(payload)
+
+
+def sha256_of(path, chunk_size=1 << 20):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_checksum(path, expected):
+    actual = sha256_of(path)
+    if actual.lower() != str(expected).lower():
+        raise UpdateError(f"condensat invalide pour {os.path.basename(path)} (attendu {expected}, obtenu {actual}).")
+    return True
+
+
+def download(url, destination, opener=urllib.request.urlopen, timeout=120):
+    try:
+        with opener(url, timeout=timeout) as response, open(destination, "wb") as handle:
+            shutil.copyfileobj(response, handle)
+    except (urllib.error.URLError, OSError) as exc:
+        raise UpdateError(f"téléchargement impossible: {exc}") from exc
+    return destination
+
+
+def current_version():
+    return config.CURRENT_VERSION
+
+
+def install_dir_candidates(home=None):
+    home = os.path.expanduser("~") if home is None else home
+    return [SYSTEM_APPLICATIONS, os.path.join(home, "Applications")]
+
+
+def choose_install_dir(candidates=None, isdir=os.path.isdir, iswritable=os.access):
+    """``/Applications`` when usable, otherwise the per-user Applications folder."""
+    for directory in candidates if candidates is not None else install_dir_candidates():
+        if isdir(directory) and iswritable(directory, os.W_OK):
+            return directory
+    return None
+
+
+def installed_app_path(base_dir=None):
+    base_dir = base_dir or choose_install_dir() or os.path.join(os.path.expanduser("~"), "Applications")
+    return os.path.join(base_dir, f"{APP_BUNDLE_NAME}.app")
+
+
+def build_helper_script(source_app, target_app, parent_pid, quarantine=True, workdir=None):
+    """Shell script that replaces the bundle once the current process exits."""
+    lines = [
+        "#!/bin/sh",
+        "set -eu",
+        f"while kill -0 {int(parent_pid)} 2>/dev/null; do sleep 1; done",
+        "sleep 1",
+        f'rm -rf "{target_app}"',
+        f'ditto "{source_app}" "{target_app}"',
+    ]
+    if quarantine:
+        lines.append(f'xattr -dr {QUARANTINE_ATTR} "{target_app}" || true')
+    lines.append(f'open "{target_app}"')
+    if workdir:
+        lines.append(f'rm -rf "{workdir}"')
+    return "\n".join(lines) + "\n"
+
+
+def write_helper(script, workdir=None, chmod=os.chmod):
+    directory = workdir or tempfile.mkdtemp(prefix="orbit-update-")
+    path = os.path.join(directory, "apply-update.sh")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(script)
+    chmod(path, 0o700)
+    return path
+
+
+def stage_archive(archive_path, workdir, runner=subprocess.run):
+    """Extract a .dmg or .zip release and return the staged .app path."""
+    os.makedirs(workdir, exist_ok=True)
+    lower = archive_path.lower()
+    if lower.endswith(".dmg"):
+        mount = os.path.join(workdir, "mnt")
+        os.makedirs(mount, exist_ok=True)
+        attach = runner(
+            ["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mount, archive_path],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if getattr(attach, "returncode", 1) != 0:
+            raise UpdateError(f"montage du DMG impossible: {(attach.stderr or '').strip()[:200]}")
+        try:
+            bundles = [name for name in os.listdir(mount) if name.endswith(".app")]
+            if not bundles:
+                raise UpdateError("le DMG ne contient aucune application.")
+            source = os.path.join(mount, bundles[0])
+            staged = os.path.join(workdir, bundles[0])
+            copy = runner(["ditto", source, staged], capture_output=True, text=True, check=False)
+            if getattr(copy, "returncode", 1) != 0:
+                raise UpdateError(f"copie de l'application impossible: {(copy.stderr or '').strip()[:200]}")
+        finally:
+            runner(["hdiutil", "detach", mount, "-quiet"], capture_output=True, text=True, check=False)
+        return staged
+
+    extract = runner(
+        ["ditto", "-x", "-k", archive_path, workdir], capture_output=True, text=True, check=False
+    )
+    if getattr(extract, "returncode", 1) != 0:
+        raise UpdateError(f"extraction de l'archive impossible: {(extract.stderr or '').strip()[:200]}")
+    for name in os.listdir(workdir):
+        if name.endswith(".app"):
+            return os.path.join(workdir, name)
+    raise UpdateError("l'archive ne contient aucune application.")
+
+
+def apply_update(staged_app, target_app, parent_pid=None, workdir=None, spawn=subprocess.Popen):
+    """Spawn the detached helper that swaps the bundle and relaunches it."""
+    parent_pid = os.getpid() if parent_pid is None else parent_pid
+    script = build_helper_script(staged_app, target_app, parent_pid, workdir=workdir)
+    path = write_helper(script, workdir=workdir)
+    process = spawn(["/bin/sh", path], start_new_session=True, close_fds=True)
+    return path, process
+
+
+def run(manifest_url=MANIFEST_URL, target_app=None, force=False, opener=urllib.request.urlopen, runner=subprocess.run, workdir=None):
+    """Download, verify and apply an update. Returns the manifest that was applied."""
+    manifest = fetch_manifest(manifest_url, opener=opener)
+    if not force and not is_newer(manifest["version"], current_version()):
+        raise UpdateError(
+            f"aucune mise à jour disponible (installée {current_version()}, publiée {manifest['version']})."
+        )
+
+    workdir = workdir or tempfile.mkdtemp(prefix="orbit-update-")
+    archive = os.path.join(workdir, os.path.basename(manifest["macos_url"].split("?")[0]) or "update.dmg")
+    download(manifest["macos_url"], archive, opener=opener)
+    verify_checksum(archive, manifest["sha256"])
+    staged = stage_archive(archive, workdir, runner=runner)
+    target = target_app or installed_app_path()
+    apply_update(staged, target, workdir=workdir)
+    return manifest
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    url = MANIFEST_URL
+    if "--manifest" in argv:
+        url = argv[argv.index("--manifest") + 1]
+    try:
+        manifest = run(url)
+    except (UpdateError, IndexError) as exc:
+        config.emit(f"[!] Mise à jour impossible: {exc}")
+        return 1
+    config.emit(f"Mise à jour {manifest['version']} prête; l'application va redémarrer.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,188 @@
+import sys
+
+import pytest
+import tkinter
+
+from client import app
+
+
+class FakeRoot:
+    def __init__(self):
+        self.bindings = {}
+
+    def bind_all(self, sequence, handler):
+        self.bindings[sequence] = handler
+
+
+class FakeWidget(FakeRoot):
+    def __init__(self):
+        super().__init__()
+        self.pending = []
+        self.events = []
+
+    def after(self, delay, callback):
+        self.pending.append(callback)
+
+    def event_generate(self, virtual):
+        self.events.append(virtual)
+
+    def focus_get(self):
+        return self
+
+
+def test_bind_shortcuts_registers_every_mac_binding():
+    root = FakeRoot()
+    bindings = app.bind_shortcuts(root, lambda: None, is_mac=True)
+    assert set(root.bindings) == set(bindings)
+    assert "<Command-q>" in root.bindings
+    assert "<Command-c>" in root.bindings
+
+
+def test_bind_shortcuts_runs_the_quit_callback():
+    root = FakeRoot()
+    quit_calls = []
+    app.bind_shortcuts(root, lambda: quit_calls.append(True), is_mac=True)
+    root.bindings["<Command-q>"]("event")
+    assert quit_calls == [True]
+
+
+def test_bind_shortcuts_routes_virtual_events_to_the_focused_widget():
+    root = FakeWidget()
+    app.bind_shortcuts(root, lambda: None, is_mac=True)
+    root.bindings["<Command-v>"]("event")
+    assert root.events == ["<<Paste>>"]
+
+
+def test_bind_shortcuts_uses_control_keys_off_mac():
+    root = FakeRoot()
+    app.bind_shortcuts(root, lambda: None, is_mac=False)
+    assert "<Control-c>" in root.bindings
+    assert "<Command-c>" not in root.bindings
+
+
+def test_dispatch_virtual_event_without_focus():
+    class Root(FakeRoot):
+        def focus_get(self):
+            return None
+
+    assert app.dispatch_virtual_event(Root(), "<<Copy>>") is False
+
+
+def test_dispatch_virtual_event_tolerates_a_dead_widget():
+    class Broken:
+        def event_generate(self, virtual):
+            raise tkinter.TclError("widget destroyed")
+
+    class Root(FakeRoot):
+        def focus_get(self):
+            return Broken()
+
+    assert app.dispatch_virtual_event(Root(), "<<Copy>>") is False
+
+
+def test_schedule_ui_defers_the_callback_until_the_ui_thread_runs():
+    widget = FakeWidget()
+    calls = []
+    app.schedule_ui(widget, calls.append, "done")
+    assert calls == []
+    assert len(widget.pending) == 1
+    widget.pending[0]()
+    assert calls == ["done"]
+
+
+def test_schedule_ui_skips_a_closed_window():
+    widget = FakeWidget()
+    widget._closed = True
+    app.schedule_ui(widget, lambda: pytest.fail("should not run"))
+    assert widget.pending == []
+
+
+def test_schedule_ui_skips_when_closed_before_the_callback_runs():
+    widget = FakeWidget()
+    calls = []
+    app.schedule_ui(widget, calls.append, 1)
+    widget._closed = True
+    widget.pending[0]()
+    assert calls == []
+
+
+def test_schedule_ui_swallows_a_destroyed_root():
+    class Broken:
+        _closed = False
+
+        def after(self, *args):
+            raise tkinter.TclError("main thread is not in main loop")
+
+    app.schedule_ui(Broken(), lambda: pytest.fail("should not run"))
+
+
+def test_schedule_ui_swallows_a_runtime_error():
+    class Broken:
+        _closed = False
+
+        def after(self, *args):
+            raise RuntimeError("no main loop")
+
+    app.schedule_ui(Broken(), lambda: pytest.fail("should not run"))
+
+
+def test_main_version_returns_zero(capsys):
+    assert app.main(["--version"]) == 0
+    assert app.APP_NAME in capsys.readouterr().out
+
+
+def test_self_test_passes_when_everything_is_present(monkeypatch, capsys):
+    monkeypatch.setattr(app, "load_secrets", lambda: ({"SUPABASE_URL": "x"}, None))
+    monkeypatch.setattr(app, "playwright_driver_command", lambda: [sys.executable])
+    monkeypatch.setattr(app.config, "pick_writable_dir", lambda dirs: app.config.DATA_DIR)
+    monkeypatch.setattr(app.platform, "system", lambda: "Linux")
+    assert app.self_test() == 0
+    assert "OK" in capsys.readouterr().out
+
+
+def test_self_test_fails_without_a_playwright_driver(monkeypatch, capsys):
+    monkeypatch.setattr(app, "load_secrets", lambda: ({"SUPABASE_URL": "x"}, None))
+    monkeypatch.setattr(app, "playwright_driver_command", lambda: None)
+    monkeypatch.setattr(app.config, "pick_writable_dir", lambda dirs: app.config.DATA_DIR)
+    monkeypatch.setattr(app.platform, "system", lambda: "Linux")
+    assert app.self_test() == 1
+    assert "FAIL" in capsys.readouterr().out
+
+
+def test_self_test_fails_without_secrets(monkeypatch, capsys):
+    monkeypatch.setattr(app, "load_secrets", lambda: (None, "ge_secrets.json introuvable"))
+    monkeypatch.setattr(app, "playwright_driver_command", lambda: [sys.executable])
+    monkeypatch.setattr(app.config, "pick_writable_dir", lambda dirs: app.config.DATA_DIR)
+    monkeypatch.setattr(app.platform, "system", lambda: "Linux")
+    assert app.self_test() == 1
+    assert "introuvable" in capsys.readouterr().out
+
+
+def test_main_update_reports_the_new_version(monkeypatch, capsys):
+    monkeypatch.setattr(app, "run_update", lambda url: {"version": "3.9.0"})
+    assert app.main(["--update"]) == 0
+    assert "3.9.0" in capsys.readouterr().out
+
+
+def test_main_update_reports_a_failure(monkeypatch, capsys):
+    def boom(url):
+        raise app.UpdateError("offline")
+
+    monkeypatch.setattr(app, "run_update", boom)
+    assert app.main(["--update"]) == 1
+    assert "offline" in capsys.readouterr().out
+
+
+def test_main_without_secrets_shows_a_fatal_error(monkeypatch):
+    shown = []
+    monkeypatch.setattr(app, "load_secrets", lambda: (None, "missing secrets"))
+    monkeypatch.setattr(app, "show_fatal_error", shown.append)
+    assert app.main([]) == 1
+    assert shown == ["missing secrets"]
+
+
+def test_entry_point_module_is_importable():
+    import importlib
+
+    module = importlib.import_module("main")
+    assert module.main is app.main
