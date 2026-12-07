@@ -125,6 +125,13 @@ def test_write_helper_is_owner_executable(tmp_path):
     assert open(path, encoding="utf-8").read() == "#!/bin/sh\necho hi\n"
 
 
+def test_write_helper_creates_a_missing_workdir(tmp_path):
+    nested = tmp_path / "does" / "not" / "exist"
+    path = launcher.write_helper("#!/bin/sh\n", workdir=str(nested))
+    assert os.path.dirname(path) == str(nested)
+    assert os.path.isfile(path)
+
+
 def test_apply_update_spawns_a_detached_helper(tmp_path):
     staged = tmp_path / "staged" / "OrbitAutoPilot.app"
     staged.mkdir(parents=True)

@@ -158,6 +158,8 @@ def build_helper_script(source_app, target_app, parent_pid, quarantine=True, wor
 
 def write_helper(script, workdir=None, chmod=os.chmod):
     directory = workdir or tempfile.mkdtemp(prefix="orbit-update-")
+    # A caller-supplied staging directory (e.g. the DMG smoke test's) may not exist yet.
+    os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, "apply-update.sh")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(script)
