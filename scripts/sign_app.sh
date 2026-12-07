@@ -4,8 +4,10 @@
 #   scripts/sign_app.sh <app> [identity] [entitlements]
 #
 # Nested Mach-O files are signed first (libraries without entitlements, helper
-# executables with them), then the bundle itself. Signing is skipped cleanly when
-# no Developer ID identity is available, so unsigned builds still work.
+# executables with them), then the bundle itself. Pass "-" to ad-hoc sign, which
+# is what an unsigned release needs after lipo/Info.plist edits invalidate
+# PyInstaller's own signature (Apple Silicon refuses to run an invalid signature).
+# Without an identity and without "-" the script fails with exit 3.
 set -euo pipefail
 
 APP="${1:?usage: sign_app.sh <app> [identity] [entitlements]}"
@@ -29,7 +31,17 @@ if [ ! -f "$ENTITLEMENTS" ]; then
   exit 2
 fi
 
-echo "signing with $IDENTITY"
+# `--timestamp` needs a real certificate, and an ad-hoc signature cannot carry the
+# hardened runtime; `--deep` lets codesign walk the embedded frameworks in order.
+if [ "$IDENTITY" = "-" ]; then
+  echo "ad-hoc signing $APP"
+  /usr/bin/codesign --force --deep --sign - "$APP"
+  /usr/bin/codesign --verify --deep --strict --verbose=2 "$APP"
+  echo "signed (ad-hoc) $APP"
+  exit 0
+fi
+
+echo "signing with $IDENTITY $APP"
 
 while IFS= read -r -d '' file; do
   if ! file -b "$file" 2>/dev/null | grep -q "Mach-O"; then

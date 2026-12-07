@@ -89,6 +89,12 @@ def test_sign_script_uses_the_hardened_runtime_and_entitlements():
     assert "codesign --verify --deep --strict" in body
 
 
+def test_sign_script_supports_ad_hoc_after_lipo_and_plist_edits():
+    body = read(SCRIPTS / "sign_app.sh")
+    assert '--deep --sign -' in body
+    assert body.index('--deep --sign -') < body.index("signing with $IDENTITY")
+
+
 def test_make_dmg_script_creates_an_applications_shortcut():
     body = read(SCRIPTS / "make_dmg.sh")
     assert "hdiutil create" in body

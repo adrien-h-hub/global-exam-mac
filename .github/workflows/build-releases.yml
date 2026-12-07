@@ -160,10 +160,14 @@ jobs:
             "work-x86_64/OrbitAutoPilot.app" \
             "dist/OrbitAutoPilot.app"
 
-      - name: Stamp and verify the universal bundle
+      - name: Stamp, re-sign and verify the universal bundle
         run: |
           set -euo pipefail
           python scripts/set_bundle_version.py "dist/OrbitAutoPilot.app" "$(cat client/VERSION)"
+          # lipo and the Info.plist stamp both invalidate PyInstaller's signature,
+          # and macOS refuses an invalid one; a Developer ID signature replaces
+          # this ad-hoc one below when the Apple secrets are configured.
+          scripts/sign_app.sh "dist/OrbitAutoPilot.app" "-" "assets/entitlements.plist"
           scripts/verify_bundle.sh "dist/OrbitAutoPilot.app" "$(cat client/VERSION)" --require-universal
           "dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot" --self-test
 
