@@ -4,11 +4,17 @@ import asyncio
 import json
 import random
 import re
+import socket
+import subprocess
+import tempfile
 import threading
 import uuid
 import base64
+import hashlib
 import time
 import platform
+import tkinter as tk
+from tkinter import messagebox as tk_messagebox
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import customtkinter as ctk
@@ -17,28 +23,151 @@ from playwright.async_api import async_playwright
 from supabase import create_client, Client
 
 CURRENT_VERSION = "3.4.8"
-HWID_RAW = str(uuid.getnode())
+APP_NAME = "OrbitAutoPilot"
 IS_MAC = platform.system() == "Darwin"
+# "Consolas" only ships with Windows: Tk silently substitutes a proportional font on macOS.
+MONOSPACE_FONT_FAMILY = "Menlo" if IS_MAC else "Consolas"
 
-# Resolve absolute directory where the executable/script resides to prevent path bugs
-if getattr(sys, 'frozen', False):
-    APP_DIR = os.path.dirname(sys.executable)
-else:
-    APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Use a guaranteed writable user data directory on macOS to avoid AppTranslocation read-only errors
-if IS_MAC:
-    DATA_DIR = os.path.expanduser("~/Library/Application Support/OrbitAutoPilot")
+def emit(line=""):
+    """Write a diagnostic line when a console is attached (a --windowed .app has none)."""
+    stream = getattr(sys, "stdout", None)
+    if stream is not None:
+        stream.write(line + "\n")
+        stream.flush()
+
+
+def resolve_app_dir():
+    """Directory of the executable when frozen, of this script when run from source."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.realpath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+APP_DIR = resolve_app_dir()
+
+
+def resolve_resource_path(filename):
+    """Locate a read-only resource bundled with the app.
+
+    PyInstaller 6 splits a macOS .app into Contents/Frameworks (sys._MEIPASS) and
+    Contents/Resources (where --add-data files land), so both are checked before
+    falling back to the executable/script directory used when running from source.
+    """
+    search_dirs = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        search_dirs.append(meipass)
+        search_dirs.append(os.path.join(os.path.dirname(meipass), "Resources"))
+    search_dirs.append(APP_DIR)
+    search_dirs.append(os.path.join(os.path.dirname(APP_DIR), "Resources"))
+
+    for directory in search_dirs:
+        candidate = os.path.join(directory, filename)
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def candidate_data_dirs():
+    """Writable locations for the keystore and the browser profile, best first."""
+    if not IS_MAC:
+        return [APP_DIR]
+    home = os.path.expanduser("~")
+    return [
+        os.path.join(home, "Library", "Application Support", APP_NAME),
+        os.path.join(home, "Library", "Preferences", APP_NAME),
+        os.path.join(home, ".orbitautopilot"),
+        os.path.join(tempfile.gettempdir(), APP_NAME),
+    ]
+
+
+def pick_writable_dir(candidates):
+    """First candidate that can really be created and written to.
+
+    A macOS app can run translocated from a read-only DMG mount, so a path
+    existing is not enough: the directory has to accept a write.
+    """
+    for path in candidates:
+        if not path:
+            continue
+        try:
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            probe_path = os.path.join(path, ".write_probe")
+            with open(probe_path, "w", encoding="utf-8") as probe:
+                probe.write("ok")
+            os.remove(probe_path)
+        except OSError:
+            continue
+        return path
+    return None
+
+
+def restrict_permissions(path, mode):
+    """Best-effort owner-only hardening for paths holding credentials or cookies."""
+    if os.name != "posix" or not path:
+        return
     try:
-        os.makedirs(DATA_DIR, exist_ok=True)
+        os.chmod(path, mode)
     except OSError:
-        DATA_DIR = "/tmp/OrbitAutoPilot"
-        os.makedirs(DATA_DIR, exist_ok=True)
-else:
-    DATA_DIR = APP_DIR
+        pass
+
+
+def initialise_data_dir():
+    if not IS_MAC:
+        return APP_DIR
+    chosen = pick_writable_dir(candidate_data_dirs())
+    if chosen is None:
+        chosen = tempfile.mkdtemp(prefix=f"{APP_NAME}-")
+    restrict_permissions(chosen, 0o700)
+    return chosen
+
+
+DATA_DIR = initialise_data_dir()
 
 KEYSTORE_PATH = os.path.join(DATA_DIR, "ge_keystore.json")
 PROFILE_DIR = os.path.join(DATA_DIR, "bot_browser_profile")
+
+
+def read_macos_platform_uuid():
+    """Stable hardware identifier from the macOS I/O registry."""
+    if not IS_MAC:
+        return None
+    try:
+        completed = subprocess.run(
+            ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', completed.stdout or "")
+    return match.group(1) if match else None
+
+
+def compute_hwid():
+    """Machine fingerprint used for licence locking.
+
+    uuid.getnode() silently falls back to a random value (flagged by the
+    multicast bit) when no MAC address can be read, which happens on Macs that
+    only have Wi-Fi active or run inside a VM. That value changes on every
+    reboot, so the licence looked bound to another machine; fall back to the
+    platform UUID instead, which is stable.
+    """
+    node = uuid.getnode()
+    if not IS_MAC:
+        return str(node)
+    if not (node & (1 << 40)):
+        return str(node)
+    platform_uuid = read_macos_platform_uuid()
+    if platform_uuid:
+        return "mac-" + hashlib.sha256(platform_uuid.encode("utf-8")).hexdigest()[:16]
+    return str(node)
+
+
+HWID_RAW = compute_hwid()
 
 # =====================================================================
 # SECURITY & ENCRYPTION PROTOCOLS (SELF-HEALING KEYSTORE)
@@ -80,15 +209,137 @@ def load_keystore():
 
 
 def save_keystore(username, license_key):
+    """Persist credentials atomically so a crash cannot leave a truncated file."""
+    tmp_path = f"{KEYSTORE_PATH}.tmp"
     try:
         os.makedirs(os.path.dirname(KEYSTORE_PATH), exist_ok=True)
-        with open(KEYSTORE_PATH, "w", encoding="utf-8") as f:
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump({
                 "u": secure_encrypt(username.strip()),
                 "k": secure_encrypt(license_key.strip())
             }, f)
-    except Exception:
-        pass
+            f.flush()
+            os.fsync(f.fileno())
+        restrict_permissions(tmp_path, 0o600)
+        os.replace(tmp_path, KEYSTORE_PATH)
+        return True
+    except OSError:
+        return False
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+# =====================================================================
+# BROWSER ENGINE HELPERS
+# =====================================================================
+def _process_is_alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _singleton_lock_owner(path):
+    """Chromium stores `<hostname>-<pid>` as the SingletonLock symlink target."""
+    try:
+        target = os.readlink(path)
+    except OSError:
+        return None
+    host, separator, pid_text = target.rpartition("-")
+    if not separator:
+        return None
+    try:
+        return host, int(pid_text)
+    except ValueError:
+        return None
+
+
+def clear_singleton_locks(profile_dir):
+    """Remove Chromium profile locks left behind by an earlier crash.
+
+    On macOS and Linux Chrome writes SingletonLock/SingletonCookie/SingletonSocket
+    as symlinks. os.path.exists() follows them, so the dangling link left by a
+    crash was invisible and Chrome refused to reuse the profile. A lock owned by
+    a live process on this host is kept so a running session is never corrupted.
+    """
+    removed = []
+    hostname = socket.gethostname()
+    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile"):
+        path = os.path.join(profile_dir, name)
+        if not os.path.lexists(path):
+            continue
+        owner = _singleton_lock_owner(path)
+        if owner and owner[0] == hostname and _process_is_alive(owner[1]):
+            continue
+        try:
+            os.unlink(path)
+        except OSError:
+            continue
+        removed.append(name)
+    return removed
+
+
+def playwright_driver_command():
+    """argv prefix that runs Playwright's CLI, including inside a frozen bundle."""
+    try:
+        from playwright._impl._driver import compute_driver_executable
+    except ImportError:
+        return None
+    try:
+        driver = compute_driver_executable()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if isinstance(driver, (tuple, list)):
+        argv = [str(part) for part in driver if part]
+    else:
+        argv = [str(driver)] if driver else []
+    if argv and os.name == "posix" and os.path.isfile(argv[0]) and not os.access(argv[0], os.X_OK):
+        # PyInstaller ships the driver's node binary as package data and does not
+        # always keep its executable bit inside the .app bundle.
+        try:
+            os.chmod(argv[0], 0o755)
+        except OSError:
+            return None
+    return argv or None
+
+
+def install_playwright_chromium(log_callback, timeout=900):
+    """One-time Chromium download for Macs without Google Chrome installed."""
+    argv = playwright_driver_command()
+    if not argv:
+        log_callback("[WARNING] Playwright CLI introuvable. Installe Google Chrome, "
+                     "ou lance: python -m playwright install chromium")
+        return False
+    log_callback("[SYSTEM] Moteur Chromium absent — téléchargement automatique (une seule fois)...")
+    try:
+        completed = subprocess.run(
+            argv + ["install", "chromium"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log_callback(f"[WARNING] Téléchargement Chromium impossible: {exc}")
+        return False
+    if completed.returncode != 0:
+        lines = (completed.stderr or completed.stdout or "").strip().splitlines()
+        details = " | ".join(lines[-2:]) if lines else f"code {completed.returncode}"
+        log_callback(f"[WARNING] Téléchargement Chromium échoué: {details}")
+        return False
+    log_callback("[SYSTEM] Chromium installé.")
+    return True
 
 
 # =====================================================================
@@ -584,22 +835,18 @@ class BotController:
         self.log(f"[ACCURACY PLAN] Target: {self.target_accuracy}% -> Will intentionally miss {num_wrong}/{total_slides} slide(s).")
         return sabotage_slides
 
-    async def _launch_browser_context(self, p, browser_args):
+    async def _launch_browser_context(self, p, browser_args, allow_install=True):
         profile_suffix = "_mac" if IS_MAC else "_win"
         active_profile_dir = PROFILE_DIR + profile_suffix
         try:
-            os.makedirs(active_profile_dir, exist_ok=True)
+            os.makedirs(active_profile_dir, mode=0o700, exist_ok=True)
         except OSError:
-            active_profile_dir = f"/tmp/orbit_browser_profile{profile_suffix}"
-            os.makedirs(active_profile_dir, exist_ok=True)
+            active_profile_dir = tempfile.mkdtemp(prefix=f"orbit_browser_profile{profile_suffix}-")
+        restrict_permissions(active_profile_dir, 0o700)
 
-        for lock_file in ["SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile"]:
-            lock_path = os.path.join(active_profile_dir, lock_file)
-            if os.path.exists(lock_path):
-                try:
-                    os.remove(lock_path)
-                except Exception:
-                    pass
+        removed_locks = clear_singleton_locks(active_profile_dir)
+        if removed_locks:
+            self.log(f"[SYSTEM] Cleared stale browser lock(s): {', '.join(removed_locks)}")
 
         if IS_MAC:
             launch_plan = [
@@ -615,6 +862,7 @@ class BotController:
                 ("Playwright Chromium (Clean Instance)", {"headless": False, "args": browser_args, "timeout": 15000}, False),
             ]
 
+        missing_engine = False
         for label, opts, is_persistent in launch_plan:
             try:
                 self.log(f"[SYSTEM] Launching {label}...")
@@ -627,11 +875,30 @@ class BotController:
                     ctx = await br.new_context(viewport={"width": 1280, "height": 800})
                     return ctx, br
             except Exception as err:
-                self.log(f"[WARNING] {label} unavailable ({str(err)[:50]}...).")
+                message = str(err)
+                if "Executable doesn't exist" in message or "playwright install" in message:
+                    missing_engine = True
+                first_line = message.strip().splitlines()[0] if message.strip() else err.__class__.__name__
+                self.log(f"[WARNING] {label} unavailable: {first_line[:160]}")
 
+        if missing_engine and allow_install:
+            if await asyncio.to_thread(install_playwright_chromium, self.log):
+                return await self._launch_browser_context(p, browser_args, allow_install=False)
+
+        self.log("[FATAL] Aucun navigateur compatible. Installe Google Chrome, "
+                 "ou lance: python -m playwright install chromium")
         return None, None
 
     async def main_loop(self):
+        try:
+            await self._run_engine()
+        except Exception as exc:
+            self.log(f"[FATAL] Engine stopped unexpectedly: {exc}")
+            self.set_status("Error: engine stopped — see logs.")
+        finally:
+            self.update_telemetry("ENG", False)
+
+    async def _run_engine(self):
         async with async_playwright() as p:
             self.log("[SYSTEM] Preparing Browser environment...")
 
@@ -827,9 +1094,93 @@ class BotController:
                     await self.context.close()
                 if self.browser:
                     await self.browser.close()
-            except Exception:
-                pass
-            self.update_telemetry("ENG", False)
+            except Exception as exc:
+                emit(f"[!] Browser shutdown error: {exc}")
+
+
+def fit_window_size(width, height, screen_width, screen_height, top_margin=28, bottom_margin=90):
+    """Keep the window inside the usable screen area (1280x800 MacBook displays)."""
+    max_width = max(320, int(screen_width) - 40)
+    max_height = max(420, int(screen_height) - top_margin - bottom_margin)
+    return min(int(width), max_width), min(int(height), max_height)
+
+
+def schedule_ui(widget, callback, *args):
+    """Run callback on the Tk thread, tolerating a window that is already gone.
+
+    The browser engine and the heartbeat run in daemon threads and keep notifying
+    the UI while the window closes, which raised TclError / "main thread is not in
+    main loop" tracebacks on macOS.
+    """
+    if getattr(widget, "_closed", False):
+        return
+
+    def runner():
+        if getattr(widget, "_closed", False):
+            return
+        callback(*args)
+
+    try:
+        widget.after(0, runner)
+    except (tk.TclError, RuntimeError):
+        pass
+
+
+class AuthError(Exception):
+    """Licence verification failure; the message is shown to the user as-is."""
+
+
+def parse_expiry(value):
+    """Parse a Supabase timestamp into an aware UTC datetime, or None."""
+    if not value:
+        return None
+    text = str(value).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def authenticate_license(client, username, password, license_key, hwid):
+    """Validate credentials against Supabase; raise AuthError on failure.
+
+    Returns the licence row on success and binds the HWID when it is still free.
+    """
+    blacklist = client.table("hwid_blacklist").select("*").eq("hwid", hwid).execute()
+    if blacklist.data:
+        raise AuthError("ACCÈS RÉVOQUÉ (HWID BANNED)")
+
+    response = (
+        client.table("licenses")
+        .select("*")
+        .eq("license_key", license_key)
+        .eq("app_username", username)
+        .eq("app_password", password)
+        .execute()
+    )
+    if not response.data:
+        raise AuthError("Identifiants ou clé invalides.")
+
+    license_data = response.data[0]
+
+    expires_at = parse_expiry(license_data.get("expires_at"))
+    if expires_at is None:
+        raise AuthError("Date d'expiration de licence invalide.")
+    if datetime.now(timezone.utc) > expires_at:
+        raise AuthError("Cette licence a expiré.")
+
+    db_hwid = license_data.get("hwid")
+    if not db_hwid:
+        client.table("licenses").update({"hwid": hwid}).eq("license_key", license_key).execute()
+    elif db_hwid != hwid:
+        raise AuthError("Clé verrouillée sur un autre ordinateur.")
+
+    return license_data
 
 
 # =====================================================================
@@ -846,11 +1197,14 @@ class LoginWindow(ctk.CTk):
         self.authorized_email = ""
         self.logged_username = ""
         self.show_pass = False
+        self._closed = False
+        self._verify_inflight = False
 
         try:
             self.supabase: Client = create_client(supabase_url, supabase_key)
             self.db_connected = True
         except Exception:
+            # A missing/invalid endpoint must not prevent the login UI from opening.
             self.supabase = None
             self.db_connected = False
 
@@ -900,8 +1254,10 @@ class LoginWindow(ctk.CTk):
             self.eye_btn.configure(text="👁")
 
     def verify_license(self):
+        if self._closed or self._verify_inflight:
+            return
         if not self.supabase:
-            self.error_lbl.configure(text="Erreur de connexion serveur.")
+            self.error_lbl.configure(text="Erreur de connexion serveur.", text_color="#EF4444")
             return
 
         username = self.user_entry.get().strip()
@@ -912,49 +1268,52 @@ class LoginWindow(ctk.CTk):
             self.error_lbl.configure(text="Veuillez remplir tous les champs.", text_color="#EF4444")
             return
 
+        self._verify_inflight = True
+        self.error_lbl.configure(text="")
         self.login_btn.configure(state="disabled", text="VERIFICATION...")
-        self.update()
 
-        try:
-            bl_response = self.supabase.table("hwid_blacklist").select("*").eq("hwid", HWID_RAW).execute()
-            if bl_response.data:
-                self.error_lbl.configure(text="ACCÈS RÉVOQUÉ (HWID BANNED)", text_color="#EF4444")
-                return
+        def worker():
+            # Network calls run off the Tk thread; on macOS a blocking call here
+            # freezes the window into the spinning-beachball state.
+            try:
+                license_data = authenticate_license(
+                    self.supabase, username, password, license_key, HWID_RAW
+                )
+            except AuthError as exc:
+                schedule_ui(self, self._finish_error, str(exc))
+            except Exception as exc:
+                emit(f"[!] Licence check failed: {exc}")
+                schedule_ui(self, self._finish_error, "Erreur réseau ou base de données.")
+            else:
+                schedule_ui(self, self._finish_success, license_data, username, license_key)
 
-            response = self.supabase.table("licenses").select("*").eq("license_key", license_key).eq("app_username", username).eq("app_password", password).execute()
+        threading.Thread(target=worker, daemon=True).start()
 
-            if not response.data:
-                self.error_lbl.configure(text="Identifiants ou clé invalides.", text_color="#EF4444")
-                self.login_btn.configure(state="normal", text="AUTHENTICATE")
-                return
+    def _finish_error(self, message):
+        self._verify_inflight = False
+        self.error_lbl.configure(text=message, text_color="#EF4444")
+        self.login_btn.configure(state="normal", text="AUTHENTICATE")
 
-            license_data = response.data[0]
-            expires_at = datetime.fromisoformat(license_data['expires_at'].replace('Z', '+00:00'))
-
-            if datetime.now(timezone.utc) > expires_at:
-                self.error_lbl.configure(text="Cette licence a expiré.", text_color="#EF4444")
-                self.login_btn.configure(state="normal", text="AUTHENTICATE")
-                return
-
-            db_hwid = license_data.get('hwid')
-            if not db_hwid:
-                self.supabase.table("licenses").update({"hwid": HWID_RAW}).eq("license_key", license_key).execute()
-            elif db_hwid != HWID_RAW:
-                self.error_lbl.configure(text="Clé verrouillée sur un autre ordinateur.", text_color="#EF4444")
-                self.login_btn.configure(state="normal", text="AUTHENTICATE")
-                return
-
-            save_keystore(username, license_key)
-            self.authenticated = True
-            self.authorized_email = license_data['ge_email']
-            self.logged_username = username
+    def _finish_success(self, license_data, username, license_key):
+        self.authenticated = True
+        self.authorized_email = license_data.get("ge_email") or ""
+        self.logged_username = username
+        if save_keystore(username, license_key):
             self.destroy()
+            return
+        self._verify_inflight = False
+        self.error_lbl.configure(
+            text="Connecté, mais identifiants non mémorisés.", text_color="#FBBF24"
+        )
+        self.login_btn.configure(state="normal", text="AUTHENTICATE")
+        self.after(1500, self._close_after_keystore_warning)
 
-        except Exception:
-            self.error_lbl.configure(text="Erreur réseau ou base de données.", text_color="#EF4444")
-            self.login_btn.configure(state="normal", text="AUTHENTICATE")
+    def _close_after_keystore_warning(self):
+        self._closed = True
+        self.destroy()
 
     def on_close(self):
+        self._closed = True
         self.destroy()
 
 
@@ -967,7 +1326,6 @@ class GlobalExamDashboard(ctk.CTk):
         self.supabase = supabase_client
         self.username = username
         self.title(f"GlobalExam Automation Suite v{CURRENT_VERSION}")
-        self.geometry("680x780")
         self.resizable(False, False)
 
         self.stealth_active = False
@@ -983,6 +1341,14 @@ class GlobalExamDashboard(ctk.CTk):
             telemetry_callback=self.update_telemetry
         )
         self.bot.authorized_email = authorized_email
+
+        self._closed = False
+        self._full_size = fit_window_size(
+            680, 780, self.winfo_screenwidth(), self.winfo_screenheight()
+        )
+        self.geometry(f"{self._full_size[0]}x{self._full_size[1]}")
+        # Keep the log readable without pushing the buttons off a 13" MacBook screen.
+        self._log_box_height = min(190, max(90, self._full_size[1] - 580))
 
         self._build_ui()
         self._start_background_thread()
@@ -1072,7 +1438,12 @@ class GlobalExamDashboard(ctk.CTk):
         self.stealth_btn = ctk.CTkButton(self.btn_frame, text="👁 STEALTH", fg_color="#4B5563", hover_color="#374151", height=42, font=ctk.CTkFont(size=15, weight="bold"), command=self.toggle_stealth)
         self.stealth_btn.pack(side="right", expand=True, fill="x", padx=(8, 0))
 
-        self.log_box = ctk.CTkTextbox(self, height=190, corner_radius=10, font=ctk.CTkFont(family="Consolas", size=12))
+        self.log_box = ctk.CTkTextbox(
+            self,
+            height=self._log_box_height,
+            corner_radius=10,
+            font=ctk.CTkFont(family=MONOSPACE_FONT_FAMILY, size=12),
+        )
         self.log_box.pack(fill="both", expand=True, padx=20, pady=(6, 18))
         self.log_box.configure(state="disabled")
 
@@ -1091,13 +1462,13 @@ class GlobalExamDashboard(ctk.CTk):
             self.controls_frame.pack(fill="x", padx=20, pady=8, before=self.btn_frame)
             self.prog_frame.pack(fill="x", padx=20, pady=8, before=self.btn_frame)
             self.log_box.pack(fill="both", expand=True, padx=20, pady=(6, 18), after=self.btn_frame)
-            self.geometry("680x780")
+            self.geometry(f"{self._full_size[0]}x{self._full_size[1]}")
             self.attributes("-topmost", False)
             self.stealth_btn.configure(text="👁 STEALTH")
 
     def update_telemetry(self, sensor, active):
         if sensor == "ENG":
-            self.after(0, lambda: self.tel_eng.configure(text="ENG: 🟢" if active else "ENG: 🔴"))
+            schedule_ui(self, lambda: self.tel_eng.configure(text="ENG: 🟢" if active else "ENG: 🔴"))
 
     def on_settings_change(self, val=None):
         acts = int(round(self.act_slider.get()))
@@ -1122,7 +1493,7 @@ class GlobalExamDashboard(ctk.CTk):
         self.bot.auto_chain = self.auto_chain_switch.get() == 1
 
     def _tick_timer(self):
-        if not self.countdown_active or not self.bot.running:
+        if self._closed or not self.countdown_active or not self.bot.running:
             return
 
         if self.remaining_seconds > 0:
@@ -1168,10 +1539,10 @@ class GlobalExamDashboard(ctk.CTk):
             self.log_box.insert("end", msg + "\n")
             self.log_box.see("end")
             self.log_box.configure(state="disabled")
-        self.after(0, _write)
+        schedule_ui(self, _write)
 
     def update_status(self, text):
-        self.after(0, lambda: self.status_lbl.configure(text=f"Status: {text}"))
+        schedule_ui(self, lambda: self.status_lbl.configure(text=f"Status: {text}"))
 
     def update_progress(self, ratio, label_text):
         def _upd():
@@ -1180,7 +1551,7 @@ class GlobalExamDashboard(ctk.CTk):
             if ratio >= 1.0:
                 self.remaining_seconds = 0
                 self.est_val_lbl.configure(text="0m 0s")
-        self.after(0, _upd)
+        schedule_ui(self, _upd)
 
     def _start_heartbeat(self):
         def ping():
@@ -1214,37 +1585,123 @@ class GlobalExamDashboard(ctk.CTk):
         t.start()
 
     def on_close(self):
+        self._closed = True
         self.bot.running = False
         self.bot.shutdown_requested = True
-        if self.supabase:
-            try:
-                self.supabase.table("active_sessions").upsert({
-                    "app_username": self.username,
-                    "hwid": HWID_RAW,
-                    "current_status": "OFFLINE",
-                    "last_heartbeat": datetime.now(timezone.utc).isoformat()
-                }).execute()
-            except Exception:
-                pass
+        # Report offline in the background: a network round trip here froze the
+        # window on quit (macOS shows the spinning beachball until it times out).
+        threading.Thread(target=self._report_offline_status, daemon=True).start()
         self.destroy()
+
+    def _report_offline_status(self):
+        if not self.supabase:
+            return
+        try:
+            self.supabase.table("active_sessions").upsert({
+                "app_username": self.username,
+                "hwid": HWID_RAW,
+                "current_status": "OFFLINE",
+                "last_heartbeat": datetime.now(timezone.utc).isoformat()
+            }).execute()
+        except Exception as exc:
+            emit(f"[!] Could not report offline status: {exc}")
 
 
 # =====================================================================
 # APPLICATION ENTRY POINT
 # =====================================================================
-if __name__ == "__main__":
-    secrets_path = os.path.join(sys._MEIPASS, "ge_secrets.json") if getattr(sys, 'frozen', False) else os.path.join(APP_DIR, "ge_secrets.json")
+def load_secrets(filename="ge_secrets.json"):
+    """Read the bundled Supabase credentials; return (data, error)."""
+    path = resolve_resource_path(filename)
+    if not path:
+        return None, f"{filename} introuvable dans le bundle."
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        return None, f"{filename} illisible: {exc}"
+    if not isinstance(data, dict):
+        return None, f"{filename} invalide: objet JSON attendu."
+    missing = [key for key in ("SUPABASE_URL", "SUPABASE_KEY") if not data.get(key)]
+    if missing:
+        return None, f"{filename} incomplet: {', '.join(missing)} manquant(s)."
+    return data, None
 
-    if not os.path.exists(secrets_path):
-        print("[!] FATAL: ge_secrets.json missing. Memory Scraping Protection active.")
-        sys.exit(1)
 
-    with open(secrets_path, "r", encoding="utf-8") as f:
-        secrets = json.load(f)
+def show_fatal_error(message):
+    """Surface a startup failure: a --windowed .app has no console to print to."""
+    emit(f"[!] FATAL: {message}")
+    try:
+        tk_messagebox.showerror(f"{APP_NAME} v{CURRENT_VERSION}", message)
+    except (tk.TclError, RuntimeError):
+        pass
 
-    login = LoginWindow(secrets.get("SUPABASE_URL"), secrets.get("SUPABASE_KEY"))
+
+def self_test():
+    """`--self-test`: prove a built bundle can import its dependencies and read its secrets."""
+    failures = []
+    emit(f"{APP_NAME} v{CURRENT_VERSION} self-test")
+    emit(f"frozen={getattr(sys, 'frozen', False)} platform={platform.platform()}")
+    emit(f"app_dir={APP_DIR}")
+    emit(f"data_dir={DATA_DIR}")
+
+    try:
+        interpreter = tk.Tcl()
+        emit(f"tcl={interpreter.eval('info patchlevel')}")
+    except (tk.TclError, RuntimeError) as exc:
+        failures.append(f"Tk/Tcl unavailable: {exc}")
+
+    emit(f"customtkinter={getattr(ctk, '__version__', 'unknown')}")
+
+    secrets, error = load_secrets()
+    if error:
+        failures.append(error)
+    else:
+        emit("secrets=OK")
+
+    driver = playwright_driver_command()
+    if driver and os.path.isfile(driver[0]):
+        emit("playwright_driver=OK")
+    else:
+        failures.append("Playwright driver missing from the bundle")
+
+    if pick_writable_dir([DATA_DIR]) == DATA_DIR:
+        emit("data_dir_writable=True")
+    else:
+        failures.append(f"{DATA_DIR} is not writable")
+
+    if failures:
+        for problem in failures:
+            emit(f"FAIL {problem}")
+        return 1
+    emit("OK")
+    return 0
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--self-test" in argv:
+        return self_test()
+    if "--version" in argv:
+        emit(f"{APP_NAME} v{CURRENT_VERSION}")
+        return 0
+
+    secrets, error = load_secrets()
+    if error:
+        show_fatal_error(error)
+        return 1
+
+    login = LoginWindow(secrets["SUPABASE_URL"], secrets["SUPABASE_KEY"])
     login.mainloop()
+    if not login.authenticated:
+        return 0
 
-    if login.authenticated:
-        app = GlobalExamDashboard(login.authorized_email, login.supabase, login.logged_username, login.db_connected)
-        app.mainloop()
+    dashboard = GlobalExamDashboard(
+        login.authorized_email, login.supabase, login.logged_username, login.db_connected
+    )
+    dashboard.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

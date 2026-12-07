@@ -1,14 +1,57 @@
-﻿name: Build macOS App
+name: Build macOS App
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  tests:
+    name: Headless unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Tk runtime (customtkinter imports tkinter)
+        run: sudo apt-get update && sudo apt-get install -y python3-tk
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
   build-macos:
-    runs-on: macos-latest
+    name: Build .app (${{ matrix.arch }})
+    needs: tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macos-latest is arm64 only, so Intel Macs need their own build.
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - name: Checkout repository
@@ -19,33 +62,62 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install dependencies and Playwright browser
+      - name: Install dependencies
         run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install pyinstaller playwright customtkinter beautifulsoup4 supabase pillow
-          python3 -m playwright install chromium
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6.10,<7"
 
       - name: Write ge_secrets.json for build
         env:
           GE_SECRETS_JSON: ${{ secrets.GE_SECRETS_JSON }}
         run: |
-          python3 -c 'import os, json; data = json.loads(os.environ["GE_SECRETS_JSON"]); open("ge_secrets.json", "w", encoding="utf-8").write(json.dumps(data))'
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          import sys
+
+          raw = os.environ.get("GE_SECRETS_JSON", "").strip()
+          if not raw:
+              sys.exit("GE_SECRETS_JSON repository secret is not set")
+          try:
+              data = json.loads(raw)
+          except ValueError as exc:
+              sys.exit(f"GE_SECRETS_JSON is not valid JSON: {exc}")
+          missing = [key for key in ("SUPABASE_URL", "SUPABASE_KEY") if not data.get(key)]
+          if missing:
+              sys.exit(f"GE_SECRETS_JSON is missing: {', '.join(missing)}")
+          with open("ge_secrets.json", "w", encoding="utf-8") as handle:
+              json.dump(data, handle)
+          PY
 
       - name: Build .app with PyInstaller
         run: |
-          python3 -m PyInstaller --noconfirm --windowed --name "OrbitAutoPilot" \
+          set -euo pipefail
+          python -m PyInstaller --noconfirm --clean --windowed \
+            --name "OrbitAutoPilot" \
+            --osx-bundle-identifier "com.orbitautopilot.app" \
             --add-data "ge_secrets.json:." \
+            --collect-data playwright \
+            --collect-submodules playwright \
             test_solver7.py
 
-      - name: Clean attributes and zip .app bundle
+      - name: Smoke test the bundle
         run: |
-          cd dist
-          xattr -cr OrbitAutoPilot.app
-          chmod -R +x OrbitAutoPilot.app
-          zip -r -y OrbitAutoPilot_mac.zip OrbitAutoPilot.app
+          set -euo pipefail
+          "dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot" --self-test
+
+      - name: Package archive
+        run: |
+          set -euo pipefail
+          APP="dist/OrbitAutoPilot.app"
+          xattr -cr "$APP"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "OrbitAutoPilot-macOS-${{ matrix.arch }}.zip"
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OrbitAutoPilot-macOS
-          path: dist/OrbitAutoPilot_mac.zip
+          name: OrbitAutoPilot-macOS-${{ matrix.arch }}
+          path: OrbitAutoPilot-macOS-${{ matrix.arch }}.zip
+          if-no-files-found: error

@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# Bundled Supabase credentials and local runtime state
+ge_secrets.json
+ge_keystore.json
+bot_browser_profile*/
