@@ -22,6 +22,31 @@ KEYCHAIN_ENABLED_DEFAULT = True
 # A locked Keychain or a pending access prompt would otherwise block the Tk thread
 # (and CI) forever; `security` is expected to answer in well under this bound.
 KEYCHAIN_TIMEOUT = 10
+_DISABLE_VALUES = {"1", "true", "yes", "on"}
+
+
+def keychain_enabled_by_default(environ=None):
+    """Allow headless CI and locked-down machines to opt out of the Keychain."""
+    environ = os.environ if environ is None else environ
+    return str(environ.get("ORBIT_DISABLE_KEYCHAIN", "")).strip().lower() not in _DISABLE_VALUES
+
+
+def keychain_probe(runner=subprocess.run, is_mac=None, timeout=KEYCHAIN_TIMEOUT):
+    """Cheap availability probe used by diagnostics and the smoke test."""
+    is_mac = config.IS_MAC if is_mac is None else is_mac
+    if not is_mac or not keychain_enabled_by_default():
+        return False
+    try:
+        completed = runner(
+            ["security", "list-keychains"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return getattr(completed, "returncode", 1) == 0
 
 
 class SessionError(Exception):
@@ -76,7 +101,7 @@ class SessionStore:
         self.account = account
         self.is_mac = config.IS_MAC if is_mac is None else is_mac
         self.runner = runner
-        self.keychain_enabled = bool(keychain and self.is_mac)
+        self.keychain_enabled = bool(keychain and self.is_mac and keychain_enabled_by_default())
         self.backend = None
 
     # -- keychain ---------------------------------------------------------

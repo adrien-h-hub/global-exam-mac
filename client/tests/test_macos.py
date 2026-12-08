@@ -112,3 +112,43 @@ def test_apply_scaling_tolerates_a_failing_tk_call():
             self.tk = type("TK", (), {"call": lambda self, *a: (_ for _ in ()).throw(tkinter.TclError("x"))})()
 
     assert macos.apply_scaling(tkinter, Failing(), is_mac=True) == 1.0
+
+
+def test_mac_bindings_include_close_and_minimize():
+    bindings = macos.shortcut_bindings(is_mac=True)
+    assert bindings["<Command-w>"] == macos.CLOSE_WINDOW
+    assert bindings["<Command-m>"] == macos.MINIMIZE_WINDOW
+    assert macos.CLOSE_WINDOW not in (None, "<<Close>>")
+    assert macos.MINIMIZE_WINDOW not in (None, "<<Minimize>>")
+
+
+def test_non_mac_bindings_have_no_window_shortcuts():
+    bindings = macos.shortcut_bindings(is_mac=False)
+    assert "<Command-w>" not in bindings
+    assert "<Command-m>" not in bindings
+
+
+def test_refresh_scaling_reapplies_when_the_display_changes():
+    root = FakeRoot(72)
+    assert macos.refresh_scaling(tkinter, root, None, is_mac=True) == 72.0
+    assert root.tk.calls == []
+
+    root.dpi = 144
+    assert macos.refresh_scaling(tkinter, root, 72.0, is_mac=True) == 144.0
+    assert root.tk.calls == [("tk", "scaling", 2.0)]
+
+    calls = len(root.tk.calls)
+    assert macos.refresh_scaling(tkinter, root, 144.0, is_mac=True) == 144.0
+    assert len(root.tk.calls) == calls
+
+
+def test_refresh_scaling_is_a_noop_off_mac_and_survives_a_broken_root():
+    root = FakeRoot(144)
+    assert macos.refresh_scaling(tkinter, root, 72.0, is_mac=False) == 72.0
+    assert root.tk.calls == []
+
+    class Broken:
+        def winfo_fpixels(self, value):
+            raise tkinter.TclError("no display")
+
+    assert macos.refresh_scaling(tkinter, Broken(), 96.0, is_mac=True) == 96.0

@@ -68,12 +68,31 @@ Three layers check a build, from cheapest to most realistic:
 | `<app>/Contents/MacOS/OrbitAutoPilot --self-test` | The bundle imports its dependencies and can read its bundled secrets. |
 | `<app>/Contents/MacOS/OrbitAutoPilot --smoke-test [--smoke-report <path>]` | Real machine checks: platform UUID, Keychain session round trip, Chromium cache, Tk, `Info.plist` version and icon, updater contract. Exits non-zero when a check fails. |
 
-The workflow's `Live DMG smoke test` job mounts the published DMG on a
-`macos-15` runner, installs it into a temporary Applications folder, runs
-`scripts/verify_bundle.sh` (universal slices, version, icon, signature when
-present), launches `--smoke-test`, and finally runs
+The workflow's `Live DMG smoke test` job mounts the published DMG on both a
+`macos-15` (arm64) and a `macos-15-intel` (x86_64) runner, installs it into a
+temporary Applications folder, runs
+`scripts/verify_bundle.sh` (universal slices, Retina flag, minimum macOS, version,
+icon, signature when present), launches `--smoke-test`, and finally runs
 `scripts/dmg_smoke_test.py`, which stages the real DMG and lets the generated
 `apply-update.sh` replace a throwaway installed bundle.
+
+The same job exercises the support bundle on real macOS: `--diagnostics` prints
+a redacted JSON snapshot and `--export-support-bundle <dir>` writes
+`OrbitAutoPilot-support-<timestamp>.zip` (diagnostics plus the rotating log).
+The archive never contains the full hardware fingerprint, a licence key or a
+session token, and is uploaded as the `macos-support-bundle` artifact.
+
+## Diagnostic commands
+
+| Command | Purpose |
+| --- | --- |
+| `<app> --diagnostics` | Redacted JSON snapshot (version, architecture, macOS, data paths, browser/Keychain probes). |
+| `<app> --export-support-bundle [dir]` | Zip with `diagnostics.json`, `diagnostics.txt` and the log tail. Defaults to Desktop/Downloads. |
+| `<app> --check-update` | Query the manifest and print the newer release, or `À jour`. |
+
+The CI `tests` job also runs `ruff check client scripts main.py --select E9,F`,
+`bash -n` over every release script and a `yaml.safe_load` validation of this
+workflow, so a broken shell script or workflow never reaches a release tag.
 
 ## Signing and notarization
 

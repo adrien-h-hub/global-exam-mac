@@ -21,13 +21,14 @@ import subprocess
 import sys
 import threading
 import urllib.request
+import zipfile
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from client import app as app_module
 from client import launcher
-from client.orbit import auth, config, engine, hwid, macos, session
+from client.orbit import auth, config, engine, hwid, macos, session, support
 
 PLATFORM_UUID = "C0FFEE00-1234-5678-9ABC-DEF012345678"
 PROFILER_UUID = "11111111-2222-3333-4444-555555555555"
@@ -530,18 +531,34 @@ class FakeRoot:
 
 def test_macos_shortcuts_scaling_and_window_bounds(sim):
     root = FakeRoot()
-    bindings = app_module.bind_shortcuts(root, lambda: None, is_mac=True)
+    closed = []
+    bindings = app_module.bind_shortcuts(
+        root,
+        lambda: closed.append("quit"),
+        is_mac=True,
+        on_close=lambda: closed.append("close"),
+        on_minimize=lambda: closed.append("minimize"),
+    )
     assert set(bindings) == {
         "<Command-c>",
         "<Command-v>",
         "<Command-x>",
         "<Command-a>",
         "<Command-q>",
+        "<Command-w>",
+        "<Command-m>",
     }
     assert set(root.bindings) == set(bindings)
+    assert bindings["<Command-w>"] == macos.CLOSE_WINDOW
+    assert bindings["<Command-m>"] == macos.MINIMIZE_WINDOW
 
     root.bindings["<Command-v>"]("event")
     assert root.events == ["<<Paste>>"]
+
+    root.bindings["<Command-w>"]("event")
+    root.bindings["<Command-m>"]("event")
+    root.bindings["<Command-q>"]("event")
+    assert closed == ["close", "minimize", "quit"]
 
     assert macos.desired_tk_scaling(144, is_mac=True) == 2.0
     assert macos.desired_tk_scaling(72, is_mac=True) == 1.0
@@ -578,6 +595,26 @@ def test_first_run_screen_report_matches_the_simulated_machine(sim):
         engine.detect_installed_browsers(candidates=engine.mac_browser_candidates(str(sim.apps))),
         engine.playwright_chromium_installed(),
     ).startswith("Aucun navigateur compatible")
+
+
+def test_support_bundle_redacts_the_simulated_machine_identity(sim):
+    report = support.gather_diagnostics(
+        is_mac=True,
+        probes={"browsers": [], "chromium": False, "keychain": False, "session_file": False},
+    )
+    full = hwid.compute_hwid(is_mac=True)
+    assert report["security"]["hwid_source"] == "ioreg"
+    assert report["security"]["hwid_redacted"] != full
+    assert full not in json.dumps(report)
+
+    archive = support.write_support_bundle(
+        str(sim.root), report=report, timestamp=datetime(2026, 1, 1, 0, 0, 0)
+    )
+    with zipfile.ZipFile(archive) as bundle:
+        names = set(bundle.namelist())
+        stored = bundle.read("diagnostics.json").decode("utf-8")
+    assert {"diagnostics.json", "diagnostics.txt"} <= names
+    assert full not in stored
 
 
 # ---------------------------------------------------------------------------

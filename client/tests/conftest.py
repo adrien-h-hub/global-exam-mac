@@ -48,6 +48,8 @@ def _install_tkinter_stub():
     messagebox = types.ModuleType("tkinter.messagebox")
     messagebox.showerror = lambda *a, **k: None
     messagebox.showinfo = lambda *a, **k: None
+    messagebox.showwarning = lambda *a, **k: None
+    messagebox.askyesno = lambda *a, **k: True
     sys.modules["tkinter.messagebox"] = messagebox
     tkinter.messagebox = messagebox
 

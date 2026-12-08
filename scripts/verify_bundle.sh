@@ -61,6 +61,19 @@ if [ "$VERSION" != "$EXPECTED" ]; then
   exit 1
 fi
 
+HIGHDPI="$(/usr/libexec/PlistBuddy -c 'Print :NSHighResolutionCapable' "$INFO" 2>/dev/null || true)"
+if [ "$HIGHDPI" != "true" ]; then
+  echo "error: Info.plist does not declare NSHighResolutionCapable=true (Retina)" >&2
+  exit 1
+fi
+MINIMUM="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$INFO" 2>/dev/null || true)"
+if [ -z "$MINIMUM" ]; then
+  echo "error: Info.plist has no LSMinimumSystemVersion" >&2
+  exit 1
+fi
+
+echo "minimum_macos=$MINIMUM"
+
 ICON="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$INFO" 2>/dev/null || true)"
 if [ -z "$ICON" ]; then
   echo "error: Info.plist has no CFBundleIconFile" >&2

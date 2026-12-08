@@ -36,7 +36,29 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          python -m pip install --only-binary=cryptography -r requirements.txt pytest
+          python -m pip install --only-binary=cryptography -r requirements.txt pytest ruff pyyaml
+
+      - name: Lint Python
+        run: ruff check client scripts main.py --select E9,F --no-cache
+
+      - name: Check shell scripts
+        run: |
+          set -euo pipefail
+          for script in scripts/*.sh; do
+            bash -n "$script"
+          done
+
+      - name: Validate the workflow YAML
+        run: |
+          python - <<'PY'
+          import pathlib
+          import yaml
+
+          path = pathlib.Path(".github/workflows/build-releases.yml")
+          workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+          assert workflow["jobs"], "workflow has no jobs"
+          print("workflow jobs:", ", ".join(sorted(workflow["jobs"])))
+          PY
 
       - name: Run tests
         run: python -m pytest client/tests -q
@@ -117,6 +139,7 @@ jobs:
         run: |
           set -euo pipefail
           "dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot" --self-test
+          "dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot" --diagnostics
 
       - name: Archive the per-architecture bundle
         run: |
@@ -170,6 +193,10 @@ jobs:
           scripts/sign_app.sh "dist/OrbitAutoPilot.app" "-" "assets/entitlements.plist"
           scripts/verify_bundle.sh "dist/OrbitAutoPilot.app" "$(cat client/VERSION)" --require-universal
           "dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot" --self-test
+
+      - name: Print bundle diagnostics
+        run: |
+          "dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot" --diagnostics
 
       - name: Detect signing credentials
         id: signing
@@ -321,9 +348,17 @@ jobs:
           if-no-files-found: error
 
   smoke:
-    name: Live DMG smoke test
+    name: Live DMG smoke test (${{ matrix.arch }})
     needs: universal
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
 
     steps:
@@ -373,3 +408,35 @@ jobs:
           DMG="$(find downloaded -name 'OrbitAutoPilot-*.dmg' -print -quit)"
           python3 scripts/dmg_smoke_test.py "$DMG" | tee "$RUNNER_TEMP/dmg-smoke.txt"
           grep -q "DMG SMOKE RESULT: PASS" "$RUNNER_TEMP/dmg-smoke.txt"
+
+      - name: Export and verify the support bundle
+        run: |
+          set -euo pipefail
+          OUTPUT="$RUNNER_TEMP/support"
+          mkdir -p "$OUTPUT"
+          "$APP/Contents/MacOS/OrbitAutoPilot" --diagnostics | tee "$RUNNER_TEMP/diagnostics.json"
+          "$APP/Contents/MacOS/OrbitAutoPilot" --export-support-bundle "$OUTPUT"
+          ARCHIVE="$(find "$OUTPUT" -name 'OrbitAutoPilot-support-*.zip' -print -quit)"
+          test -n "$ARCHIVE" || { echo "::error::no support bundle was written"; exit 1; }
+          unzip -l "$ARCHIVE"
+          python3 - "$ARCHIVE" <<'PY'
+          import json
+          import sys
+          import zipfile
+
+          with zipfile.ZipFile(sys.argv[1]) as bundle:
+              names = set(bundle.namelist())
+              assert {"diagnostics.json", "diagnostics.txt"} <= names, names
+              report = json.loads(bundle.read("diagnostics.json"))
+          assert report["security"]["secrets_redacted"] is True
+          assert report["security"]["hwid_redacted"]
+          assert report["app"]["version"], "version missing from diagnostics"
+          print("support_bundle=verified", sorted(names))
+          PY
+
+      - name: Upload the support bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-support-bundle-${{ matrix.arch }}
+          path: ${{ runner.temp }}/support/*.zip
+          if-no-files-found: error

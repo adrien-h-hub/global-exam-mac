@@ -1,3 +1,4 @@
+import json
 import sys
 
 import pytest
@@ -186,6 +187,9 @@ def test_smoke_report_is_written_and_never_raises(tmp_path):
     code = app.smoke_test(str(report))
     text = report.read_text(encoding="utf-8")
     assert "version=OK" in text
+    assert "native_menu=OK" in text
+    assert "ui_polish=OK" in text
+    assert "support_bundle=OK" in text
     assert "SMOKE RESULT:" in text
     assert code in (0, 1)
 
@@ -202,3 +206,67 @@ def test_entry_point_module_is_importable():
 
     module = importlib.import_module("main")
     assert module.main is app.main
+
+
+def test_bind_shortcuts_routes_window_and_minimize_actions():
+    root = FakeRoot()
+    events = []
+    app.bind_shortcuts(
+        root,
+        lambda: events.append("quit"),
+        is_mac=True,
+        on_close=lambda: events.append("close"),
+        on_minimize=lambda: events.append("minimize"),
+    )
+    root.bindings["<Command-w>"]("event")
+    root.bindings["<Command-m>"]("event")
+    root.bindings["<Command-q>"]("event")
+    assert events == ["close", "minimize", "quit"]
+
+
+def test_main_diagnostics_prints_json(monkeypatch, capsys):
+    monkeypatch.setattr(
+        app.support, "gather_diagnostics", lambda: {"app": {"version": "3.4.8"}}
+    )
+    assert app.main(["--diagnostics"]) == 0
+    assert json.loads(capsys.readouterr().out)["app"]["version"] == "3.4.8"
+
+
+def test_main_exports_a_support_bundle(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(
+        app.support,
+        "write_support_bundle",
+        lambda directory=None: str(tmp_path / "OrbitAutoPilot-support.zip"),
+    )
+    assert app.main(["--export-support-bundle", str(tmp_path)]) == 0
+    assert "OrbitAutoPilot-support.zip" in capsys.readouterr().out
+
+
+def test_main_reports_a_support_bundle_failure(monkeypatch, capsys):
+    def boom(directory=None):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(app.support, "write_support_bundle", boom)
+    assert app.main(["--export-support-bundle"]) == 1
+    assert "no space left" in capsys.readouterr().out
+
+
+def test_main_check_update_reports_a_newer_release(monkeypatch, capsys):
+    monkeypatch.setattr(app, "check_for_update", lambda: {"version": "3.5.0"})
+    assert app.main(["--check-update"]) == 0
+    assert "3.5.0" in capsys.readouterr().out
+
+
+def test_main_check_update_reports_up_to_date(monkeypatch, capsys):
+    monkeypatch.setattr(app, "check_for_update", lambda: None)
+    assert app.main(["--check-update"]) == 0
+    assert "À jour" in capsys.readouterr().out
+
+
+def test_main_check_update_reports_a_failure(monkeypatch, capsys):
+    def boom():
+        raise app.UpdateError("offline")
+
+    monkeypatch.setattr(app, "check_for_update", boom)
+    assert app.main(["--check-update"]) == 1
+    assert "offline" in capsys.readouterr().out

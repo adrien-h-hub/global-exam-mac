@@ -1,6 +1,7 @@
 """CustomTkinter UI and application entry point."""
 
 import asyncio
+import json
 import os
 import platform
 import plistlib
@@ -13,13 +14,20 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import zipfile
 from datetime import datetime, timezone
 from tkinter import messagebox as tk_messagebox
 
 import customtkinter as ctk
 
-from .launcher import MANIFEST_URL, UpdateError, run as run_update
+from .launcher import (
+    MANIFEST_URL,
+    UpdateError,
+    check_for_update,
+    run as run_update,
+)
 from .orbit import config
+from .orbit import logging_setup, macos as macos_module, support, ui
 from .orbit.auth import AuthError, authenticate_license, load_secrets
 from .orbit.config import (
     APP_NAME,
@@ -38,7 +46,9 @@ from .orbit.hwid import candidate_hwids
 from .orbit.macos import apply_scaling, fit_window_size, shortcut_bindings
 from .orbit.session import SessionStore
 
-ctk.set_appearance_mode("Dark")
+# Follow the macOS appearance: CustomTkinter restyles its chrome live and the
+# badge/text palettes are re-synced by the dashboard's low-frequency watcher.
+ctk.set_appearance_mode("system")
 ctk.set_default_color_theme("blue")
 
 
@@ -78,18 +88,78 @@ def dispatch_virtual_event(root, virtual, focus_getter=None):
     return True
 
 
-def bind_shortcuts(root, on_quit, is_mac=None):
-    """Bind Cmd-C/V/X/A/Q on macOS and Ctrl equivalents elsewhere."""
+def bind_shortcuts(root, on_quit, is_mac=None, on_close=None, on_minimize=None):
+    """Bind Cmd-C/V/X/A/W/M/Q on macOS and Ctrl equivalents elsewhere."""
     bindings = shortcut_bindings(is_mac=is_mac)
+    close = on_close or on_quit
+    minimize = on_minimize or (lambda: None)
     for sequence, virtual in bindings.items():
         if virtual is None:
             root.bind_all(sequence, lambda _event: on_quit())
+        elif virtual == macos_module.CLOSE_WINDOW:
+            root.bind_all(sequence, lambda _event: close())
+        elif virtual == macos_module.MINIMIZE_WINDOW:
+            root.bind_all(sequence, lambda _event: minimize())
         else:
             root.bind_all(
                 sequence,
                 lambda _event, name=virtual: dispatch_virtual_event(root, name),
             )
     return bindings
+
+
+class StatusBadge:
+    """Pill-shaped telemetry badge with a coloured dot and a live label."""
+
+    def __init__(self, parent, name, appearance="dark"):
+        self.name = name
+        self.appearance = ui.normalise_appearance(appearance)
+        palette = ui.badge_palette("idle", self.appearance)
+        self.frame = ctk.CTkFrame(
+            parent,
+            corner_radius=9,
+            border_width=1,
+            fg_color=palette["background"],
+            border_color=palette["border"],
+        )
+        self.dot = ctk.CTkLabel(
+            self.frame,
+            text="●",
+            width=10,
+            text_color=palette["dot"],
+            font=ctk.CTkFont(size=10),
+        )
+        self.dot.pack(side="left", padx=(8, 3), pady=1)
+        self.label = ctk.CTkLabel(
+            self.frame,
+            text=f"{name}: —",
+            text_color=palette["text"],
+            font=ctk.CTkFont(size=11, weight="bold"),
+        )
+        self.label.pack(side="left", padx=(0, 8), pady=1)
+        ui.describe_widget(self.frame, f"{name} status", f"Live telemetry for {name}")
+
+    def pack(self, **kwargs):
+        self.frame.pack(**kwargs)
+
+    def set(self, state, detail=None):
+        self.state = ui.normalise_state(state)
+        self.detail = detail
+        palette = ui.badge_palette(self.state, self.appearance)
+        label = detail or self.state.upper()
+        try:
+            self.frame.configure(
+                fg_color=palette["background"], border_color=palette["border"]
+            )
+            self.dot.configure(text_color=palette["dot"])
+            self.label.configure(text=f"{self.name}: {label}", text_color=palette["text"])
+        except tk.TclError:
+            pass
+
+    def set_appearance(self, appearance):
+        """Re-colour the pill after a live Light/Dark switch."""
+        self.appearance = ui.normalise_appearance(appearance)
+        self.set(getattr(self, "state", "idle"), getattr(self, "detail", None))
 
 
 # =====================================================================
@@ -99,7 +169,9 @@ class LoginWindow(ctk.CTk):
     def __init__(self, supabase_url, supabase_key, hwids=None, session=None, version=CURRENT_VERSION):
         super().__init__()
         self.title(f"Auto-Pilot Auth (v{version})")
-        self.geometry("380x440")
+        self.geometry(
+            ui.center_geometry(380, 440, self.winfo_screenwidth(), self.winfo_screenheight())
+        )
         self.resizable(False, False)
 
         self.authenticated = False
@@ -124,7 +196,11 @@ class LoginWindow(ctk.CTk):
 
         self._build_ui()
         apply_scaling(tk, self)
-        bind_shortcuts(self, self.on_close)
+        # Return submits and Escape closes: both are expected in a native login sheet.
+        self.bind("<Return>", lambda _event: self.verify_license())
+        self.bind("<Escape>", lambda _event: self.on_close())
+        bind_shortcuts(self, self.on_close, on_close=self.on_close, on_minimize=self.iconify)
+        self.after(50, self.user_entry.focus_set)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _build_ui(self):
@@ -139,6 +215,7 @@ class LoginWindow(ctk.CTk):
 
         self.user_entry = ctk.CTkEntry(container, placeholder_text="Username", height=40)
         self.user_entry.pack(fill="x", padx=30, pady=(0, 12))
+        ui.describe_widget(self.user_entry, "Username", "Account email or username")
         if saved_user:
             self.user_entry.insert(0, saved_user)
 
@@ -147,17 +224,21 @@ class LoginWindow(ctk.CTk):
 
         self.pass_entry = ctk.CTkEntry(pass_row, placeholder_text="Password", show="*", height=40)
         self.pass_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ui.describe_widget(self.pass_entry, "Password", "Account password")
 
         self.eye_btn = ctk.CTkButton(pass_row, text="👁", width=40, height=40, command=self.toggle_password_visibility)
         self.eye_btn.pack(side="right")
+        ui.describe_widget(self.eye_btn, "Show password", "Toggle password visibility")
 
         self.key_entry = ctk.CTkEntry(container, placeholder_text="License Key", height=40)
         self.key_entry.pack(fill="x", padx=30, pady=(0, 20))
+        ui.describe_widget(self.key_entry, "License key", "Licence key bound to this Mac")
         if saved_key:
             self.key_entry.insert(0, saved_key)
 
         self.login_btn = ctk.CTkButton(container, text="AUTHENTICATE", height=40, font=ctk.CTkFont(weight="bold"), command=self.verify_license)
         self.login_btn.pack(fill="x", padx=30, pady=(0, 15))
+        ui.describe_widget(self.login_btn, "Authenticate", "Verify the licence and sign in")
 
         self.error_lbl = ctk.CTkLabel(container, text="", text_color="#EF4444", font=ctk.CTkFont(size=12))
         self.error_lbl.pack()
@@ -227,10 +308,14 @@ class LoginWindow(ctk.CTk):
         self.after(1500, self._close_after_session_warning)
 
     def _close_after_session_warning(self):
+        if self._closed:
+            return
         self._closed = True
         self.destroy()
 
     def on_close(self):
+        if getattr(self, "_closed", False):
+            return
         self._closed = True
         self.destroy()
 
@@ -244,7 +329,6 @@ class GlobalExamDashboard(ctk.CTk):
         self.supabase = supabase_client
         self.username = username
         self.title(f"GlobalExam Automation Suite v{version}")
-        self.resizable(False, False)
 
         self.stealth_active = False
         self.db_status = db_connected
@@ -261,18 +345,37 @@ class GlobalExamDashboard(ctk.CTk):
         self.bot.authorized_email = authorized_email
 
         self._closed = False
-        self._full_size = fit_window_size(
-            680, 780, self.winfo_screenwidth(), self.winfo_screenheight()
+        self.appearance = ui.detect_appearance(is_mac=IS_MAC)
+        screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
+        self._full_size = fit_window_size(680, 780, screen_width, screen_height)
+        minimum = ui.window_minimums(*self._full_size, min_height=640)
+        self.resizable(True, True)
+        self.minsize(*minimum)
+        remembered = ui.clamp_geometry(
+            ui.load_window_geometry(config.WINDOW_STATE_PATH),
+            screen_width,
+            screen_height,
+            *minimum,
         )
-        self.geometry(f"{self._full_size[0]}x{self._full_size[1]}")
+        self.geometry(remembered or ui.center_geometry(*self._full_size, screen_width, screen_height))
         # Keep the log readable without pushing the buttons off a 13" MacBook screen.
-        self._log_box_height = min(190, max(90, self._full_size[1] - 580))
+        self._log_box_height = min(190, max(90, self._full_size[1] - 640))
+        self._progress_animation = 0
+        self._scale_dpi = None
+        self._scale_job = None
 
         apply_scaling(tk, self)
         self._build_ui()
-        bind_shortcuts(self, self.on_close)
+        bind_shortcuts(
+            self,
+            self.on_close,
+            on_close=self.on_close,
+            on_minimize=self.iconify,
+        )
+        self._install_menu()
         self._start_background_thread()
         self._start_heartbeat()
+        self._watch_scaling()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _build_ui(self):
@@ -284,24 +387,60 @@ class GlobalExamDashboard(ctk.CTk):
 
         title_lbl = ctk.CTkLabel(top_bar, text="GLOBALEXAM AUTO-PILOT", font=ctk.CTkFont(size=20, weight="bold"))
         title_lbl.pack(side="left")
+        ui.describe_widget(title_lbl, "GlobalExam Auto-Pilot", "Application title")
 
-        self.tel_db = ctk.CTkLabel(top_bar, text="DB: 🟢" if self.db_status else "DB: 🔴", font=ctk.CTkFont(size=12))
-        self.tel_db.pack(side="right", padx=5)
-        self.tel_lic = ctk.CTkLabel(top_bar, text="LIC: 🟢", font=ctk.CTkFont(size=12))
-        self.tel_lic.pack(side="right", padx=5)
-        self.tel_eng = ctk.CTkLabel(top_bar, text="ENG: 🔴", font=ctk.CTkFont(size=12))
-        self.tel_eng.pack(side="right", padx=5)
+        # Badges are packed right-to-left; ENG ends up rightmost so the reading
+        # order matches the telemetry order DB, LIC, NET, ENG.
+        self.badges = {}
+        for name in ("ENG", "NET", "LIC", "DB"):
+            badge = StatusBadge(top_bar, name, self.appearance)
+            badge.pack(side="right", padx=3)
+            self.badges[name] = badge
+        self.badges["DB"].set("ok" if self.db_status else "error", "OK" if self.db_status else "DOWN")
+        self.badges["LIC"].set("ok", "OK")
+        self.badges["NET"].set("idle", "—")
+        self.badges["ENG"].set("idle", "IDLE")
 
-        email_lbl = ctk.CTkLabel(self.header_frame, text=f"Licence verrouillée sur : {self.bot.authorized_email}", text_color="#34D399", font=ctk.CTkFont(size=12))
-        email_lbl.pack(anchor="w", padx=18, pady=(0, 2))
+        tools_row = ctk.CTkFrame(self.header_frame, fg_color="transparent")
+        tools_row.pack(fill="x", padx=18, pady=(8, 0))
+        self.update_btn = ctk.CTkButton(
+            tools_row,
+            text="⟳  Check Updates",
+            height=28,
+            width=136,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self.check_for_updates,
+        )
+        self.update_btn.pack(side="left")
+        self.support_btn = ctk.CTkButton(
+            tools_row,
+            text="⤓  Support Bundle",
+            height=28,
+            width=146,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self.export_support_bundle,
+        )
+        self.support_btn.pack(side="left", padx=(8, 0))
+        ui.describe_widget(self.update_btn, "Check for updates", "Query the release manifest")
+        ui.describe_widget(
+            self.support_btn, "Export support bundle", "Zip diagnostics and recent logs"
+        )
+
+        email_lbl = ctk.CTkLabel(self.header_frame, text=f"Licence verrouillée sur : {self.bot.authorized_email}", text_color=ui.text_color("success", self.appearance), font=ctk.CTkFont(size=12))
+        email_lbl.pack(anchor="w", padx=18, pady=(6, 2))
 
         # Tell the user straight away which browser will be driven, or that Chromium
         # is about to be bootstrapped, instead of failing with a cryptic engine error.
         initial_status = browser_status_message(
             detect_installed_browsers(), playwright_chromium_installed()
         )
-        self.status_lbl = ctk.CTkLabel(self.header_frame, text=f"Status: {initial_status}", text_color="#60A5FA", font=ctk.CTkFont(size=13))
+        self.status_lbl = ctk.CTkLabel(self.header_frame, text=f"Status: {initial_status}", text_color=ui.text_color("info", self.appearance), font=ctk.CTkFont(size=13))
         self.status_lbl.pack(anchor="w", padx=18, pady=(0, 12))
+        ui.describe_widget(self.status_lbl, "Status", initial_status)
 
         self.controls_frame = ctk.CTkFrame(self, corner_radius=12)
         self.controls_frame.pack(fill="x", padx=20, pady=8)
@@ -309,7 +448,7 @@ class GlobalExamDashboard(ctk.CTk):
         act_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
         act_row.pack(fill="x", padx=18, pady=(14, 6))
         ctk.CTkLabel(act_row, text="Activities to Complete:", font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
-        self.act_val_lbl = ctk.CTkLabel(act_row, text="5 Activities", text_color="#34D399", font=ctk.CTkFont(size=14, weight="bold"))
+        self.act_val_lbl = ctk.CTkLabel(act_row, text="5 Activities", text_color=ui.text_color("success", self.appearance), font=ctk.CTkFont(size=14, weight="bold"))
         self.act_val_lbl.pack(side="right")
         self.act_slider = ctk.CTkSlider(self.controls_frame, from_=1, to=25, number_of_steps=24, command=self.on_settings_change)
         self.act_slider.set(5)
@@ -318,7 +457,7 @@ class GlobalExamDashboard(ctk.CTk):
         time_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
         time_row.pack(fill="x", padx=18, pady=(6, 6))
         ctk.CTkLabel(time_row, text="Time per Activity (minutes):", font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
-        self.time_val_lbl = ctk.CTkLabel(time_row, text="15 mins", text_color="#60A5FA", font=ctk.CTkFont(size=14, weight="bold"))
+        self.time_val_lbl = ctk.CTkLabel(time_row, text="15 mins", text_color=ui.text_color("info", self.appearance), font=ctk.CTkFont(size=14, weight="bold"))
         self.time_val_lbl.pack(side="right")
         self.time_slider = ctk.CTkSlider(self.controls_frame, from_=5, to=60, number_of_steps=55, command=self.on_settings_change)
         self.time_slider.set(15)
@@ -327,7 +466,7 @@ class GlobalExamDashboard(ctk.CTk):
         acc_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
         acc_row.pack(fill="x", padx=18, pady=(6, 6))
         ctk.CTkLabel(acc_row, text="Target Accuracy (75% – 95%):", font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
-        self.acc_val_lbl = ctk.CTkLabel(acc_row, text="85%", text_color="#FBBF24", font=ctk.CTkFont(size=14, weight="bold"))
+        self.acc_val_lbl = ctk.CTkLabel(acc_row, text="85%", text_color=ui.text_color("warn", self.appearance), font=ctk.CTkFont(size=14, weight="bold"))
         self.acc_val_lbl.pack(side="right")
         self.acc_slider = ctk.CTkSlider(self.controls_frame, from_=75, to=95, number_of_steps=20, command=self.on_settings_change)
         self.acc_slider.set(85)
@@ -342,7 +481,7 @@ class GlobalExamDashboard(ctk.CTk):
         est_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
         est_row.pack(fill="x", padx=18, pady=(0, 14))
         ctk.CTkLabel(est_row, text="Estimated Time Remaining:", font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
-        self.est_val_lbl = ctk.CTkLabel(est_row, text="1h 15m", text_color="#F87171", font=ctk.CTkFont(size=15, weight="bold"))
+        self.est_val_lbl = ctk.CTkLabel(est_row, text="1h 15m", text_color=ui.text_color("danger", self.appearance), font=ctk.CTkFont(size=15, weight="bold"))
         self.est_val_lbl.pack(side="right")
 
         self.prog_frame = ctk.CTkFrame(self, corner_radius=12)
@@ -362,6 +501,9 @@ class GlobalExamDashboard(ctk.CTk):
         self.stop_btn.pack(side="left", expand=True, fill="x", padx=(8, 8))
         self.stealth_btn = ctk.CTkButton(self.btn_frame, text="👁 STEALTH", fg_color="#4B5563", hover_color="#374151", height=42, font=ctk.CTkFont(size=15, weight="bold"), command=self.toggle_stealth)
         self.stealth_btn.pack(side="right", expand=True, fill="x", padx=(8, 0))
+        ui.describe_widget(self.start_btn, "Start bot", "Start or resume the activity queue")
+        ui.describe_widget(self.stop_btn, "Pause bot", "Pause the activity queue")
+        ui.describe_widget(self.stealth_btn, "Stealth mode", "Collapse the dashboard to a compact window")
 
         self.log_box = ctk.CTkTextbox(
             self,
@@ -371,6 +513,7 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.log_box.pack(fill="both", expand=True, padx=20, pady=(6, 18))
         self.log_box.configure(state="disabled")
+        ui.describe_widget(self.log_box, "Activity log", "Live engine and updater output")
 
         self.on_settings_change()
 
@@ -380,7 +523,7 @@ class GlobalExamDashboard(ctk.CTk):
             self.controls_frame.pack_forget()
             self.prog_frame.pack_forget()
             self.log_box.pack_forget()
-            self.geometry("500x200")
+            self.geometry("520x240")
             self.attributes("-topmost", True)
             self.stealth_btn.configure(text="🔍 EXPAND")
         else:
@@ -391,9 +534,201 @@ class GlobalExamDashboard(ctk.CTk):
             self.attributes("-topmost", False)
             self.stealth_btn.configure(text="👁 STEALTH")
 
+    # -- native menu, diagnostics and updates -----------------------------
+    def _install_menu(self):
+        """Attach the native macOS menu bar (App, Edit, Window)."""
+        callbacks = {
+            "about": self.show_about,
+            "check-updates": self.check_for_updates,
+            "export-support": self.export_support_bundle,
+            "quit": self.on_close,
+            "close": self.on_close,
+            "minimize": self.iconify,
+            "zoom": self._toggle_zoom,
+            "hide": self.iconify,
+            "cut": lambda: dispatch_virtual_event(self, "<<Cut>>"),
+            "copy": lambda: dispatch_virtual_event(self, "<<Copy>>"),
+            "paste": lambda: dispatch_virtual_event(self, "<<Paste>>"),
+            "select-all": lambda: dispatch_virtual_event(self, "<<SelectAll>>"),
+            "undo": lambda: dispatch_virtual_event(self, "<<Undo>>"),
+            "redo": lambda: dispatch_virtual_event(self, "<<Redo>>"),
+        }
+        try:
+            self.option_add("*tearOff", False)
+            bar, cascades = ui.build_menu(
+                lambda **kwargs: tk.Menu(self, **kwargs),
+                ui.menu_spec(APP_NAME, CURRENT_VERSION, is_mac=IS_MAC),
+                callbacks,
+            )
+            self.configure(menu=bar)
+            self._menu_bar = bar
+            self._menu_cascades = cascades
+        except tk.TclError:
+            self._menu_bar = None
+            self._menu_cascades = []
+
+    def _toggle_zoom(self):
+        try:
+            self.attributes("-zoomed", not bool(self.attributes("-zoomed")))
+        except tk.TclError:
+            pass
+
+    def show_about(self):
+        detail = (
+            f"{APP_NAME} v{CURRENT_VERSION}\n"
+            f"{platform.machine()} · macOS\n"
+            f"Données : {config.DATA_DIR}"
+        )
+        self.append_log(f"[ABOUT] {APP_NAME} v{CURRENT_VERSION} ({platform.machine()})")
+        try:
+            tk_messagebox.showinfo(f"About {APP_NAME}", detail)
+        except (tk.TclError, RuntimeError):
+            pass
+
+    def export_support_bundle(self):
+        """Collect redacted diagnostics and the recent log on a worker thread."""
+        self.append_log("[SUPPORT] Collecting diagnostics...")
+
+        def worker():
+            try:
+                path = support.write_support_bundle(log_path=config.LOG_PATH)
+            except Exception as exc:  # a failed export must not crash the UI
+                schedule_ui(self, self._support_failed, f"{exc.__class__.__name__}: {exc}")
+                return
+            schedule_ui(self, self._support_ready, path)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _support_ready(self, path):
+        self.append_log(f"[SUPPORT] Bundle written: {path}")
+        try:
+            tk_messagebox.showinfo(
+                "Support bundle",
+                f"Diagnostics exported to:\n{path}\n\n"
+                "The archive redacts the hardware fingerprint and never contains "
+                "a licence key or session token.",
+            )
+        except (tk.TclError, RuntimeError):
+            pass
+
+    def _support_failed(self, message):
+        self.append_log(f"[SUPPORT] Export failed: {message}")
+        try:
+            tk_messagebox.showwarning("Support bundle", f"Export impossible:\n{message}")
+        except (tk.TclError, RuntimeError):
+            pass
+
+    def check_for_updates(self):
+        """Query the signed manifest without blocking the Tk thread."""
+        self.append_log("[UPDATE] Checking the release manifest...")
+        self.set_badge("NET", "busy", "CHECK")
+        try:
+            self.update_btn.configure(state="disabled", text="⟳  Checking…")
+        except tk.TclError:
+            pass
+
+        def worker():
+            try:
+                manifest = check_for_update()
+            except UpdateError as exc:
+                schedule_ui(self, self._update_failed, str(exc))
+                return
+            schedule_ui(self, self._update_checked, manifest)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _reset_update_button(self):
+        try:
+            self.update_btn.configure(state="normal", text="⟳  Check Updates")
+        except tk.TclError:
+            pass
+
+    def _update_failed(self, message):
+        self.set_badge("NET", "error", "OFFLINE")
+        self._reset_update_button()
+        self.append_log(f"[UPDATE] {message}")
+        try:
+            tk_messagebox.showwarning(
+                "Updates",
+                f"Impossible de vérifier les mises à jour.\n\n{message}\n\n"
+                "L'application reste utilisable hors ligne.",
+            )
+        except (tk.TclError, RuntimeError):
+            pass
+
+    def _update_checked(self, manifest):
+        self._reset_update_button()
+        self.set_badge("NET", "ok", "ONLINE")
+        if not manifest:
+            self.append_log(f"[UPDATE] Up to date (v{CURRENT_VERSION}).")
+            try:
+                tk_messagebox.showinfo("Updates", f"{APP_NAME} est à jour (v{CURRENT_VERSION}).")
+            except (tk.TclError, RuntimeError):
+                pass
+            return
+
+        self.append_log(f"[UPDATE] v{manifest['version']} available.")
+        confirm = getattr(tk_messagebox, "askyesno", None)
+        if confirm is not None:
+            try:
+                accepted = confirm(
+                    "Update available",
+                    f"v{manifest['version']} est disponible (installée : v{CURRENT_VERSION}).\n\n"
+                    "L'application va se fermer, installer la mise à jour vérifiée "
+                    "et redémarrer.",
+                )
+            except (tk.TclError, RuntimeError):
+                accepted = False
+            if not accepted:
+                return
+        self.set_badge("NET", "busy", "UPDATE")
+        self.append_log(f"[UPDATE] Downloading v{manifest['version']} (verified HTTPS + SHA-256)...")
+        # A 150 MB download must never block the Tk thread (beachball); the
+        # detached helper still waits for this process to exit before swapping.
+        threading.Thread(target=self._install_update, daemon=True).start()
+
+    def _install_update(self):
+        try:
+            applied = run_update(MANIFEST_URL, force=True)
+        except UpdateError as exc:
+            schedule_ui(self, self._update_failed, str(exc))
+            return
+        schedule_ui(self, self._update_ready, applied)
+
+    def _update_ready(self, applied):
+        self.set_badge("NET", "ok", "UPDATE")
+        self.append_log(f"[UPDATE] v{applied['version']} staged; restarting.")
+        self.after(300, self.on_close)
+
+    def _watch_scaling(self):
+        """Re-pin Tk scaling and re-colour badges after a display/theme change."""
+        self._scale_dpi = macos_module.refresh_scaling(
+            tk, self, self._scale_dpi, is_mac=IS_MAC
+        )
+        try:
+            appearance = ui.normalise_appearance(ctk.get_appearance_mode())
+        except Exception:
+            appearance = self.appearance
+        if appearance != self.appearance:
+            self.appearance = appearance
+            for badge in self.badges.values():
+                badge.set_appearance(appearance)
+        if self._closed:
+            return
+        try:
+            self._scale_job = self.after(2000, self._watch_scaling)
+        except tk.TclError:
+            self._scale_job = None
+
     def update_telemetry(self, sensor, active):
         if sensor == "ENG":
-            schedule_ui(self, lambda: self.tel_eng.configure(text="ENG: 🟢" if active else "ENG: 🔴"))
+            self.set_badge("ENG", "ok" if active else "error", "RUN" if active else "IDLE")
+
+    def set_badge(self, name, state, detail=None):
+        """Update a telemetry pill from any thread."""
+        badge = self.badges.get(name) if hasattr(self, "badges") else None
+        if badge is not None:
+            schedule_ui(self, badge.set, state, detail)
 
     def on_settings_change(self, val=None):
         acts = int(round(self.act_slider.get()))
@@ -408,9 +743,7 @@ class GlobalExamDashboard(ctk.CTk):
             self.prog_lbl.configure(text=f"Batch Progress: 0 / {acts}")
             total_mins = acts * mins
             self.remaining_seconds = total_mins * 60
-            hours = total_mins // 60
-            leftover_mins = total_mins % 60
-            self.est_val_lbl.configure(text=f"{hours}h {leftover_mins}m 0s" if hours > 0 else f"{leftover_mins}m 0s")
+            self.est_val_lbl.configure(text=ui.format_duration(total_mins * 60))
 
         self.bot.target_activities = acts
         self.bot.target_accuracy = acc
@@ -423,21 +756,10 @@ class GlobalExamDashboard(ctk.CTk):
 
         if self.remaining_seconds > 0:
             self.remaining_seconds -= 1
-            hours = self.remaining_seconds // 3600
-            leftover_mins = (self.remaining_seconds % 3600) // 60
-            secs = self.remaining_seconds % 60
-
-            if hours > 0:
-                time_str = f"{hours}h {leftover_mins}m {secs}s"
-            elif leftover_mins > 0:
-                time_str = f"{leftover_mins}m {secs}s"
-            else:
-                time_str = f"{secs}s"
-
-            self.est_val_lbl.configure(text=time_str)
+            self.est_val_lbl.configure(text=ui.format_duration(self.remaining_seconds))
             self.after(1000, self._tick_timer)
         else:
-            self.est_val_lbl.configure(text="0m 0s")
+            self.est_val_lbl.configure(text=ui.format_duration(0))
 
     def start_bot(self):
         if not self.bot.browser_ready:
@@ -470,12 +792,32 @@ class GlobalExamDashboard(ctk.CTk):
         schedule_ui(self, lambda: self.status_lbl.configure(text=f"Status: {text}"))
 
     def update_progress(self, ratio, label_text):
+        target = max(0.0, min(1.0, float(ratio)))
+
         def _upd():
-            self.prog_bar.set(max(0.0, min(1.0, ratio)))
+            # Animate instead of jumping: the bar reads as a native progress
+            # indicator and a burst of engine updates cancels the previous run.
+            self._progress_animation += 1
+            token = self._progress_animation
+            try:
+                start = float(self.prog_bar.get())
+            except (AttributeError, TypeError, ValueError):
+                start = 0.0
+            steps = ui.progress_steps(start, target, 10)
+
+            def advance(index=0):
+                if self._closed or token != self._progress_animation:
+                    return
+                self.prog_bar.set(steps[index])
+                if index < len(steps) - 1:
+                    self.after(16, lambda: advance(index + 1))
+
+            advance()
             self.prog_lbl.configure(text=f"Batch Progress: {label_text}")
-            if ratio >= 1.0:
+            if target >= 1.0:
                 self.remaining_seconds = 0
-                self.est_val_lbl.configure(text="0m 0s")
+                self.est_val_lbl.configure(text=ui.format_duration(0))
+
         schedule_ui(self, _upd)
 
     def _start_heartbeat(self):
@@ -489,7 +831,9 @@ class GlobalExamDashboard(ctk.CTk):
                             "current_status": "FARMING" if self.bot.running else "IDLE",
                             "last_heartbeat": datetime.now(timezone.utc).isoformat()
                         }).execute()
+                        self.set_badge("NET", "ok", "ONLINE")
                     except Exception as exc:
+                        self.set_badge("NET", "error", "OFFLINE")
                         config.emit(f"[!] Heartbeat failed: {exc}")
                 time.sleep(60)
 
@@ -510,7 +854,19 @@ class GlobalExamDashboard(ctk.CTk):
         t.start()
 
     def on_close(self):
+        if getattr(self, "_closed", False):
+            return
         self._closed = True
+        try:
+            ui.save_window_geometry(config.WINDOW_STATE_PATH, self.geometry())
+        except (tk.TclError, AttributeError):
+            pass
+        if self._scale_job is not None:
+            try:
+                self.after_cancel(self._scale_job)
+            except (tk.TclError, ValueError):
+                pass
+            self._scale_job = None
         self.bot.running = False
         self.bot.shutdown_requested = True
         # Report offline in the background: a network round trip here froze the
@@ -551,7 +907,7 @@ def smoke_test(report_path=None):
     from .orbit.engine import clear_singleton_locks
     from .orbit.hwid import legacy_hwid, read_platform_uuid
     from .orbit.macos import desired_tk_scaling, fit_window_size
-    from .orbit.session import SessionStore
+    from .orbit.session import SessionStore, keychain_probe
 
     results = []
     lines = []
@@ -612,6 +968,7 @@ def smoke_test(report_path=None):
     workdir = tempfile.mkdtemp(prefix="orbit-smoke-")
     try:
         hwid_value = candidate_hwids()[0]
+        keychain_available = keychain_probe(is_mac=IS_MAC)
 
         def keychain_check():
             service = f"{APP_NAME}.smoke.{os.getpid()}"
@@ -686,6 +1043,51 @@ def smoke_test(report_path=None):
 
     guarded("retina_geometry", geometry_check)
 
+    def ui_polish_check():
+        steps = ui.progress_steps(0.0, 1.0, 6)
+        retina = macos_module.dpi_changed(None, 144.0) and not macos_module.dpi_changed(
+            144.0, 146.0
+        )
+        badges = ui.badge_palette("ok", "dark")["dot"] != ui.badge_palette("error", "dark")["dot"]
+        return steps[-1] == 1.0 and retina and badges, f"steps={len(steps)} retina={retina}"
+
+    guarded("ui_polish", ui_polish_check)
+
+    def native_menu_check():
+        spec = ui.menu_spec(APP_NAME, config.CURRENT_VERSION, is_mac=True)
+        titles = [section["title"] for section in spec]
+        commands = {item.get("command") for section in spec for item in section["items"]}
+        ok = titles[0] == APP_NAME and {"Edit", "Window"} <= set(titles)
+        ok = ok and {"quit", "close", "copy", "paste", "export-support"} <= commands
+        return ok, f"menus={','.join(titles)}"
+
+    guarded("native_menu", native_menu_check)
+
+    def support_bundle_check():
+        installed = detect_installed_browsers() if IS_MAC else []
+        report = support.gather_diagnostics(
+            probes={
+                "browsers": [browser.name for browser in installed],
+                "chromium": playwright_chromium_installed(),
+                "keychain": keychain_available,
+                "hwid": hwid_value,
+                "session_file": False,
+            }
+        )
+        archive = support.write_support_bundle(
+            workdir, report=report, timestamp=datetime(2024, 1, 1, 12, 0, 0)
+        )
+        with zipfile.ZipFile(archive) as bundle:
+            names = set(bundle.namelist())
+            stored = json.loads(bundle.read("diagnostics.json").decode("utf-8"))
+        redacted = stored["security"]["hwid_redacted"]
+        ok = {"diagnostics.json", "diagnostics.txt"} <= names
+        ok = ok and bool(redacted) and redacted not in ("", hwid_value)
+        ok = ok and stored["security"]["secrets_redacted"] is True
+        return ok, f"files={','.join(sorted(names))} hwid={redacted}"
+
+    guarded("support_bundle", support_bundle_check)
+
     def tk_check():
         interpreter = tk.Tcl()
         patchlevel = interpreter.eval("info patchlevel")
@@ -726,8 +1128,19 @@ def smoke_test(report_path=None):
             check=False,
         )
         arch_text = (getattr(archs, "stdout", "") or "").strip()
-        detail = f"plist={version} icon={icon or 'missing'} icns={','.join(icons) or 'none'} archs={arch_text}"
-        return version == config.CURRENT_VERSION and icon_ok and bool(arch_text), detail
+        retina = info.get("NSHighResolutionCapable") is True
+        minimum = str(info.get("LSMinimumSystemVersion") or "")
+        detail = (
+            f"plist={version} icon={icon or 'missing'} icns={','.join(icons) or 'none'} "
+            f"archs={arch_text} retina={retina} min={minimum or 'unset'}"
+        )
+        return (
+            version == config.CURRENT_VERSION
+            and icon_ok
+            and bool(arch_text)
+            and retina
+            and bool(minimum)
+        ), detail
 
     guarded("bundle_metadata", bundle_check)
 
@@ -825,6 +1238,36 @@ def self_test():
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if getattr(sys, "frozen", False) or os.environ.get("ORBIT_LOG_TO_FILE") == "1":
+        try:
+            logging_setup.configure()
+        except OSError:
+            pass
+    if "--diagnostics" in argv:
+        # emit() tolerates a windowed bundle where sys.stdout is None.
+        config.emit(json.dumps(support.gather_diagnostics(), indent=2, sort_keys=True))
+        return 0
+    if "--export-support-bundle" in argv:
+        index = argv.index("--export-support-bundle")
+        directory = argv[index + 1] if index + 1 < len(argv) else None
+        try:
+            path = support.write_support_bundle(directory)
+        except OSError as exc:
+            config.emit(f"[!] Export du bundle impossible: {exc}")
+            return 1
+        config.emit(path)
+        return 0
+    if "--check-update" in argv:
+        try:
+            manifest = check_for_update()
+        except UpdateError as exc:
+            config.emit(f"[!] Vérification impossible: {exc}")
+            return 1
+        if manifest:
+            config.emit(json.dumps(manifest, sort_keys=True))
+        else:
+            config.emit(f"À jour (v{CURRENT_VERSION}).")
+        return 0
     if "--smoke-test" in argv:
         report = None
         if "--smoke-report" in argv:

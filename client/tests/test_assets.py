@@ -140,7 +140,9 @@ def test_workflow_only_releases_when_the_tag_matches_the_version():
 def test_workflow_runs_a_live_dmg_smoke_test_on_a_macos_runner():
     body = read(WORKFLOW)
     assert "Live DMG smoke test" in body
-    assert "runs-on: macos-15" in body.split("Live DMG smoke test")[1]
+    smoke = body.split("Live DMG smoke test")[1]
+    assert "runs-on: ${{ matrix.runner }}" in smoke
+    assert "macos-15" in smoke and "macos-15-intel" in smoke
     assert "hdiutil attach" in body
     assert "--smoke-test" in body
     assert "dmg_smoke_test.py" in body
@@ -187,3 +189,107 @@ def test_contract_keeps_a_single_macos_url_and_digest():
     assert '"sha256"' in body
     assert "universal2" in body
     assert "apply-update.sh" in body
+
+
+def test_set_bundle_version_stamps_native_retina_metadata(tmp_path):
+    from scripts.set_bundle_version import set_bundle_version
+
+    bundle = tmp_path / "OrbitAutoPilot.app"
+    (bundle / "Contents").mkdir(parents=True)
+    (bundle / "Contents" / "Info.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": "com.custom.build",
+                "LSMinimumSystemVersion": "12.0",
+                "CFBundleIconFile": "OrbitAutoPilot",
+            }
+        )
+    )
+    info = set_bundle_version(str(bundle), "3.4.8")
+    assert info["NSHighResolutionCapable"] is True
+    assert info["NSRequiresAquaSystemAppearance"] is False
+    assert info["CFBundleDisplayName"] == "OrbitAutoPilot"
+    assert info["CFBundleName"] == "OrbitAutoPilot"
+    assert info["LSApplicationCategoryType"] == "public.app-category.education"
+    # An explicit, stronger identity/min-OS is preserved rather than downgraded.
+    assert info["CFBundleIdentifier"] == "com.custom.build"
+    assert info["LSMinimumSystemVersion"] == "12.0"
+    assert info["CFBundleIconFile"] == "OrbitAutoPilot"
+
+
+def test_set_bundle_version_raises_a_low_minimum_macos(tmp_path):
+    from scripts.set_bundle_version import set_bundle_version
+
+    bundle = tmp_path / "OrbitAutoPilot.app"
+    (bundle / "Contents").mkdir(parents=True)
+    (bundle / "Contents" / "Info.plist").write_bytes(
+        plistlib.dumps({"LSMinimumSystemVersion": "10.13"})
+    )
+    info = set_bundle_version(str(bundle), "3.4.8")
+    assert info["LSMinimumSystemVersion"] == "11.0"
+
+
+def test_verify_bundle_requires_retina_and_minimum_macos():
+    body = read(SCRIPTS / "verify_bundle.sh")
+    assert "NSHighResolutionCapable" in body
+    assert "LSMinimumSystemVersion" in body
+    assert "Retina" in body
+
+
+def test_workflow_lints_python_shell_and_workflow_yaml():
+    body = read(WORKFLOW)
+    assert "ruff check" in body
+    assert "bash -n" in body
+    assert "yaml.safe_load" in body
+    assert "python -m pip install" in body
+
+
+def test_workflow_exports_diagnostics_and_a_support_bundle():
+    body = read(WORKFLOW)
+    assert "--diagnostics" in body
+    assert "--export-support-bundle" in body
+    assert "macos-support-bundle-${{ matrix.arch }}" in body
+
+
+def test_workflow_is_valid_yaml_with_the_expected_jobs():
+    yaml = pytest.importorskip("yaml")
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    assert set(jobs) >= {"tests", "build", "universal", "smoke"}
+    smoke_runners = {entry["runner"] for entry in jobs["smoke"]["strategy"]["matrix"]["include"]}
+    assert smoke_runners == {"macos-15", "macos-15-intel"}
+    assert jobs["smoke"]["needs"] == "universal"
+    assert jobs["universal"]["runs-on"] == "macos-15"
+    architectures = {entry["arch"] for entry in jobs["build"]["strategy"]["matrix"]["include"]}
+    assert architectures == {"arm64", "x86_64"}
+
+
+def test_workflow_never_contains_a_literal_credential():
+    body = read(WORKFLOW)
+    assert "GE_SECRETS_JSON" in body
+    assert "secrets.GE_SECRETS_JSON" in body
+    for marker in ("service_role", "SUPABASE_KEY=", "BEGIN PRIVATE KEY"):
+        assert marker not in body
+
+
+def test_no_credentials_are_tracked_in_git():
+    completed = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    if completed.returncode != 0:
+        pytest.skip("git metadata unavailable")
+    tracked = [name for name in completed.stdout.split("\0") if name]
+    assert "ge_secrets.json" not in tracked
+    assert "ge_secrets.json" in read(ROOT / ".gitignore")
+
+    markers = (b"service_role", b"BEGIN PRIVATE KEY", b"SUPABASE_KEY=")
+    for name in tracked:
+        # This file contains the markers themselves; it ships no credentials.
+        if name == "client/tests/test_assets.py":
+            continue
+        path = ROOT / name
+        if not path.is_file() or path.stat().st_size > 1_000_000:
+            continue
+        data = path.read_bytes()
+        for marker in markers:
+            assert marker not in data, f"possible credential in {name}"

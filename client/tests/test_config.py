@@ -56,6 +56,29 @@ def test_emit_writes_a_line(capsys):
     assert capsys.readouterr().out == "hello\n"
 
 
+def test_emit_tolerates_a_closed_stdout(monkeypatch):
+    class Broken:
+        def write(self, text):
+            raise OSError("stream closed")
+
+        def flush(self):
+            raise OSError("stream closed")
+
+    monkeypatch.setattr(config.sys, "stdout", Broken())
+    config.emit("still fine")
+
+
+def test_emit_tees_into_the_log_sink(capsys):
+    lines = []
+    config.set_log_sink(lines.append)
+    try:
+        config.emit("tee me")
+    finally:
+        config.set_log_sink(None)
+    assert lines == ["tee me"]
+    assert capsys.readouterr().out == "tee me\n"
+
+
 def test_candidate_data_dirs_are_application_support_first():
     dirs = config.candidate_data_dirs()
     assert dirs

@@ -15,10 +15,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
-from .orbit import config
+from .orbit import config, net
 
 APP_BUNDLE_NAME = "OrbitAutoPilot"
 SYSTEM_APPLICATIONS = "/Applications"
@@ -78,12 +79,28 @@ def parse_manifest(raw):
     }
 
 
-def fetch_manifest(url=MANIFEST_URL, opener=urllib.request.urlopen, timeout=30):
-    try:
+def fetch_manifest(
+    url=MANIFEST_URL,
+    opener=urllib.request.urlopen,
+    timeout=30,
+    attempts=3,
+    sleep=time.sleep,
+    on_retry=None,
+):
+    """Fetch and validate the release manifest, retrying transient failures.
+
+    A manifest read is idempotent, so a dropped connection or a 503 during a
+    release rollout is retried with backoff instead of failing the update check.
+    """
+
+    def fetch_once():
         with opener(url, timeout=timeout) as response:
-            payload = response.read()
+            return response.read()
+
+    try:
+        payload = net.retry_call(fetch_once, attempts=attempts, sleep=sleep, on_retry=on_retry)
     except (urllib.error.URLError, OSError) as exc:
-        raise UpdateError(f"manifest inaccessible: {exc}") from exc
+        raise UpdateError(f"manifest inaccessible: {net.describe_error(exc)}") from exc
     return parse_manifest(payload)
 
 
@@ -102,17 +119,47 @@ def verify_checksum(path, expected):
     return True
 
 
-def download(url, destination, opener=urllib.request.urlopen, timeout=120):
-    try:
+def download(
+    url,
+    destination,
+    opener=urllib.request.urlopen,
+    timeout=120,
+    attempts=3,
+    sleep=time.sleep,
+    on_retry=None,
+):
+    """Download the artifact, retrying transient failures from the beginning."""
+
+    def download_once():
         with opener(url, timeout=timeout) as response, open(destination, "wb") as handle:
             shutil.copyfileobj(response, handle)
+
+    try:
+        net.retry_call(download_once, attempts=attempts, sleep=sleep, on_retry=on_retry)
     except (urllib.error.URLError, OSError) as exc:
-        raise UpdateError(f"téléchargement impossible: {exc}") from exc
+        raise UpdateError(f"téléchargement impossible: {net.describe_error(exc)}") from exc
     return destination
 
 
 def current_version():
     return config.CURRENT_VERSION
+
+
+def check_for_update(
+    manifest_url=MANIFEST_URL,
+    opener=urllib.request.urlopen,
+    current=None,
+    attempts=3,
+    sleep=time.sleep,
+):
+    """Return the published manifest when it is newer, else ``None``.
+
+    Raising :class:`UpdateError` for a network/format failure lets the UI say
+    "could not check" instead of claiming the app is up to date.
+    """
+    manifest = fetch_manifest(manifest_url, opener=opener, attempts=attempts, sleep=sleep)
+    local = current_version() if current is None else current
+    return manifest if is_newer(manifest["version"], local) else None
 
 
 def install_dir_candidates(home=None):

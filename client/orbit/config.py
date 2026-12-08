@@ -17,12 +17,34 @@ IS_MAC = platform.system() == "Darwin"
 MONOSPACE_FONT_FAMILY = "Menlo" if IS_MAC else "Consolas"
 
 
+_log_sink = None
+
+
+def set_log_sink(sink):
+    """Install (or remove with ``None``) a sink that receives every emit line.
+
+    ``logging_setup`` uses this to tee diagnostics into a rotating file while
+    keeping ``emit`` usable from a console build and from tests.
+    """
+    global _log_sink
+    _log_sink = sink
+
+
 def emit(line=""):
     """Write a diagnostic line when a console is attached (a --windowed .app has none)."""
     stream = getattr(sys, "stdout", None)
     if stream is not None:
-        stream.write(line + "\n")
-        stream.flush()
+        try:
+            stream.write(line + "\n")
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+    sink = _log_sink
+    if sink is not None:
+        try:
+            sink(line)
+        except Exception:  # a broken log must never break the UI
+            pass
 
 
 def resolve_app_dir():
@@ -132,3 +154,14 @@ def initialise_data_dir():
 DATA_DIR = initialise_data_dir()
 SESSION_PATH = os.path.join(DATA_DIR, "session.bin")
 PROFILE_DIR = os.path.join(DATA_DIR, "bot_browser_profile")
+WINDOW_STATE_PATH = os.path.join(DATA_DIR, "window.json")
+
+
+def log_directory():
+    """Where the rotating log lives: the data dir, or /tmp for a source run."""
+    if getattr(sys, "frozen", False):
+        return DATA_DIR
+    return os.path.join(tempfile.gettempdir(), APP_NAME)
+
+
+LOG_PATH = os.path.join(log_directory(), "orbitautopilot.log")

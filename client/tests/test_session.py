@@ -191,3 +191,48 @@ def test_save_keeps_the_file_in_sync_with_the_keychain(tmp_path):
 def test_default_path_is_the_application_support_file(tmp_path):
     store = SessionStore(hwid=HWID, is_mac=False, keychain=False)
     assert store.path == session_module.config.SESSION_PATH
+
+
+def test_keychain_can_be_disabled_by_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORBIT_DISABLE_KEYCHAIN", "1")
+    fake = FakeKeychain()
+    store = make_store(tmp_path, runner=fake)
+    assert store.save(PAYLOAD) is True
+    assert store.backend == "file"
+    assert fake.calls == []
+    assert session_module.keychain_enabled_by_default() is False
+
+
+def test_keychain_probe_reports_availability(completed):
+    assert (
+        session_module.keychain_probe(runner=lambda *a, **k: completed(), is_mac=True) is True
+    )
+    assert (
+        session_module.keychain_probe(
+            runner=lambda *a, **k: completed(returncode=1), is_mac=True
+        )
+        is False
+    )
+    assert (
+        session_module.keychain_probe(runner=lambda *a, **k: completed(), is_mac=False)
+        is False
+    )
+
+
+def test_keychain_probe_survives_a_missing_security_binary():
+    def runner(*args, **kwargs):
+        raise OSError("security missing")
+
+    assert session_module.keychain_probe(runner=runner, is_mac=True) is False
+
+
+def test_keychain_probe_honours_the_environment_switch(monkeypatch, completed):
+    monkeypatch.setenv("ORBIT_DISABLE_KEYCHAIN", "true")
+    calls = []
+
+    def runner(*args, **kwargs):
+        calls.append(args)
+        return completed()
+
+    assert session_module.keychain_probe(runner=runner, is_mac=True) is False
+    assert calls == []

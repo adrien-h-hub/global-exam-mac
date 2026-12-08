@@ -332,3 +332,91 @@ def test_main_reports_an_error(monkeypatch, capsys):
     monkeypatch.setattr(launcher, "run", boom)
     assert launcher.main([]) == 1
     assert "Mise à jour impossible" in capsys.readouterr().out
+
+
+def test_fetch_manifest_retries_transient_errors():
+    import io
+    import json
+    import urllib.error
+
+    attempts = []
+
+    def opener(url, timeout=None):
+        attempts.append(url)
+        if len(attempts) < 3:
+            raise urllib.error.URLError(TimeoutError("slow"))
+        return io.BytesIO(json.dumps(MANIFEST).encode())
+
+    delays = []
+    manifest = launcher.fetch_manifest("https://x", opener=opener, sleep=delays.append)
+    assert manifest["version"] == "3.5.0"
+    assert len(attempts) == 3
+    assert delays == [0.5, 1.0]
+
+
+def test_fetch_manifest_reports_exhausted_retries():
+    import urllib.error
+
+    calls = []
+
+    def opener(url, timeout=None):
+        calls.append(True)
+        raise urllib.error.URLError(TimeoutError("offline"))
+
+    with pytest.raises(launcher.UpdateError, match="hors ligne"):
+        launcher.fetch_manifest(
+            "https://x", opener=opener, attempts=2, sleep=lambda _: None
+        )
+    assert len(calls) == 2
+
+
+def test_fetch_manifest_does_not_retry_a_permanent_http_error():
+    import urllib.error
+
+    calls = []
+
+    def opener(url, timeout=None):
+        calls.append(True)
+        raise urllib.error.HTTPError(url, 404, "missing", {}, None)
+
+    with pytest.raises(launcher.UpdateError):
+        launcher.fetch_manifest("https://x", opener=opener, sleep=lambda _: None)
+    assert calls == [True]
+
+
+def test_download_restarts_after_a_transient_failure(tmp_path):
+    import io
+    import urllib.error
+
+    state = {"calls": 0}
+
+    def opener(url, timeout=None):
+        state["calls"] += 1
+        if state["calls"] == 1:
+            raise urllib.error.URLError(TimeoutError("reset"))
+        return io.BytesIO(b"payload")
+
+    destination = tmp_path / "artifact.dmg"
+    launcher.download(
+        "https://x/artifact.dmg", str(destination), opener=opener, sleep=lambda _: None
+    )
+    assert destination.read_bytes() == b"payload"
+    assert state["calls"] == 2
+
+
+def test_check_for_update_returns_only_newer_manifests(monkeypatch):
+    monkeypatch.setattr(
+        launcher, "fetch_manifest", lambda *a, **k: launcher.parse_manifest(MANIFEST)
+    )
+    assert launcher.check_for_update(current="3.4.8")["version"] == "3.5.0"
+    assert launcher.check_for_update(current="3.5.0") is None
+    assert launcher.check_for_update(current="9.0.0") is None
+
+
+def test_check_for_update_propagates_failures(monkeypatch):
+    def boom(*args, **kwargs):
+        raise launcher.UpdateError("offline")
+
+    monkeypatch.setattr(launcher, "fetch_manifest", boom)
+    with pytest.raises(launcher.UpdateError, match="offline"):
+        launcher.check_for_update()

@@ -6,6 +6,14 @@ Pure functions only, so the behaviour is testable without a display.
 import platform
 
 QUIT_SEQUENCE_MAC = "<Command-q>"
+CLOSE_SEQUENCE_MAC = "<Command-w>"
+MINIMIZE_SEQUENCE_MAC = "<Command-m>"
+
+# Sentinel actions returned by shortcut_bindings(): they are not Tk virtual
+# events, so bind_shortcuts() routes them to window callbacks instead of
+# event_generate().
+CLOSE_WINDOW = "__close_window__"
+MINIMIZE_WINDOW = "__minimize_window__"
 
 # Virtual events are what Tk's Text/Entry classes already understand, so routing
 # Command-key bindings to them keeps native copy/paste semantics.
@@ -14,6 +22,8 @@ MAC_SHORTCUTS = {
     "<Command-v>": "<<Paste>>",
     "<Command-x>": "<<Cut>>",
     "<Command-a>": "<<SelectAll>>",
+    CLOSE_SEQUENCE_MAC: CLOSE_WINDOW,
+    MINIMIZE_SEQUENCE_MAC: MINIMIZE_WINDOW,
 }
 
 OTHER_SHORTCUTS = {
@@ -60,6 +70,36 @@ def fit_window_size(width, height, screen_width, screen_height, top_margin=28, b
     max_width = max(320, int(screen_width) - 40)
     max_height = max(420, int(screen_height) - top_margin - bottom_margin)
     return min(int(width), max_width), min(int(height), max_height)
+
+
+def dpi_changed(previous, current, threshold=24.0):
+    """Whether moving to another display changed the DPI enough to rescale."""
+    try:
+        if previous is None:
+            return True
+        return abs(float(current) - float(previous)) >= float(threshold)
+    except (TypeError, ValueError):
+        return False
+
+
+def refresh_scaling(tk_module, root, previous_dpi=None, is_mac=None, threshold=24.0):
+    """Re-apply Tk scaling when the window lands on a display with another DPI.
+
+    macOS keeps one Tk scaling setting per application, so a window dragged from
+    a Retina laptop panel to a 1x external monitor needs the value pinned again.
+    Returns the current pixels-per-inch so the caller can poll cheaply.
+    """
+    is_mac = platform.system() == "Darwin" if is_mac is None else is_mac
+    if not is_mac:
+        return previous_dpi
+    try:
+        current = float(root.winfo_fpixels("1i"))
+    except (AttributeError, tk_module.TclError, TypeError, ValueError):
+        return previous_dpi
+    if not dpi_changed(previous_dpi, current, threshold=threshold):
+        return current
+    apply_scaling(tk_module, root, is_mac=True)
+    return current
 
 
 def apply_scaling(tk_module, root, is_mac=None):
