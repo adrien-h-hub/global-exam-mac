@@ -155,6 +155,8 @@ DATA_DIR = initialise_data_dir()
 SESSION_PATH = os.path.join(DATA_DIR, "session.bin")
 PROFILE_DIR = os.path.join(DATA_DIR, "bot_browser_profile")
 WINDOW_STATE_PATH = os.path.join(DATA_DIR, "window.json")
+SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
+BATCH_STATE_PATH = os.path.join(DATA_DIR, "batch.json")
 
 
 def log_directory():

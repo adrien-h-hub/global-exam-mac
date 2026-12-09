@@ -305,12 +305,22 @@ jobs:
           repository = os.environ["GITHUB_REPOSITORY"]
           tag = f"v{version}"
           digest = hashlib.sha256(open(dmg, "rb").read()).hexdigest()
+          notes = f"OrbitAutoPilot {version} (universal2)"
+          try:
+              text = open("RELEASE_NOTES.md", encoding="utf-8").read()
+              marker = f"## {version}"
+              if marker in text:
+                  section = text.split(marker, 1)[1].split("\n## ", 1)[0].strip()
+                  if section:
+                      notes = section
+          except OSError:
+              pass
           manifest = {
               "version": version,
               "macos_url": f"https://github.com/{repository}/releases/download/{tag}/{os.path.basename(dmg)}",
               "sha256": digest,
               "min_macos": "11.0",
-              "notes": f"OrbitAutoPilot {version} (universal2)",
+              "notes": notes,
           }
           with open("dist/manifest.json", "w", encoding="utf-8") as handle:
               json.dump(manifest, handle, indent=2)
@@ -319,24 +329,6 @@ jobs:
         env:
           VERSION: ${{ steps.dmg.outputs.version }}
           DMG: ${{ steps.dmg.outputs.path }}
-
-      - name: Publish release assets
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          VERSION="$(cat client/VERSION)"
-          TAG="${GITHUB_REF_NAME}"
-          if [ "$TAG" != "v$VERSION" ]; then
-            echo "::error::tag $TAG does not match client/VERSION ($VERSION)"
-            exit 1
-          fi
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "OrbitAutoPilot $VERSION" --notes "OrbitAutoPilot $VERSION"
-          gh release upload "$TAG" \
-            "dist/OrbitAutoPilot-${VERSION}-universal2.dmg" \
-            "dist/manifest.json" \
-            --clobber
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
@@ -440,3 +432,59 @@ jobs:
           name: macos-support-bundle-${{ matrix.arch }}
           path: ${{ runner.temp }}/support/*.zip
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: smoke
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the verified universal release
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-universal2
+          path: downloaded
+
+      # Only publish after both macOS smoke jobs pass, so a broken DMG never
+      # becomes the release that every installed client downloads.
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="$(cat client/VERSION)"
+          TAG="${GITHUB_REF_NAME}"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG does not match client/VERSION ($VERSION)"
+            exit 1
+          fi
+          DMG="$(find downloaded -name 'OrbitAutoPilot-*.dmg' -print -quit)"
+          MANIFEST="downloaded/manifest.json"
+          test -n "$DMG" || { echo "::error::no DMG in the verified artifact"; exit 1; }
+          test -f "$MANIFEST" || { echo "::error::no manifest in the verified artifact"; exit 1; }
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          python3 - "$VERSION" > "$NOTES" <<'PY'
+          import pathlib
+          import sys
+
+          version = sys.argv[1]
+          text = pathlib.Path("RELEASE_NOTES.md").read_text(encoding="utf-8")
+          marker = f"## {version}"
+          if marker in text:
+              print(text.split(marker, 1)[1].split("\n## ", 1)[0].strip())
+          else:
+              print(f"OrbitAutoPilot {version}")
+          PY
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "OrbitAutoPilot $VERSION" --notes-file "$NOTES"
+          else
+            gh release create "$TAG" --title "OrbitAutoPilot $VERSION" --notes-file "$NOTES"
+          fi
+          gh release upload "$TAG" \
+            "$DMG" \
+            "$MANIFEST" \
+            --clobber

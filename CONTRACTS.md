@@ -9,8 +9,8 @@ The updater (`client/launcher.py`) and the release workflow
 
 ```json
 {
-  "version": "3.4.8",
-  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.4.8/OrbitAutoPilot-3.4.8-universal2.dmg",
+  "version": "3.4.9",
+  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.4.9/OrbitAutoPilot-3.4.9-universal2.dmg",
   "sha256": "<64 hex characters>",
   "min_macos": "11.0",
   "notes": "optional, free text"

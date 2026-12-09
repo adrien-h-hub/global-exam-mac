@@ -302,6 +302,7 @@ def test_run_downloads_verifies_stages_and_spawns(monkeypatch, tmp_path):
         "https://example.com/manifest.json",
         target_app="/Applications/OrbitAutoPilot.app",
         workdir=str(tmp_path),
+        progress=lambda received, total: None,
     )
     assert result["version"] == "3.5.0"
     assert [call[0] for call in calls] == ["download", "stage", "apply"]
@@ -382,6 +383,50 @@ def test_fetch_manifest_does_not_retry_a_permanent_http_error():
     with pytest.raises(launcher.UpdateError):
         launcher.fetch_manifest("https://x", opener=opener, sleep=lambda _: None)
     assert calls == [True]
+
+
+def test_download_reports_byte_progress(tmp_path):
+    class Response:
+        headers = {"Content-Length": "10"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def __init__(self):
+            self.chunks = [b"12345", b"67890"]
+
+        def read(self, size):
+            return self.chunks.pop(0) if self.chunks else b""
+
+    updates = []
+    destination = tmp_path / "artifact.dmg"
+    launcher.download(
+        "https://x/artifact.dmg",
+        str(destination),
+        opener=lambda url, timeout=None: Response(),
+        progress=lambda received, total: updates.append((received, total)),
+    )
+    assert destination.read_bytes() == b"1234567890"
+    assert updates[0] == (0, 10)
+    assert updates[-1] == (10, 10)
+    assert updates == sorted(updates)
+
+
+def test_download_progress_tolerates_unknown_content_length(tmp_path):
+    import io
+
+    updates = []
+    destination = tmp_path / "artifact.dmg"
+    launcher.download(
+        "https://x/artifact.dmg",
+        str(destination),
+        opener=lambda url, timeout=None: io.BytesIO(b"payload"),
+        progress=lambda received, total: updates.append((received, total)),
+    )
+    assert updates[-1] == (7, 7)
 
 
 def test_download_restarts_after_a_transient_failure(tmp_path):

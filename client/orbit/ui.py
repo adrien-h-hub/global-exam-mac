@@ -313,6 +313,7 @@ def menu_spec(app_name, version="", is_mac=True):
                 {"label": title, "command": "about"},
                 {"separator": True},
                 {"label": "Check for Updates…", "command": "check-updates", "accelerator": "⌘U"},
+                {"label": "Restart Browser Engine", "command": "restart-engine"},
                 {
                     "label": "Export Support Bundle…",
                     "command": "export-support",

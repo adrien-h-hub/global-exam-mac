@@ -27,7 +27,7 @@ from .launcher import (
     run as run_update,
 )
 from .orbit import config
-from .orbit import logging_setup, macos as macos_module, support, ui
+from .orbit import logging_setup, macos as macos_module, state as orbit_state, support, ui
 from .orbit.auth import AuthError, authenticate_license, load_secrets
 from .orbit.config import (
     APP_NAME,
@@ -335,12 +335,19 @@ class GlobalExamDashboard(ctk.CTk):
 
         self.countdown_active = False
         self.remaining_seconds = 0
+        self._engine_thread = None
+        self._start_when_ready = False
+        self.settings = orbit_state.load_settings(config.SETTINGS_PATH)
+        self._initialising_settings = True
+        self._settings_job = None
+        self._updating_version = ""
 
         self.bot = BotController(
             log_callback=self.append_log,
             status_callback=self.update_status,
             progress_callback=self.update_progress,
-            telemetry_callback=self.update_telemetry
+            telemetry_callback=self.update_telemetry,
+            ready_callback=self.on_engine_ready,
         )
         self.bot.authorized_email = authorized_email
 
@@ -366,6 +373,8 @@ class GlobalExamDashboard(ctk.CTk):
 
         apply_scaling(tk, self)
         self._build_ui()
+        self._initialising_settings = False
+        self.on_settings_change()
         bind_shortcuts(
             self,
             self.on_close,
@@ -425,9 +434,23 @@ class GlobalExamDashboard(ctk.CTk):
             command=self.export_support_bundle,
         )
         self.support_btn.pack(side="left", padx=(8, 0))
+        self.restart_btn = ctk.CTkButton(
+            tools_row,
+            text="⟲  Restart Engine",
+            height=28,
+            width=142,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self.restart_engine,
+        )
+        self.restart_btn.pack(side="left", padx=(8, 0))
         ui.describe_widget(self.update_btn, "Check for updates", "Query the release manifest")
         ui.describe_widget(
             self.support_btn, "Export support bundle", "Zip diagnostics and recent logs"
+        )
+        ui.describe_widget(
+            self.restart_btn, "Restart browser engine", "Reconnect the browser without restarting the app"
         )
 
         email_lbl = ctk.CTkLabel(self.header_frame, text=f"Licence verrouillée sur : {self.bot.authorized_email}", text_color=ui.text_color("success", self.appearance), font=ctk.CTkFont(size=12))
@@ -442,6 +465,21 @@ class GlobalExamDashboard(ctk.CTk):
         self.status_lbl.pack(anchor="w", padx=18, pady=(0, 12))
         ui.describe_widget(self.status_lbl, "Status", initial_status)
 
+        # A dedicated updater row: download progress must not overwrite the
+        # batch progress bar, which shows how far the activity queue has got.
+        self.update_panel = ctk.CTkFrame(self.header_frame, fg_color="transparent")
+        self.update_note = ctk.CTkLabel(
+            self.update_panel,
+            text="Downloading update...",
+            text_color=ui.text_color("info", self.appearance),
+            font=ctk.CTkFont(size=11),
+        )
+        self.update_note.pack(anchor="w", padx=18)
+        self.update_bar = ctk.CTkProgressBar(self.update_panel, height=6)
+        self.update_bar.set(0.0)
+        self.update_bar.pack(fill="x", padx=18, pady=(2, 8))
+        self.update_panel.pack_forget()
+
         self.controls_frame = ctk.CTkFrame(self, corner_radius=12)
         self.controls_frame.pack(fill="x", padx=20, pady=8)
 
@@ -451,7 +489,7 @@ class GlobalExamDashboard(ctk.CTk):
         self.act_val_lbl = ctk.CTkLabel(act_row, text="5 Activities", text_color=ui.text_color("success", self.appearance), font=ctk.CTkFont(size=14, weight="bold"))
         self.act_val_lbl.pack(side="right")
         self.act_slider = ctk.CTkSlider(self.controls_frame, from_=1, to=25, number_of_steps=24, command=self.on_settings_change)
-        self.act_slider.set(5)
+        self.act_slider.set(self.settings["activities"])
         self.act_slider.pack(fill="x", padx=18, pady=(0, 12))
 
         time_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
@@ -460,7 +498,7 @@ class GlobalExamDashboard(ctk.CTk):
         self.time_val_lbl = ctk.CTkLabel(time_row, text="15 mins", text_color=ui.text_color("info", self.appearance), font=ctk.CTkFont(size=14, weight="bold"))
         self.time_val_lbl.pack(side="right")
         self.time_slider = ctk.CTkSlider(self.controls_frame, from_=5, to=60, number_of_steps=55, command=self.on_settings_change)
-        self.time_slider.set(15)
+        self.time_slider.set(self.settings["minutes"])
         self.time_slider.pack(fill="x", padx=18, pady=(0, 12))
 
         acc_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
@@ -469,13 +507,16 @@ class GlobalExamDashboard(ctk.CTk):
         self.acc_val_lbl = ctk.CTkLabel(acc_row, text="85%", text_color=ui.text_color("warn", self.appearance), font=ctk.CTkFont(size=14, weight="bold"))
         self.acc_val_lbl.pack(side="right")
         self.acc_slider = ctk.CTkSlider(self.controls_frame, from_=75, to=95, number_of_steps=20, command=self.on_settings_change)
-        self.acc_slider.set(85)
+        self.acc_slider.set(self.settings["accuracy"])
         self.acc_slider.pack(fill="x", padx=18, pady=(0, 16))
 
         switch_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
         switch_row.pack(fill="x", padx=18, pady=(0, 12))
         self.auto_chain_switch = ctk.CTkSwitch(switch_row, text="Auto-Chain Activities", font=ctk.CTkFont(size=13, weight="bold"), command=self.on_settings_change)
-        self.auto_chain_switch.select()
+        if self.settings["auto_chain"]:
+            self.auto_chain_switch.select()
+        else:
+            self.auto_chain_switch.deselect()
         self.auto_chain_switch.pack(side="left")
 
         est_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
@@ -540,6 +581,7 @@ class GlobalExamDashboard(ctk.CTk):
         callbacks = {
             "about": self.show_about,
             "check-updates": self.check_for_updates,
+            "restart-engine": self.restart_engine,
             "export-support": self.export_support_bundle,
             "quit": self.on_close,
             "close": self.on_close,
@@ -620,6 +662,8 @@ class GlobalExamDashboard(ctk.CTk):
 
     def check_for_updates(self):
         """Query the signed manifest without blocking the Tk thread."""
+        self._hide_update_progress()
+        self._updating_version = ""
         self.append_log("[UPDATE] Checking the release manifest...")
         self.set_badge("NET", "busy", "CHECK")
         try:
@@ -643,7 +687,42 @@ class GlobalExamDashboard(ctk.CTk):
         except tk.TclError:
             pass
 
+    def _show_update_progress(self, text, ratio):
+        try:
+            self.update_note.configure(text=text)
+            self.update_bar.set(max(0.0, min(1.0, float(ratio))))
+            if not self.update_panel.winfo_manager():
+                self.update_panel.pack(fill="x", padx=18, pady=(0, 10))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _hide_update_progress(self):
+        try:
+            self.update_panel.pack_forget()
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _update_progress(self, received, total):
+        schedule_ui(self, self._apply_update_progress, received, total)
+
+    def _apply_update_progress(self, received, total):
+        version = self._updating_version or "update"
+        megabytes = received / (1024 * 1024)
+        if total:
+            ratio = received / total
+            text = (
+                f"Downloading v{version}... {int(ratio * 100)}% "
+                f"({megabytes:.0f} / {total / (1024 * 1024):.0f} MB)"
+            )
+            if received >= total:
+                text = f"Verifying v{version}..."
+        else:
+            ratio = 0.0
+            text = f"Downloading v{version}... {megabytes:.1f} MB"
+        self._show_update_progress(text, ratio)
+
     def _update_failed(self, message):
+        self._hide_update_progress()
         self.set_badge("NET", "error", "OFFLINE")
         self._reset_update_button()
         self.append_log(f"[UPDATE] {message}")
@@ -660,6 +739,7 @@ class GlobalExamDashboard(ctk.CTk):
         self._reset_update_button()
         self.set_badge("NET", "ok", "ONLINE")
         if not manifest:
+            self._hide_update_progress()
             self.append_log(f"[UPDATE] Up to date (v{CURRENT_VERSION}).")
             try:
                 tk_messagebox.showinfo("Updates", f"{APP_NAME} est à jour (v{CURRENT_VERSION}).")
@@ -667,19 +747,26 @@ class GlobalExamDashboard(ctk.CTk):
                 pass
             return
 
+        self._updating_version = manifest["version"]
+        notes = (manifest.get("notes") or "").strip()
         self.append_log(f"[UPDATE] v{manifest['version']} available.")
+        if notes:
+            self.append_log(f"[UPDATE] Notes: {notes.splitlines()[0][:200]}")
         confirm = getattr(tk_messagebox, "askyesno", None)
         if confirm is not None:
+            detail = (
+                f"v{manifest['version']} est disponible (installée : v{CURRENT_VERSION}).\n\n"
+                "L'application va se fermer, installer la mise à jour vérifiée "
+                "et redémarrer."
+            )
+            if notes:
+                detail = f"{manifest['version']} notes:\n{notes[:1200]}\n\n{detail}"
             try:
-                accepted = confirm(
-                    "Update available",
-                    f"v{manifest['version']} est disponible (installée : v{CURRENT_VERSION}).\n\n"
-                    "L'application va se fermer, installer la mise à jour vérifiée "
-                    "et redémarrer.",
-                )
+                accepted = confirm("Update available", detail)
             except (tk.TclError, RuntimeError):
                 accepted = False
             if not accepted:
+                self._hide_update_progress()
                 return
         self.set_badge("NET", "busy", "UPDATE")
         self.append_log(f"[UPDATE] Downloading v{manifest['version']} (verified HTTPS + SHA-256)...")
@@ -689,7 +776,9 @@ class GlobalExamDashboard(ctk.CTk):
 
     def _install_update(self):
         try:
-            applied = run_update(MANIFEST_URL, force=True)
+            applied = run_update(
+                MANIFEST_URL, force=True, progress=self._update_progress
+            )
         except UpdateError as exc:
             schedule_ui(self, self._update_failed, str(exc))
             return
@@ -697,6 +786,9 @@ class GlobalExamDashboard(ctk.CTk):
 
     def _update_ready(self, applied):
         self.set_badge("NET", "ok", "UPDATE")
+        self._show_update_progress(
+            f"v{applied['version']} ready — restarting...", 1.0
+        )
         self.append_log(f"[UPDATE] v{applied['version']} staged; restarting.")
         self.after(300, self.on_close)
 
@@ -722,7 +814,8 @@ class GlobalExamDashboard(ctk.CTk):
 
     def update_telemetry(self, sensor, active):
         if sensor == "ENG":
-            self.set_badge("ENG", "ok" if active else "error", "RUN" if active else "IDLE")
+            # Connected but idle is healthy; only failures turn this pill red.
+            self.set_badge("ENG", "ok" if active else "idle", "READY" if active else "IDLE")
 
     def set_badge(self, name, state, detail=None):
         """Update a telemetry pill from any thread."""
@@ -734,21 +827,63 @@ class GlobalExamDashboard(ctk.CTk):
         acts = int(round(self.act_slider.get()))
         acc = int(round(self.acc_slider.get()))
         mins = int(round(self.time_slider.get()))
+        auto_chain = self.auto_chain_switch.get() == 1
 
         self.act_val_lbl.configure(text=f"{acts} {'Activity' if acts == 1 else 'Activities'}")
         self.acc_val_lbl.configure(text=f"{acc}%")
         self.time_val_lbl.configure(text=f"{mins} mins")
 
-        if not self.bot.running:
-            self.prog_lbl.configure(text=f"Batch Progress: 0 / {acts}")
-            total_mins = acts * mins
-            self.remaining_seconds = total_mins * 60
-            self.est_val_lbl.configure(text=ui.format_duration(total_mins * 60))
-
         self.bot.target_activities = acts
         self.bot.target_accuracy = acc
         self.bot.time_per_activity_mins = mins
-        self.bot.auto_chain = self.auto_chain_switch.get() == 1
+        self.bot.auto_chain = auto_chain
+
+        if getattr(self, "_initialising_settings", True):
+            return
+        self._schedule_settings_save()
+
+        if not self.bot.running:
+            saved = orbit_state.load_batch(config.BATCH_STATE_PATH)
+            if saved and saved["target"] != acts:
+                orbit_state.clear_batch(config.BATCH_STATE_PATH)
+                saved = None
+            if saved:
+                self.prog_lbl.configure(
+                    text=f"Batch Progress: {saved['completed']} / {acts} (saved)"
+                )
+                self.prog_bar.set(saved["completed"] / acts)
+                self.start_btn.configure(text="▶  RESUME BOT")
+                remaining = max(0, (acts - saved["completed"]) * mins * 60)
+            else:
+                self.prog_lbl.configure(text=f"Batch Progress: 0 / {acts}")
+                self.prog_bar.set(0.0)
+                self.start_btn.configure(text="▶  START BOT")
+                remaining = acts * mins * 60
+            self.remaining_seconds = remaining
+            self.est_val_lbl.configure(text=ui.format_duration(remaining))
+
+    def _current_settings(self):
+        return {
+            "activities": self.bot.target_activities,
+            "minutes": self.bot.time_per_activity_mins,
+            "accuracy": self.bot.target_accuracy,
+            "auto_chain": bool(self.bot.auto_chain),
+        }
+
+    def _schedule_settings_save(self):
+        if self._settings_job is not None:
+            try:
+                self.after_cancel(self._settings_job)
+            except (tk.TclError, ValueError):
+                pass
+        try:
+            self._settings_job = self.after(400, self._save_settings_now)
+        except tk.TclError:
+            self._settings_job = None
+
+    def _save_settings_now(self):
+        self._settings_job = None
+        orbit_state.save_settings(config.SETTINGS_PATH, self._current_settings())
 
     def _tick_timer(self):
         if self._closed or not self.countdown_active or not self.bot.running:
@@ -761,26 +896,101 @@ class GlobalExamDashboard(ctk.CTk):
         else:
             self.est_val_lbl.configure(text=ui.format_duration(0))
 
+    def on_engine_ready(self):
+        """Called by the engine thread when the browser is usable."""
+        schedule_ui(self, self._on_engine_ready)
+
+    def _on_engine_ready(self):
+        if self._closed:
+            return
+        self._reset_restart_button()
+        self.set_badge("ENG", "ok", "RUN" if self.bot.running else "READY")
+        resume = self.bot.consume_resume_intent()
+        if resume:
+            self.append_log("[RESUME] Browser reconnected. Continuing the batch...")
+            self.update_status("Browser reconnected — resuming the batch...")
+        if self._start_when_ready or resume:
+            self._start_when_ready = False
+            self.start_bot()
+
     def start_bot(self):
         if not self.bot.browser_ready:
-            self.append_log("[!] Wait for the browser to finish launching first.")
+            # START is never a dead end: queue it and let the engine recover.
+            self._start_when_ready = True
+            if self.bot.engine_alive:
+                self.append_log("[!] Browser still launching. START is queued until it is ready.")
+                self.update_status("Waiting for the browser to finish launching...")
+            else:
+                self.append_log("[!] Engine is stopped. Restarting it; START will run when ready.")
+                self.restart_engine()
             return
+        self._start_when_ready = False
         self.bot.running = True
 
         if not self.countdown_active:
             self.countdown_active = True
             self._tick_timer()
 
+        self.set_badge("ENG", "ok", "RUN")
         self.update_status("Running Auto-Pilot...")
         self.append_log(f"\n[STARTED] Queue: {self.bot.target_activities} activities")
 
     def stop_bot(self):
+        self._start_when_ready = False
         self.bot.running = False
         self.countdown_active = False
+        self.set_badge("ENG", "ok" if self.bot.browser_ready else "idle", "READY" if self.bot.browser_ready else "IDLE")
         self.update_status("Paused — Click START BOT to resume")
         self.append_log("[PAUSED] Bot paused by user.")
 
+    def restart_engine(self):
+        """Reconnect the browser without making the user relaunch the app."""
+        if self._closed:
+            return
+        was_running = self.bot.running
+        self.bot.running = False
+        self.countdown_active = False
+        self.append_log("[ENGINE] Restarting the browser engine...")
+        self.update_status("Restarting browser engine...")
+        self.set_badge("ENG", "busy", "RESTART")
+        try:
+            self.restart_btn.configure(state="disabled")
+        except tk.TclError:
+            pass
+        if self.bot.engine_alive:
+            self.bot.request_restart()
+            # request_restart() saw running=False; keep the batch intent from
+            # before this manual restart so the queue continues by itself.
+            self.bot.resume_after_reconnect = was_running
+            # Covers the race where the loop ends just before it sees the flag.
+            try:
+                self.after(250, self._restart_if_idle)
+            except tk.TclError:
+                pass
+            return
+        # The loop is finished; reset it and start a new engine thread. If the
+        # old thread is still unwinding, _start_background_thread retries.
+        self.bot.reset_for_restart()
+        self._start_background_thread()
+
+    def _restart_if_idle(self):
+        if self._closed or self.bot.engine_alive:
+            return
+        self.bot.reset_for_restart()
+        self._start_background_thread()
+
+    def _reset_restart_button(self):
+        try:
+            self.restart_btn.configure(state="normal")
+        except tk.TclError:
+            pass
+
     def append_log(self, msg):
+        # Mirror only engine lifecycle/errors into the rotating log, so a support
+        # bundle contains the real failure without storing exam content.
+        if msg.startswith(("[FATAL]", "[ENGINE]", "[CRITICAL", "[SYSTEM]")):
+            config.emit(msg)
+
         def _write():
             self.log_box.configure(state="normal")
             self.log_box.insert("end", msg + "\n")
@@ -789,7 +999,18 @@ class GlobalExamDashboard(ctk.CTk):
         schedule_ui(self, _write)
 
     def update_status(self, text):
-        schedule_ui(self, lambda: self.status_lbl.configure(text=f"Status: {text}"))
+        lower = text.lower()
+
+        def _apply():
+            self.status_lbl.configure(text=f"Status: {text}")
+            if text.startswith("Error:"):
+                self.set_badge("ENG", "error", "STOP")
+            elif "restarting" in lower:
+                self.set_badge("ENG", "busy", "RESTART")
+            elif text.startswith("Running Auto-Pilot"):
+                self.set_badge("ENG", "ok", "RUN")
+
+        schedule_ui(self, _apply)
 
     def update_progress(self, ratio, label_text):
         target = max(0.0, min(1.0, float(ratio)))
@@ -817,6 +1038,7 @@ class GlobalExamDashboard(ctk.CTk):
             if target >= 1.0:
                 self.remaining_seconds = 0
                 self.est_val_lbl.configure(text=ui.format_duration(0))
+                self.start_btn.configure(text="▶  START BOT")
 
         schedule_ui(self, _upd)
 
@@ -841,17 +1063,36 @@ class GlobalExamDashboard(ctk.CTk):
         t.start()
 
     def _start_background_thread(self):
+        if self._closed:
+            return
+        if self._engine_thread is not None and self._engine_thread.is_alive():
+            if not self.bot.engine_alive:
+                # The previous event loop is still closing. Do not leave the
+                # Restart Engine button dead: try again once it has exited.
+                try:
+                    self.after(100, self._start_background_thread)
+                except tk.TclError:
+                    pass
+            return
+
         def _runner():
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             self.bot.loop = loop
             try:
                 loop.run_until_complete(self.bot.main_loop())
-            except Exception as e:
-                self.append_log(f"\n[CRITICAL ENGINE ERROR] {e}")
-                self.update_status("Engine crashed — Restart App")
-        t = threading.Thread(target=_runner, daemon=True)
-        t.start()
+            except Exception as exc:
+                self.append_log(f"\n[CRITICAL ENGINE ERROR] {exc}")
+                self.update_status("Error: engine crashed — click Restart Engine.")
+            finally:
+                try:
+                    loop.close()
+                except Exception:
+                    pass
+                schedule_ui(self, self._reset_restart_button)
+
+        self._engine_thread = threading.Thread(target=_runner, daemon=True)
+        self._engine_thread.start()
 
     def on_close(self):
         if getattr(self, "_closed", False):
@@ -867,6 +1108,13 @@ class GlobalExamDashboard(ctk.CTk):
             except (tk.TclError, ValueError):
                 pass
             self._scale_job = None
+        if self._settings_job is not None:
+            try:
+                self.after_cancel(self._settings_job)
+            except (tk.TclError, ValueError):
+                pass
+            self._settings_job = None
+        self._save_settings_now()
         self.bot.running = False
         self.bot.shutdown_requested = True
         # Report offline in the background: a network round trip here froze the
@@ -1058,7 +1306,14 @@ def smoke_test(report_path=None):
         titles = [section["title"] for section in spec]
         commands = {item.get("command") for section in spec for item in section["items"]}
         ok = titles[0] == APP_NAME and {"Edit", "Window"} <= set(titles)
-        ok = ok and {"quit", "close", "copy", "paste", "export-support"} <= commands
+        ok = ok and {
+            "quit",
+            "close",
+            "copy",
+            "paste",
+            "export-support",
+            "restart-engine",
+        } <= commands
         return ok, f"menus={','.join(titles)}"
 
     guarded("native_menu", native_menu_check)

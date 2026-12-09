@@ -12,11 +12,13 @@ import re
 import socket
 import subprocess
 import tempfile
+import time
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
-from .config import IS_MAC, PROFILE_DIR, restrict_permissions
+from . import state as orbit_state
+from .config import BATCH_STATE_PATH, IS_MAC, PROFILE_DIR, restrict_permissions
 
 # =====================================================================
 # BROWSER DISCOVERY
@@ -287,18 +289,91 @@ def clear_singleton_locks(profile_dir):
 # =====================================================================
 # PLAYWRIGHT ENGINE CONTROLLER
 # =====================================================================
+ENGINE_MAX_RESTARTS = 2
+ENGINE_RESTART_BASE_DELAY = 2.0
+ENGINE_RESTART_MAX_DELAY = 10.0
+# A browser that stayed usable for this long earns a fresh retry budget.
+ENGINE_STABLE_SECONDS = 60.0
+
+# Playwright raises these when its Node driver process disappears (a temporary
+# launch race, a killed helper, a sleeping Mac, a dropped pipe). They are safe to
+# retry with a fresh driver; configuration and permission errors are not.
+TRANSIENT_ENGINE_MARKERS = (
+    "connection closed while reading from the driver",
+    "connection closed",
+    "playwright was closed",
+    "target page, context or browser has been closed",
+    "target closed",
+    "browser has been closed",
+    "browser closed",
+    "websocket",
+    "socket hang up",
+    "econnreset",
+    "epipe",
+    "protocol error",
+)
+
+
+class EngineRestartRequested(Exception):
+    """Raised inside ``_run_engine`` when the user asks for a fresh driver."""
+
+
+def engine_error_is_transient(message):
+    """True when a new Playwright driver can plausibly fix the failure."""
+    text = str(message or "").lower()
+    return any(marker in text for marker in TRANSIENT_ENGINE_MARKERS)
+
+
+def engine_restart_delay(attempt):
+    """Bounded backoff before automatic restart number ``attempt`` (1-based)."""
+    try:
+        attempt = max(1, int(attempt))
+    except (TypeError, ValueError):
+        attempt = 1
+    return min(ENGINE_RESTART_MAX_DELAY, ENGINE_RESTART_BASE_DELAY * (2 ** (attempt - 1)))
+
+
+def engine_session_was_stable(ready_at, now=None, threshold=ENGINE_STABLE_SECONDS):
+    """True when a browser session survived long enough to reset retries."""
+    if ready_at is None:
+        return False
+    now = time.monotonic() if now is None else now
+    try:
+        return float(now) - float(ready_at) >= float(threshold)
+    except (TypeError, ValueError):
+        return False
+
+
 class BotController:
-    def __init__(self, log_callback, status_callback, progress_callback, telemetry_callback):
+    def __init__(
+        self,
+        log_callback,
+        status_callback,
+        progress_callback,
+        telemetry_callback,
+        ready_callback=None,
+    ):
         self.log = log_callback
         self.set_status = status_callback
         self.set_progress = progress_callback
         self.update_telemetry = telemetry_callback
+        self.ready_callback = ready_callback
 
         self.current_props = None
         self.current_url = ""
         self.browser_ready = False
         self.running = False
         self.shutdown_requested = False
+        self.restart_requested = False
+        self.engine_alive = False
+        self.engine_error = None
+        self.recovering = False
+        self.engine_ready_at = None
+        self.resume_after_reconnect = False
+        self.resume_url = None
+        self.last_result_url = None
+        self.completed_activities = 0
+        self.batch_target = 0
 
         self.target_activities = 5
         self.target_accuracy = 85
@@ -310,6 +385,70 @@ class BotController:
         self.page = None
         self.context = None
         self.browser = None
+        # Injectable so recovery tests do not sleep for real.
+        self._sleep = asyncio.sleep
+
+    def request_restart(self):
+        """Ask a live engine loop to drop the browser and reconnect."""
+        if self.shutdown_requested:
+            return
+        self.restart_requested = True
+        self.recovering = True
+        self.resume_after_reconnect = self.running
+        self.running = False
+        self.browser_ready = False
+
+    def reset_for_restart(self):
+        """Reset a finished controller so it can be started on a new thread."""
+        self.shutdown_requested = False
+        self.restart_requested = False
+        self.running = False
+        self.browser_ready = False
+        self.engine_error = None
+        self.recovering = False
+        self.engine_ready_at = None
+        self.resume_after_reconnect = False
+        self.engine_alive = False
+        self.page = None
+        self.context = None
+        self.browser = None
+
+    def _check_restart(self):
+        if self.restart_requested and not self.shutdown_requested:
+            # Consume the request before unwinding: otherwise the supervisor
+            # catches the exception and immediately raises again forever.
+            self.restart_requested = False
+            raise EngineRestartRequested()
+
+    async def _close_browser(self):
+        """Best-effort cleanup after a dead driver; never mask the real error."""
+        context, browser = self.context, self.browser
+        self.context = self.browser = self.page = None
+        for resource in (context, browser):
+            if resource is None:
+                continue
+            try:
+                await asyncio.wait_for(resource.close(), timeout=3)
+            except Exception:
+                pass
+
+    def consume_resume_intent(self):
+        """Return and clear the one-shot auto-resume request for the UI."""
+        intent = self.resume_after_reconnect
+        self.resume_after_reconnect = False
+        return intent
+
+    def _persist_position(self):
+        """Save the current activity page so a later launch can reopen it."""
+        if self.batch_target < 1 or self.completed_activities >= self.batch_target:
+            return
+        orbit_state.save_batch(
+            BATCH_STATE_PATH,
+            self.batch_target,
+            self.completed_activities,
+            url=self.resume_url or "",
+            last_result=self.last_result_url or "",
+        )
 
     async def handle_response(self, response):
         content_type = response.headers.get("content-type", "").lower()
@@ -321,6 +460,10 @@ class BotController:
                     if "props" in data:
                         self.current_props = data["props"]
                         self.current_url = url
+                        page_url = getattr(self.page, "url", "")
+                        if "/activity/" in page_url and "/result" not in page_url:
+                            self.resume_url = page_url
+                            self._persist_position()
                         q_num = self.current_props.get("activityPagination", {}).get("meta", {}).get("current_question_number", 0)
                         part_id = self.current_props.get("examPart", {}).get("data", {}).get("id")
                         self.log(f"[SYNC] Slide ID: {part_id} | Question {q_num}")
@@ -821,19 +964,99 @@ class BotController:
         return None, None
 
     async def main_loop(self):
+        """Keep the browser engine alive across transient driver disconnects.
+
+        Playwright's driver is a separate Node process. If it exits during launch
+        the first attempt raises "Connection closed while reading from the
+        driver" and the old dashboard stayed dead forever. This supervisor opens
+        a fresh driver, with bounded backoff, and also honours a manual restart.
+        """
+        self.engine_alive = True
+        self.engine_error = None
+        restarts = 0
         try:
-            await self._run_engine()
-        except Exception as exc:
-            self.log(f"[FATAL] Engine stopped unexpectedly: {exc}")
-            self.set_status("Error: engine stopped — see logs.")
+            while not self.shutdown_requested:
+                try:
+                    self._check_restart()
+                    await self._run_engine()
+                    # ``_run_engine`` returns when it cannot launch any browser,
+                    # or when the user quits; do not spin in that case.
+                    break
+                except EngineRestartRequested:
+                    self.running = False
+                    self.browser_ready = False
+                    self.engine_ready_at = None
+                    self.update_telemetry("ENG", False)
+                    await self._close_browser()
+                    if self.shutdown_requested:
+                        break
+                    self.log("[ENGINE] Restart requested. Opening a fresh browser session...")
+                    self.set_status("Restarting browser engine...")
+                    self.recovering = True
+                    restarts = 0
+                    await self._sleep(0.4)
+                except Exception as exc:
+                    was_running = self.running
+                    self.running = False
+                    self.browser_ready = False
+                    self.update_telemetry("ENG", False)
+                    await self._close_browser()
+                    if self.shutdown_requested:
+                        break
+
+                    message = str(exc).strip() or exc.__class__.__name__
+                    first_line = message.splitlines()[0][:180]
+                    self.engine_error = message
+                    # A session that worked for a minute is a new incident, not
+                    # the third failure of an already unhealthy launch.
+                    if engine_session_was_stable(self.engine_ready_at):
+                        restarts = 0
+                    self.engine_ready_at = None
+                    if not engine_error_is_transient(message):
+                        self.log(f"[FATAL] Engine stopped unexpectedly: {first_line}")
+                        self.set_status(
+                            "Error: engine stopped — click Restart Engine or export a support bundle."
+                        )
+                        break
+
+                    self.recovering = True
+                    self.resume_after_reconnect = was_running
+                    restarts += 1
+                    if restarts > ENGINE_MAX_RESTARTS:
+                        self.log(
+                            f"[FATAL] Engine stopped after {ENGINE_MAX_RESTARTS} automatic "
+                            f"restarts: {first_line}"
+                        )
+                        self.log(
+                            "[FATAL] Click Restart Engine, or export a support bundle from the menu."
+                        )
+                        self.set_status(
+                            "Error: engine stopped — click Restart Engine or export a support bundle."
+                        )
+                        break
+
+                    delay = engine_restart_delay(restarts)
+                    self.log(
+                        f"[ENGINE] Browser connection lost ({first_line}). "
+                        f"Restarting {restarts}/{ENGINE_MAX_RESTARTS} in {delay:g}s..."
+                    )
+                    self.set_status("Browser engine disconnected — restarting automatically...")
+                    await self._sleep(delay)
         finally:
-            self.update_telemetry("ENG", False)
+            self.engine_alive = False
+            self.browser_ready = False
+            # Keep the red STOP pill visible after a real failure; the status
+            # line and the log already point at Restart Engine.
+            if not self.engine_error:
+                self.update_telemetry("ENG", False)
 
     async def _run_engine(self):
         from playwright.async_api import async_playwright
 
+        self._check_restart()
         async with async_playwright() as playwright:
             self.log("[SYSTEM] Preparing Browser environment...")
+            self.set_status("Launching browser...")
 
             browser_args = [
                 "--disable-background-timer-throttling",
@@ -846,35 +1069,83 @@ class BotController:
 
             self.context, self.browser = await self._launch_browser_context(playwright, browser_args)
             if not self.context:
+                self.engine_error = "No compatible browser could be launched."
                 self.log("[FATAL] No compatible browser could be launched.")
                 self.set_status("Error: Browser failed to launch. See logs.")
                 return
+            # A restart may arrive while a slow browser is still starting.
+            self._check_restart()
 
             self.update_telemetry("ENG", True)
 
             self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
             self.page.on("response", self.handle_response)
 
-            self.log("[SYSTEM] Navigating to GlobalExam login...")
+            # A restart can reopen the exact activity saved by the previous
+            # run, not just the login page.
+            saved_batch = orbit_state.load_batch(BATCH_STATE_PATH)
+            if saved_batch and saved_batch["target"] == self.target_activities:
+                self.batch_target = saved_batch["target"]
+                self.completed_activities = saved_batch["completed"]
+                self.last_result_url = saved_batch["last_result"] or None
+                if not self.resume_url:
+                    self.resume_url = saved_batch["url"] or None
+
+            target_url = self.resume_url or "https://auth.global-exam.com/login"
+            if self.resume_url:
+                self.log(f"[RESUME] Reopening the last activity: {self.resume_url}")
+            else:
+                self.log("[SYSTEM] Navigating to GlobalExam login...")
             try:
-                await self.page.goto("https://auth.global-exam.com/login", wait_until="domcontentloaded", timeout=20000)
+                await self.page.goto(target_url, wait_until="domcontentloaded", timeout=20000)
             except Exception as nav_err:
                 self.log(f"[WARNING] Initial page load slow, continuing anyway: {nav_err}")
 
             self.browser_ready = True
+            self.engine_error = None
+            self.engine_ready_at = time.monotonic()
+            if self.ready_callback:
+                try:
+                    self.ready_callback()
+                except Exception as exc:  # a UI callback must not kill the engine
+                    self.log(f"[WARNING] Ready callback failed: {exc}")
 
-            self.set_status("En attente de connexion manuelle...")
+            if self.recovering:
+                self.set_status("Browser reconnected — click START BOT to resume.")
+                self.recovering = False
+            else:
+                self.set_status("En attente de connexion manuelle...")
             self.log(f"\n[ATTENTION] Connecte-toi MANUELLEMENT avec le compte : {self.authorized_email}")
             self.log("Ouvre ta première activité, ferme les pop-ups, puis clique sur 'START BOT'.\n")
 
             while not self.shutdown_requested:
+                self._check_restart()
                 if not self.running:
                     await asyncio.sleep(0.4)
                     continue
 
-                completed_activities = 0
                 target_total = self.target_activities
-                self.set_progress(0.0, f"Activity 0 / {target_total}")
+                saved = orbit_state.load_batch(BATCH_STATE_PATH)
+                if saved and saved["target"] == target_total:
+                    completed_activities = saved["completed"]
+                    self.last_result_url = saved["last_result"] or None
+                    if not self.resume_url:
+                        self.resume_url = saved["url"] or None
+                    self.log(
+                        f"[RESUME] Continuing batch at {completed_activities}/{target_total} "
+                        "completed activities."
+                    )
+                else:
+                    completed_activities = 0
+                    self.last_result_url = None
+                    self.resume_url = None
+                    orbit_state.save_batch(BATCH_STATE_PATH, target_total, 0)
+                self.batch_target = target_total
+                self.completed_activities = completed_activities
+                self.set_progress(
+                    completed_activities / max(1, target_total),
+                    f"Activity {completed_activities} / {target_total}",
+                )
 
                 self.current_props = await self.extract_initial_props()
                 if not self.current_props or "examPart" not in self.current_props:
@@ -895,15 +1166,37 @@ class BotController:
                 sabotage_slides = self.build_sabotage_set(total_q)
 
                 while self.running and completed_activities < target_total:
+                    self._check_restart()
                     await asyncio.sleep(1.3)
 
-                    if "/result" in self.page.url:
+                    current_url = self.page.url
+                    if "/result" not in current_url:
+                        self.last_result_url = None
+                    if "/result" in current_url and current_url != self.last_result_url:
+                        # Count each result page once; the loop can observe the
+                        # same page more than once while it waits/scrolls, even
+                        # after a pause or a relaunch.
+                        self.last_result_url = current_url
                         completed_activities += 1
+                        self.completed_activities = completed_activities
+                        if completed_activities < target_total:
+                            orbit_state.save_batch(
+                                BATCH_STATE_PATH,
+                                target_total,
+                                completed_activities,
+                                url=self.resume_url or "",
+                                last_result=current_url,
+                            )
                         prog = completed_activities / max(1, target_total)
                         self.set_progress(prog, f"Activity {completed_activities} / {target_total}")
                         self.log(f"\n[COMPLETED] Activity {completed_activities}/{target_total} finished!")
 
                         if completed_activities >= target_total:
+                            orbit_state.clear_batch(BATCH_STATE_PATH)
+                            self.resume_url = None
+                            self.last_result_url = None
+                            self.batch_target = 0
+                            self.completed_activities = 0
                             self.log("[BATCH DONE] All requested activities completed!")
                             self.set_status(f"Completed {completed_activities}/{target_total} Activities!")
                             self.running = False

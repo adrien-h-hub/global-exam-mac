@@ -1,4 +1,4 @@
-# Runtime dependencies for the OrbitAutoPilot client (v3.4.8).
+# Runtime dependencies for the OrbitAutoPilot client (v3.4.9).
 # PyInstaller is deliberately not listed here: it is only needed for builds.
 customtkinter>=5.2,<6
 beautifulsoup4>=4.12,<5

@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -127,12 +126,42 @@ def download(
     attempts=3,
     sleep=time.sleep,
     on_retry=None,
+    progress=None,
 ):
-    """Download the artifact, retrying transient failures from the beginning."""
+    """Download the artifact, retrying transient failures from the beginning.
+
+    ``progress(received, total)`` is called while the body is read so the
+    dashboard can show a real percentage instead of a frozen window. ``total``
+    is 0 when the server does not send Content-Length.
+    """
+
+    def notify(received, total):
+        if progress is None:
+            return
+        try:
+            progress(int(received), int(total or 0))
+        except Exception:
+            pass
 
     def download_once():
         with opener(url, timeout=timeout) as response, open(destination, "wb") as handle:
-            shutil.copyfileobj(response, handle)
+            headers = getattr(response, "headers", None)
+            length = 0
+            if headers is not None:
+                try:
+                    length = int(headers.get("Content-Length") or 0)
+                except (TypeError, ValueError):
+                    length = 0
+            received = 0
+            notify(0, length)
+            while True:
+                chunk = response.read(1 << 20)
+                if not chunk:
+                    break
+                handle.write(chunk)
+                received += len(chunk)
+                notify(received, length)
+            notify(received, received if length <= 0 else length)
 
     try:
         net.retry_call(download_once, attempts=attempts, sleep=sleep, on_retry=on_retry)
@@ -271,6 +300,7 @@ def run(
     workdir=None,
     parent_pid=None,
     spawn=subprocess.Popen,
+    progress=None,
 ):
     """Download, verify and apply an update. Returns the manifest that was applied."""
     manifest = fetch_manifest(manifest_url, opener=opener)
@@ -284,7 +314,7 @@ def run(
     # into it before stage_archive() gets a chance to create its subdirectories.
     os.makedirs(workdir, exist_ok=True)
     archive = os.path.join(workdir, os.path.basename(manifest["macos_url"].split("?")[0]) or "update.dmg")
-    download(manifest["macos_url"], archive, opener=opener)
+    download(manifest["macos_url"], archive, opener=opener, progress=progress)
     verify_checksum(archive, manifest["sha256"])
     staged = stage_archive(archive, workdir, runner=runner)
     target = target_app or installed_app_path()

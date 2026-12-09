@@ -208,6 +208,102 @@ def test_entry_point_module_is_importable():
     assert module.main is app.main
 
 
+def test_restart_engine_keeps_the_resume_intent_of_a_running_batch():
+    class FakeButton:
+        def configure(self, **kwargs):
+            self.configured = kwargs
+
+    class FakeBot:
+        def __init__(self):
+            self.running = True
+            self.engine_alive = True
+            self.resume_after_reconnect = False
+            self.restart_requested = False
+
+        def request_restart(self):
+            self.resume_after_reconnect = self.running
+            self.running = False
+            self.restart_requested = True
+
+    class FakeDashboard:
+        _closed = False
+        _engine_thread = None
+
+        def __init__(self):
+            self.bot = FakeBot()
+            self.restart_btn = FakeButton()
+            self.logs = []
+            self.statuses = []
+            self.after_calls = []
+            self.badges = []
+
+        def append_log(self, message):
+            self.logs.append(message)
+
+        def update_status(self, message):
+            self.statuses.append(message)
+
+        def set_badge(self, *args):
+            self.badges.append(args)
+
+        def after(self, delay, callback):
+            self.after_calls.append((delay, callback))
+
+        def _restart_if_idle(self):
+            raise AssertionError("the live engine must handle the restart")
+
+    dashboard = FakeDashboard()
+    app.GlobalExamDashboard.restart_engine(dashboard)
+
+    assert dashboard.bot.restart_requested is True
+    assert dashboard.bot.resume_after_reconnect is True
+    assert dashboard.restart_btn.configured == {"state": "disabled"}
+    assert dashboard.after_calls[0][0] == 250
+
+
+def test_engine_ready_starts_a_batch_flagged_for_auto_resume():
+    class FakeBot:
+        running = False
+        browser_ready = True
+
+        def __init__(self):
+            self.consumed = False
+
+        def consume_resume_intent(self):
+            self.consumed = True
+            return True
+
+    class FakeDashboard:
+        _closed = False
+        _start_when_ready = False
+
+        def __init__(self):
+            self.bot = FakeBot()
+            self.started = False
+            self.badges = []
+
+        def _reset_restart_button(self):
+            pass
+
+        def set_badge(self, *args):
+            self.badges.append(args)
+
+        def append_log(self, message):
+            pass
+
+        def update_status(self, message):
+            pass
+
+        def start_bot(self):
+            self.started = True
+
+    dashboard = FakeDashboard()
+    app.GlobalExamDashboard._on_engine_ready(dashboard)
+
+    assert dashboard.bot.consumed is True
+    assert dashboard.started is True
+
+
 def test_bind_shortcuts_routes_window_and_minimize_actions():
     root = FakeRoot()
     events = []

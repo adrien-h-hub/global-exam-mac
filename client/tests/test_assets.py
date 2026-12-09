@@ -137,6 +137,14 @@ def test_workflow_only_releases_when_the_tag_matches_the_version():
     assert "force" not in body.split("Publish release assets")[1]
 
 
+def test_release_notes_cover_the_current_version():
+    version = read(ROOT / "client" / "VERSION").strip()
+    notes = read(ROOT / "RELEASE_NOTES.md")
+    assert f"## {version}" in notes
+    assert "--notes-file" in read(WORKFLOW)
+    assert '"notes"' in read(WORKFLOW)
+
+
 def test_workflow_runs_a_live_dmg_smoke_test_on_a_macos_runner():
     body = read(WORKFLOW)
     assert "Live DMG smoke test" in body
@@ -255,7 +263,9 @@ def test_workflow_is_valid_yaml_with_the_expected_jobs():
     yaml = pytest.importorskip("yaml")
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    assert set(jobs) >= {"tests", "build", "universal", "smoke"}
+    assert set(jobs) >= {"tests", "build", "universal", "smoke", "release"}
+    assert jobs["release"]["needs"] == "smoke"
+    assert jobs["release"]["if"] == "startsWith(github.ref, 'refs/tags/v')"
     smoke_runners = {entry["runner"] for entry in jobs["smoke"]["strategy"]["matrix"]["include"]}
     assert smoke_runners == {"macos-15", "macos-15-intel"}
     assert jobs["smoke"]["needs"] == "universal"
