@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="README.fr.md">Lire en français</a> ·
+  <a href="LAUNCHER_README.md">Launcher</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#troubleshooting">Troubleshooting</a> ·
   <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/latest">Download</a>

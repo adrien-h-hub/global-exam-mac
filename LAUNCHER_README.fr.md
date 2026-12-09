@@ -1,0 +1,273 @@
+<p align="center">
+  <img src="assets/icon_1024.png" width="96" alt="Icône OrbitAutoPilot">
+</p>
+
+<h1 align="center">Lanceur OrbitAutoPilot</h1>
+
+<p align="center">
+  <strong>Un petit lanceur qui ouvre OrbitAutoPilot 3.5.0 sous Windows et macOS.</strong><br>
+  Si l’application manque, le lanceur télécharge la version officielle, vérifie son empreinte SHA-256 puis la démarre.
+</p>
+
+<p align="center">
+  <a href="LAUNCHER_README.md">Read in English</a> ·
+  <a href="README.fr.md">Guide de l’application</a> ·
+  <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/tag/launcher-mac-windows-v3.5">Télécharger</a>
+</p>
+
+> Version 3.5.0 · Windows 10/11 x64 · macOS 11 Big Sur ou plus récent
+
+Le lanceur est facultatif. Vous pouvez toujours télécharger l’application directement depuis la page des versions. Lisez le [README.fr.md](README.fr.md) principal pour l’application elle-même.
+
+---
+
+## Sommaire
+
+- [Ce que fait le lanceur](#ce-que-fait-le-lanceur)
+- [Téléchargement](#telechargement)
+- [Windows](#windows)
+- [macOS](#macos)
+- [Ce qui se passe au premier lancement](#premier-lancement)
+- [Où vont les fichiers](#ou-vont-les-fichiers)
+- [Lancer le lanceur depuis le code source](#lancer-depuis-le-code-source)
+- [Compiler les binaires du lanceur](#compiler-les-binaires)
+- [Dépannage](#depannage)
+- [Sécurité](#securite)
+
+---
+
+<a id="ce-que-fait-le-lanceur"></a>
+## Ce que fait le lanceur
+
+1. Il cherche `OrbitAutoPilot.exe` à côté du lanceur et dans `%LOCALAPPDATA%\OrbitAutoPilot`.
+2. Si l’application est présente, il la démarre. Rien n’est téléchargé.
+3. Si l’application manque, il télécharge le ZIP officiel 3.5.0 depuis la page des versions de ce dépôt.
+4. Il compare l’empreinte SHA-256 du ZIP avec la valeur écrite dans le lanceur.
+5. Si l’empreinte correspond, il extrait `OrbitAutoPilot.exe` et le démarre.
+6. Si l’empreinte ne correspond pas, il supprime le téléchargement et affiche une erreur. Il ne démarre rien.
+
+Sous macOS, le lanceur ouvre `/Applications/OrbitAutoPilot.app`. Si cette application manque, il télécharge le DMG et l’ouvre pour que vous puissiez installer l’application.
+
+Le lanceur ne demande jamais de mot de passe, de clé de licence ni de compte GlobalExam. Il ne modifie pas les réglages de l’application.
+
+---
+
+<a id="telechargement"></a>
+## Téléchargement
+
+Ouvrez la page des versions du lanceur :
+
+```text
+https://github.com/adrien-h-hub/global-exam-mac/releases/tag/launcher-mac-windows-v3.5
+```
+
+| Fichier | Plateforme |
+| --- | --- |
+| `OrbitAutoPilotLauncher.exe` | Windows 10/11 x64 |
+| `OrbitAutoPilotLauncher-macos.zip` | macOS 11 ou plus récent (Apple silicon et Intel) |
+
+Les deux fichiers sont compilés par GitHub Actions à partir de `launcher.py`, à la racine de ce dépôt.
+
+---
+
+<a id="windows"></a>
+## Windows
+
+1. Téléchargez `OrbitAutoPilotLauncher.exe`.
+2. Placez-le dans un dossier accessible en écriture, par exemple `%LOCALAPPDATA%\OrbitAutoPilot`.
+3. Double-cliquez sur le fichier.
+4. Si SmartScreen apparaît, cliquez sur **Informations complémentaires**, puis **Exécuter quand même**. Le fichier n’est pas signé avec un certificat payant.
+5. Une fenêtre de console affiche la progression. Gardez-la ouverte jusqu’au démarrage de l’application.
+
+Le premier lancement télécharge environ 72 Mo. Les lancements suivants démarrent tout de suite, car l’application est déjà sur l’ordinateur.
+
+<details>
+<summary><strong>Utiliser le lanceur dans un terminal</strong></summary>
+
+```bat
+OrbitAutoPilotLauncher.exe
+```
+
+La console affiche l’une de ces lignes :
+
+```text
+Downloading OrbitAutoPilot 3.5.0 ...
+Download checked.
+```
+
+Une erreur apparaît dans une boîte de dialogue et dans la console.
+
+</details>
+
+---
+
+<a id="macos"></a>
+## macOS
+
+1. Téléchargez `OrbitAutoPilotLauncher-macos.zip`.
+2. Décompressez-le. Vous obtenez `OrbitAutoPilotLauncher.app`.
+3. Faites un clic droit sur l’application, choisissez **Ouvrir**, puis **Ouvrir** de nouveau. La version n’est pas notariée.
+4. Le lanceur ouvre `/Applications/OrbitAutoPilot.app` quand elle existe.
+5. Si l’application manque, le lanceur télécharge le DMG et l’ouvre. Glissez **OrbitAutoPilot** dans **Applications**, puis ouvrez-la.
+
+Si macOS indique que l’application ne peut pas être vérifiée, ouvrez **Réglages Système → Confidentialité et sécurité**, trouvez le message concernant le lanceur et cliquez sur **Ouvrir quand même**.
+
+---
+
+<a id="premier-lancement"></a>
+## Ce qui se passe au premier lancement
+
+| Étape | Windows | macOS |
+| --- | --- | --- |
+| Trouver l’application | `OrbitAutoPilot.exe` à côté du lanceur ou dans `%LOCALAPPDATA%\OrbitAutoPilot` | `/Applications/OrbitAutoPilot.app` |
+| Télécharger | `OrbitAutoPilot-3.5.0-windows-x64.zip` | `OrbitAutoPilot-3.5.0-universal2.dmg` |
+| Vérifier | Empreinte SHA-256 du ZIP | Aucune vérification d’empreinte ; le DMG est ouvert tel que téléchargé |
+| Démarrer | `OrbitAutoPilot.exe` | `open /Applications/OrbitAutoPilot.app` |
+
+Le téléchargement Windows est vérifié avec cette empreinte :
+
+```text
+2a59ed86bf55c258952693dc2cdf759b8018da222c7c3ce28971101d98e30775
+```
+
+---
+
+<a id="ou-vont-les-fichiers"></a>
+## Où vont les fichiers
+
+```text
+Windows : %LOCALAPPDATA%\OrbitAutoPilot\OrbitAutoPilot.exe
+macOS   : /Applications/OrbitAutoPilot.app
+```
+
+Le lanceur supprime le ZIP après avoir extrait l’exe. L’application garde ses propres données dans `%APPDATA%\OrbitAutoPilot` sous Windows, comme décrit dans le [README.fr.md](README.fr.md) principal.
+
+---
+
+<a id="lancer-depuis-le-code-source"></a>
+## Lancer le lanceur depuis le code source
+
+Vous avez besoin de Python 3.8 ou plus récent. Le lanceur n’utilise que la bibliothèque standard.
+
+```bash
+git clone https://github.com/adrien-h-hub/global-exam-mac.git
+cd global-exam-mac
+python launcher.py
+```
+
+Le même script est publié dans un Gist public :
+
+```text
+https://gist.githubusercontent.com/adrien-h-hub/6d49284a4009c6422ff48ccc261a1587/raw/launcher.py
+```
+
+```bash
+curl -L -o launcher.py https://gist.githubusercontent.com/adrien-h-hub/6d49284a4009c6422ff48ccc261a1587/raw/launcher.py
+python launcher.py
+```
+
+---
+
+<a id="compiler-les-binaires"></a>
+## Compiler les binaires du lanceur
+
+Le workflow `.github/workflows/build-launcher.yml` compile les deux binaires sur les serveurs GitHub. Pour le lancer :
+
+1. Ouvrez **Actions → Build launcher binaries → Run workflow**.
+2. Gardez la branche `main`.
+3. Mettez `release_tag` à `launcher-mac-windows-v3.5`.
+4. Cliquez sur **Run workflow**.
+
+Le workflow compile l’exe sur `windows-latest`, l’application `.app` sur `macos-latest`, puis joint les deux fichiers au tag de version. Une version est créée si ce tag n’existe pas encore.
+
+Pour compiler sur votre ordinateur :
+
+```powershell
+# Windows
+python -m pip install "pyinstaller>=6.10,<7"
+python -m PyInstaller --noconfirm --clean --onefile --name "OrbitAutoPilotLauncher" launcher.py
+```
+
+```bash
+# macOS
+python3 -m pip install "pyinstaller>=6.10,<7"
+python3 -m PyInstaller --noconfirm --clean --windowed --name "OrbitAutoPilotLauncher" launcher.py
+cd dist && zip -r OrbitAutoPilotLauncher-macos.zip OrbitAutoPilotLauncher.app
+```
+
+---
+
+<a id="depannage"></a>
+## Dépannage
+
+<details>
+<summary><strong>SmartScreen bloque l’exe Windows</strong></summary>
+
+Cliquez sur **Informations complémentaires**, puis **Exécuter quand même**. Le lanceur n’est pas signé. Vérifiez que vous l’avez téléchargé depuis la page des versions de ce dépôt, et non depuis un miroir.
+
+</details>
+
+<details>
+<summary><strong>« The download is damaged. Try again. »</strong></summary>
+
+L’empreinte SHA-256 du ZIP ne correspond pas. Le lanceur a supprimé le fichier et s’est arrêté.
+
+1. Vérifiez votre réseau ou votre VPN. Un proxy peut modifier le fichier.
+2. Relancez le lanceur.
+3. Si l’erreur revient, téléchargez `OrbitAutoPilot-3.5.0-windows-x64.zip` depuis la page des versions, décompressez-le et lancez `OrbitAutoPilot.exe` directement.
+
+</details>
+
+<details>
+<summary><strong>Le lanceur se ferme tout de suite et rien ne se passe</strong></summary>
+
+Ouvrez un terminal dans le dossier du lanceur et démarrez-le depuis ce terminal. La console affiche l’erreur.
+
+```bat
+OrbitAutoPilotLauncher.exe
+```
+
+Causes fréquentes : pas d’internet, un pare-feu qui bloque `github.com`, ou un antivirus qui bloque un nouvel exe.
+
+</details>
+
+<details>
+<summary><strong>L’application ne démarre pas après le téléchargement</strong></summary>
+
+1. Ouvrez `%LOCALAPPDATA%\OrbitAutoPilot`.
+2. Vérifiez que `OrbitAutoPilot.exe` est présent et fait plus de 1 Ko.
+3. Double-cliquez dessus. Si SmartScreen apparaît, cliquez sur **Informations complémentaires → Exécuter quand même**.
+4. Supprimez le dossier et relancez le lanceur pour obtenir une copie neuve.
+
+</details>
+
+<details>
+<summary><strong>macOS refuse d’ouvrir le lanceur</strong></summary>
+
+Faites un clic droit sur `OrbitAutoPilotLauncher.app` et choisissez **Ouvrir**. Si le message reste, ouvrez **Réglages Système → Confidentialité et sécurité → Ouvrir quand même**.
+
+</details>
+
+<details>
+<summary><strong>Quelle version le lanceur installe-t-il ?</strong></summary>
+
+La 3.5.0, la version indiquée dans `launcher.py`. Pour la changer, modifiez `VERSION`, `ZIP_URL` et `ZIP_SHA256` dans ce fichier, puis recompilez les binaires.
+
+</details>
+
+---
+
+<a id="securite"></a>
+## Sécurité
+
+- Le lanceur télécharge uniquement depuis `github.com/adrien-h-hub/global-exam-mac/releases`.
+- Il utilise HTTPS et vérifie l’empreinte SHA-256 avant de lancer l’exe Windows.
+- Il ne lit ni vos données d’application, ni votre clé de licence, ni le profil du navigateur.
+- Le code source est court et public dans `launcher.py`. Lisez-le avant de l’exécuter.
+- OrbitAutoPilot est un outil indépendant. Il n’est pas affilié à GlobalExam.
+
+<p align="center">
+  <a href="LAUNCHER_README.md">Read in English</a> ·
+  <a href="README.fr.md">Guide de l’application</a> ·
+  <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/tag/launcher-mac-windows-v3.5">Télécharger</a>
+</p>
