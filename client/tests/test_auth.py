@@ -81,18 +81,18 @@ def test_valid_licence_returns_the_row():
 
 def test_wrong_credentials_are_rejected():
     client = FakeClient([licence()])
-    with pytest.raises(AuthError, match="invalides"):
+    with pytest.raises(AuthError, match="Invalid credentials"):
         authenticate_license(client, "student", "nope", KEY, [PRIMARY])
 
 
 def test_expired_licence_is_rejected():
     past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-    with pytest.raises(AuthError, match="expiré"):
+    with pytest.raises(AuthError, match="expired"):
         login(FakeClient([licence(expires_at=past)]))
 
 
 def test_missing_expiry_is_rejected():
-    with pytest.raises(AuthError, match="expiration"):
+    with pytest.raises(AuthError, match="expiry"):
         login(FakeClient([licence(expires_at=None)]))
 
 
@@ -117,12 +117,12 @@ def test_legacy_binding_is_migrated_to_the_platform_uuid():
 
 
 def test_licence_bound_to_another_machine_is_rejected():
-    with pytest.raises(AuthError, match="autre ordinateur"):
+    with pytest.raises(AuthError, match="another computer"):
         login(FakeClient([licence(hwid="mac-ffffffffffffffff")]))
 
 
 def test_no_hwid_candidates_is_rejected():
-    with pytest.raises(AuthError, match="Empreinte"):
+    with pytest.raises(AuthError, match="fingerprint"):
         authenticate_license(FakeClient([licence()]), "student", PASSWORD, KEY, [])
 
 
@@ -154,7 +154,7 @@ def test_load_secrets_reports_a_missing_file(monkeypatch):
     monkeypatch.setattr(auth, "resolve_resource_path", lambda *args: None)
     data, error = auth.load_secrets()
     assert data is None
-    assert "introuvable" in error
+    assert "missing" in error
 
 
 def test_load_secrets_reports_invalid_json(tmp_path, monkeypatch):
@@ -163,7 +163,7 @@ def test_load_secrets_reports_invalid_json(tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "resolve_resource_path", lambda *args: str(path))
     data, error = auth.load_secrets()
     assert data is None
-    assert "illisible" in error
+    assert "cannot be read" in error
 
 
 def test_load_secrets_reports_missing_keys(tmp_path, monkeypatch):

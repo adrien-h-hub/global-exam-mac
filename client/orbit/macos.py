@@ -14,6 +14,8 @@ MINIMIZE_SEQUENCE_MAC = "<Command-m>"
 # event_generate().
 CLOSE_WINDOW = "__close_window__"
 MINIMIZE_WINDOW = "__minimize_window__"
+START_WINDOW = "__start_bot__"
+PAUSE_WINDOW = "__pause_bot__"
 
 # Virtual events are what Tk's Text/Entry classes already understand, so routing
 # Command-key bindings to them keeps native copy/paste semantics.
@@ -24,6 +26,8 @@ MAC_SHORTCUTS = {
     "<Command-a>": "<<SelectAll>>",
     CLOSE_SEQUENCE_MAC: CLOSE_WINDOW,
     MINIMIZE_SEQUENCE_MAC: MINIMIZE_WINDOW,
+    "<Command-r>": "__start_bot__",
+    "<Command-Shift-p>": "__pause_bot__",
 }
 
 OTHER_SHORTCUTS = {
@@ -31,6 +35,9 @@ OTHER_SHORTCUTS = {
     "<Control-v>": "<<Paste>>",
     "<Control-x>": "<<Cut>>",
     "<Control-a>": "<<SelectAll>>",
+    "<Control-r>": "__start_bot__",
+    "<Control-Shift-p>": "__pause_bot__",
+    "<Control-q>": None,
 }
 
 

@@ -197,3 +197,69 @@ def test_write_support_bundle_never_overwrites(tmp_path):
     second = support.write_support_bundle(str(tmp_path), report=report, log_path=str(tmp_path / "none.log"), timestamp=stamp)
     assert first != second
     assert second.endswith("-2.zip")
+
+
+def test_engine_selector_health_is_reported_without_exam_content():
+    report = support.gather_diagnostics(
+        is_mac=False,
+        probes={
+            "browsers": [],
+            "chromium": False,
+            "keychain": False,
+            "hwid": HWID,
+            "session_file": False,
+            "appearance": "dark",
+            "selector_health": {"app": 2, "buttons": 1, "answers": 0},
+            "last_engine_error": "x" * 400,
+        },
+        data_dir="/tmp/data",
+        log_path="/tmp/data/log",
+    )
+    assert report["engine"]["selector_health"] == {
+        "app": 2,
+        "buttons": 1,
+        "answers": 0,
+    }
+    assert report["engine"]["missing_selectors"] == ["answers"]
+    assert len(report["engine"]["last_error"]) == 300
+
+
+def test_engine_probes_accept_bad_values_without_raising():
+    report = support.gather_diagnostics(
+        is_mac=False,
+        probes={
+            "browsers": [],
+            "chromium": False,
+            "keychain": False,
+            "hwid": HWID,
+            "session_file": False,
+            "appearance": "dark",
+            "selector_health": ["not", "a", "dict"],
+        },
+        data_dir="/tmp/data",
+        log_path="/tmp/data/log",
+    )
+    assert report["engine"]["selector_health"] == {}
+    assert report["engine"]["missing_selectors"] == []
+
+
+def test_write_support_bundle_forwards_live_probes(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_gather(*args, **kwargs):
+        seen.update(kwargs)
+        return {
+            "app": {"name": "OrbitAutoPilot", "version": "3.5.0"},
+            "security": {"hwid_redacted": "mac-…0746", "secrets_redacted": True},
+        }
+
+    monkeypatch.setattr(support, "gather_diagnostics", fake_gather)
+    probes = {"selector_health": {"app": 1}, "last_engine_error": "boom"}
+    archive = support.write_support_bundle(
+        str(tmp_path),
+        probes=probes,
+        log_path=str(tmp_path / "none.log"),
+        timestamp=datetime(2026, 1, 2, 3, 4, 5),
+    )
+    assert seen["probes"] == probes
+    assert os.path.isfile(archive)

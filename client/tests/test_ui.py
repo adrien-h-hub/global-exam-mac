@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from client.orbit import ui
+from client.orbit import macos, ui
 
 
 class Result:
@@ -179,7 +179,7 @@ def test_describe_widget_tolerates_a_widget_without_configure():
 def test_menu_spec_contains_the_native_macos_menus():
     spec = ui.menu_spec("OrbitAutoPilot", "3.4.8", is_mac=True)
     titles = [section["title"] for section in spec]
-    assert titles == ["OrbitAutoPilot", "Edit", "Window"]
+    assert titles == ["OrbitAutoPilot", "Automation", "Edit", "Window"]
     items = {item["label"]: item for section in spec for item in section["items"] if "label" in item}
     assert items["About OrbitAutoPilot 3.4.8"]["command"] == "about"
     assert items["Quit OrbitAutoPilot"]["accelerator"] == "⌘Q"
@@ -190,10 +190,31 @@ def test_menu_spec_contains_the_native_macos_menus():
     assert {"cut", "copy", "paste", "select-all", "minimize", "zoom"} <= commands
 
 
-def test_menu_spec_has_a_minimal_file_menu_off_mac():
+def test_menu_spec_off_mac_keeps_file_automation_and_tools():
     spec = ui.menu_spec("OrbitAutoPilot", "3.4.8", is_mac=False)
-    assert [section["title"] for section in spec] == ["File"]
+    assert [section["title"] for section in spec] == ["File", "Automation", "Updates"]
     assert spec[0]["items"][-1]["command"] == "quit"
+    commands = {item.get("command") for section in spec for item in section["items"]}
+    assert {"start-bot", "pause-bot", "check-updates", "restart-engine", "about"} <= commands
+    assert spec[1]["items"][0]["accelerator"] == "Ctrl+R"
+
+
+def test_detect_appearance_reads_the_windows_registry():
+    def light(argv, **kwargs):
+        assert argv[0] == "reg"
+        return Result(stdout="AppsUseLightTheme    REG_DWORD    0x1\n")
+
+    def dark(argv, **kwargs):
+        return Result(stdout="AppsUseLightTheme    REG_DWORD    0x0\n")
+
+    assert ui.detect_appearance(runner=light, is_mac=False, is_windows=True) == "light"
+    assert ui.detect_appearance(runner=dark, is_mac=False, is_windows=True) == "dark"
+
+
+def test_preferred_font_family_prefers_segoe_on_windows():
+    families = ["Tahoma", "Segoe UI", "Consolas"]
+    assert ui.preferred_font_family(families, is_mac=False, is_windows=True) == "Segoe UI"
+    assert ui.preferred_font_family(families, is_mac=False) is None
 
 
 class FakeMenu:
@@ -221,10 +242,11 @@ def test_build_menu_wires_callbacks_and_sections():
     assert isinstance(bar, FakeMenu)
     assert [cascade["label"] for cascade in bar.cascades] == [
         "OrbitAutoPilot",
+        "Automation",
         "Edit",
         "Window",
     ]
-    assert len(cascades) == 3
+    assert len(cascades) == 4
     assert cascades[0].separators >= 2
     quit_item = [item for item in cascades[0].commands if item["label"].startswith("Quit")][0]
     quit_item["command"]()
@@ -237,3 +259,67 @@ def test_build_menu_missing_callback_is_a_noop():
         for item in menu.commands:
             assert callable(item["command"])
             item["command"]()
+
+
+def test_card_tokens_are_consistent_in_both_appearances():
+    dark = ui.card_style("dark")
+    light = ui.card_style("light")
+    assert set(dark) == {"surface", "border", "muted"}
+    assert dark["surface"] != light["surface"]
+    assert all(value.startswith("#") for value in dark.values())
+    assert ui.muted_text("dark") == ui.TEXT_COLORS["dark"]["muted"]
+    assert ui.muted_text("sepia") == ui.TEXT_COLORS["dark"]["muted"]
+
+
+def test_refresh_description_updates_the_accessible_copy():
+    class Widget:
+        pass
+
+    widget = Widget()
+    ui.refresh_description(widget, "Engine stopped")
+    assert widget._a11y_description == "Engine stopped"
+    ui.refresh_description(None, "ignored")
+
+
+def test_shortcuts_include_start_and_pause_on_mac_and_elsewhere():
+    mac = macos.shortcut_bindings(is_mac=True)
+    other = macos.shortcut_bindings(is_mac=False)
+    assert mac["<Command-r>"] == macos.START_WINDOW
+    assert mac["<Command-Shift-p>"] == macos.PAUSE_WINDOW
+    assert other["<Control-r>"] == macos.START_WINDOW
+    assert other["<Control-Shift-p>"] == macos.PAUSE_WINDOW
+
+
+def test_menu_adds_setup_history_preferences_and_automation_commands():
+    spec = ui.menu_spec("OrbitAutoPilot", "3.5.0", is_mac=True, language="en")
+    commands = {item.get("command") for section in spec for item in section["items"]}
+    assert {
+        "preferences",
+        "setup-check",
+        "history",
+        "rollback",
+        "start-bot",
+        "pause-bot",
+    } <= commands
+    items = {
+        item["label"]: item for section in spec for item in section["items"] if "label" in item
+    }
+    assert items["Batch History…"]["accelerator"] == "⌘Y"
+    assert items["Start / Resume"]["accelerator"] == "⌘R"
+
+
+def test_menu_is_localised_in_french():
+    spec = ui.menu_spec("OrbitAutoPilot", "3.5.0", is_mac=True, language="fr")
+    assert [section["title"] for section in spec] == [
+        "OrbitAutoPilot",
+        "Automatisation",
+        "Édition",
+        "Fenêtre",
+    ]
+    labels = [item.get("label") for section in spec for item in section["items"]]
+    assert "Préférences…" in labels
+    assert "Historique des lots…" in labels
+
+    file_menu = ui.menu_spec("OrbitAutoPilot", "3.5.0", is_mac=False, language="fr")
+    assert file_menu[0]["title"] == "Fichier"
+    assert file_menu[0]["items"][-1]["label"] == "Quitter"

@@ -1,32 +1,62 @@
-"""Self-contained updater for the macOS .app bundle.
+"""Self-contained updater for the macOS .app bundle and the Windows exe.
 
-Contract (see CONTRACTS.md): the release publishes a JSON manifest with a single
-``macos_url`` and the artifact's ``sha256``. The updater downloads that URL,
-refuses anything whose digest does not match, stages the bundle in a temporary
-directory and hands the replacement of the installed ``.app`` to a detached
-``/tmp`` helper so a running bundle can replace itself.
+Contract (see CONTRACTS.md): the release publishes a JSON manifest with a
+``macos_url``/``sha256`` pair and, optionally, a ``windows_url``/
+``windows_sha256`` pair. The updater downloads the artifact for this platform,
+refuses anything whose digest does not match, stages it in a temporary directory
+and hands the replacement to a detached helper (``/bin/sh`` on macOS, PowerShell
+on Windows) so a running app can replace itself.
 """
 
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 
-from .orbit import config, net
+from .orbit import config, i18n, net
 
 APP_BUNDLE_NAME = "OrbitAutoPilot"
+APP_EXE_NAME = "OrbitAutoPilot.exe"
 SYSTEM_APPLICATIONS = "/Applications"
 QUARANTINE_ATTR = "com.apple.quarantine"
-MANIFEST_URL = os.environ.get(
-    "ORBIT_MANIFEST_URL",
-    "https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json",
+PREVIOUS_SUFFIX = ".previous"
+CHANNELS = ("stable", "beta")
+DEFAULT_MANIFEST_URL = (
+    "https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json"
 )
+MANIFEST_URL = os.environ.get("ORBIT_MANIFEST_URL", DEFAULT_MANIFEST_URL)
+
+
+def is_windows_platform():
+    return sys.platform.startswith("win")
+
+
+def default_manifest_url(is_windows=None, override=""):
+    """Manifest to read for this platform, with the user's source first.
+
+    Windows users can keep a separate manifest (for example a GitHub Gist) in
+    ``ORBIT_WINDOWS_MANIFEST_URL`` or in Preferences; macOS keeps the release
+    manifest unless the user sets another source.
+    """
+    override = str(override or "").strip()
+    if override:
+        return override
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    if is_windows:
+        return (
+            os.environ.get("ORBIT_WINDOWS_MANIFEST_URL")
+            or os.environ.get("ORBIT_MANIFEST_URL")
+            or DEFAULT_MANIFEST_URL
+        )
+    return os.environ.get("ORBIT_MANIFEST_URL") or DEFAULT_MANIFEST_URL
 
 _VERSION_RE = re.compile(r"^\d+(\.\d+)*([.-][0-9A-Za-z]+)*$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -37,16 +67,120 @@ class UpdateError(Exception):
 
 
 def version_key(value):
-    numbers = re.findall(r"\d+", str(value) or "")
-    return tuple(int(part) for part in numbers) if numbers else (0,)
+    """Sortable key with prereleases below the matching stable release.
+
+    ``3.6.0-beta.1`` is newer than ``3.5.0`` but older than ``3.6.0``.
+    """
+    text = str(value or "").strip().lower()
+    if text.startswith("v"):
+        text = text[1:]
+    text = text.split("+", 1)[0]
+    main, _, prerelease = text.partition("-")
+    numbers = re.findall(r"\d+", main)
+    core = tuple(int(part) for part in numbers) if numbers else (0,)
+    if not prerelease:
+        return (core, 1)
+    label = prerelease.lower()
+    if "alpha" in label:
+        rank = 0
+    elif "beta" in label:
+        rank = 1
+    elif "rc" in label:
+        rank = 2
+    else:
+        rank = 0
+    number = re.search(r"\d+", label)
+    return (core, 0, rank, int(number.group()) if number else 0)
 
 
 def is_newer(remote, local):
     return version_key(remote) > version_key(local)
 
 
+def normalise_channel(value):
+    """Only ``stable`` and ``beta`` are valid update channels."""
+    channel = str(value or "").strip().lower()
+    return channel if channel in CHANNELS else "stable"
+
+
+def _parse_release(raw):
+    """Validate one release entry (the top level or manifest["beta"]).
+
+    A release may publish a macOS artifact, a Windows artifact or both. Each
+    declared URL must use HTTPS. The shared ``sha256`` is the macOS digest (it is
+    the original field), and ``windows_sha256`` overrides it for the Windows zip.
+    """
+    if not isinstance(raw, dict):
+        raise UpdateError("manifest invalide: objet JSON attendu.")
+
+    version = str(raw.get("version") or "").strip()
+    if not _VERSION_RE.match(version):
+        raise UpdateError("manifest invalide: 'version' manquante ou mal formée.")
+
+    macos_url = str(raw.get("macos_url") or "").strip()
+    windows_url = str(raw.get("windows_url") or "").strip()
+    if macos_url and not macos_url.lower().startswith("https://"):
+        raise UpdateError("manifest invalide: 'macos_url' doit être une URL https.")
+    if windows_url and not windows_url.lower().startswith("https://"):
+        raise UpdateError("manifest invalide: 'windows_url' doit être une URL https.")
+    if not macos_url and not windows_url:
+        raise UpdateError(
+            "manifest invalide: 'macos_url' ou 'windows_url' est nécessaire."
+        )
+
+    shared_digest = str(raw.get("sha256") or "").strip().lower()
+    macos_digest = shared_digest or str(raw.get("macos_sha256") or "").strip().lower()
+    windows_digest = (
+        str(raw.get("windows_sha256") or "").strip().lower() or shared_digest
+    )
+    if macos_url and not _SHA256_RE.match(macos_digest):
+        raise UpdateError(
+            "manifest invalide: 'sha256' doit être un condensat hexadécimal de 64 caractères."
+        )
+    if windows_url and not _SHA256_RE.match(windows_digest):
+        raise UpdateError(
+            "manifest invalide: 'windows_sha256' doit être un condensat hexadécimal de 64 caractères."
+        )
+
+    return {
+        "version": version,
+        "macos_url": macos_url,
+        "sha256": macos_digest if macos_url else "",
+        "windows_url": windows_url,
+        "windows_sha256": windows_digest if windows_url else "",
+        "notes": str(raw.get("notes") or ""),
+        "min_macos": str(raw.get("min_macos") or ""),
+        "min_windows": str(raw.get("min_windows") or ""),
+    }
+
+
+def artifact_for(release, is_windows=None):
+    """``(url, sha256)`` for the current platform, or a clear error."""
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    release = release or {}
+    if is_windows:
+        url = str(release.get("windows_url") or "")
+        digest = str(release.get("windows_sha256") or release.get("sha256") or "")
+        missing = "windows_url"
+    else:
+        url = str(release.get("macos_url") or "")
+        digest = str(release.get("sha256") or "")
+        missing = "macos_url"
+    if not url:
+        raise UpdateError(
+            f"manifest invalide: '{missing}' est absente pour cette plateforme."
+        )
+    if not _SHA256_RE.match(digest):
+        raise UpdateError("manifest invalide: condensat SHA-256 manquant ou mal formé.")
+    return url, digest
+
+
 def parse_manifest(raw):
-    """Validate the release manifest; returns a normalised dict."""
+    """Validate the release manifest; returns a normalised dict.
+
+    A manifest may carry an optional ``beta`` object with the same fields. The
+    stable release stays at the top level, so older clients keep working.
+    """
     if isinstance(raw, (bytes, bytearray)):
         raw = raw.decode("utf-8")
     if isinstance(raw, str):
@@ -57,25 +191,30 @@ def parse_manifest(raw):
     if not isinstance(raw, dict):
         raise UpdateError("manifest invalide: objet JSON attendu.")
 
-    version = str(raw.get("version") or "").strip()
-    if not _VERSION_RE.match(version):
-        raise UpdateError("manifest invalide: 'version' manquante ou mal formée.")
+    manifest = _parse_release(raw)
+    beta = raw.get("beta")
+    manifest["beta"] = None
+    if isinstance(beta, dict):
+        # A broken optional beta entry must never block stable updates.
+        try:
+            manifest["beta"] = _parse_release(beta)
+        except UpdateError:
+            manifest["beta"] = None
+    manifest["signed"] = bool(raw.get("signed"))
+    manifest["notarized"] = bool(raw.get("notarized"))
+    return manifest
 
-    url = str(raw.get("macos_url") or "").strip()
-    if not url.lower().startswith("https://"):
-        raise UpdateError("manifest invalide: 'macos_url' doit être une URL https.")
 
-    digest = str(raw.get("sha256") or "").strip().lower()
-    if not _SHA256_RE.match(digest):
-        raise UpdateError("manifest invalide: 'sha256' doit être un condensat hexadécimal de 64 caractères.")
-
-    return {
-        "version": version,
-        "macos_url": url,
-        "sha256": digest,
-        "notes": str(raw.get("notes") or ""),
-        "min_macos": str(raw.get("min_macos") or ""),
-    }
+def select_release(manifest, channel="stable"):
+    """The release to install for a channel; beta falls back to stable."""
+    if normalise_channel(channel) == "beta":
+        beta = (manifest or {}).get("beta")
+        if isinstance(beta, dict):
+            release = dict(beta)
+            if not release.get("notes"):
+                release["notes"] = str((manifest or {}).get("notes") or "")
+            return release
+    return manifest or {}
 
 
 def fetch_manifest(
@@ -180,15 +319,23 @@ def check_for_update(
     current=None,
     attempts=3,
     sleep=time.sleep,
+    channel="stable",
+    is_windows=None,
 ):
-    """Return the published manifest when it is newer, else ``None``.
+    """Return the release for a channel when it is newer, else ``None``.
 
     Raising :class:`UpdateError` for a network/format failure lets the UI say
-    "could not check" instead of claiming the app is up to date.
+    "could not check" instead of claiming the app is up to date. A manifest that
+    has no artifact for this platform also raises, so a Windows user does not
+    confirm an update that cannot be installed.
     """
     manifest = fetch_manifest(manifest_url, opener=opener, attempts=attempts, sleep=sleep)
+    release = select_release(manifest, channel)
     local = current_version() if current is None else current
-    return manifest if is_newer(manifest["version"], local) else None
+    if not is_newer(release.get("version", ""), local):
+        return None
+    artifact_for(release, is_windows=is_windows)
+    return release
 
 
 def install_dir_candidates(home=None):
@@ -204,22 +351,83 @@ def choose_install_dir(candidates=None, isdir=os.path.isdir, iswritable=os.acces
     return None
 
 
-def installed_app_path(base_dir=None):
-    base_dir = base_dir or choose_install_dir() or os.path.join(os.path.expanduser("~"), "Applications")
+def running_app_path(executable=None, frozen=None, is_windows=None):
+    """Bundle or exe that is currently running, when this process is frozen.
+
+    A per-user install must update and roll back the copy that is running, not
+    a different copy in ``/Applications`` or Program Files.
+    """
+    frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
+    if not frozen:
+        return None
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    path = os.path.realpath(executable or sys.executable)
+    if is_windows:
+        return path if path.lower().endswith(".exe") else None
+    contents = os.path.dirname(os.path.dirname(path))
+    if os.path.basename(contents) != "Contents":
+        return None
+    bundle = os.path.dirname(contents)
+    return bundle if bundle.endswith(".app") else None
+
+
+def installed_app_path(base_dir=None, is_windows=None):
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    if is_windows:
+        running = running_app_path(is_windows=True)
+        if running:
+            return running
+        base_dir = base_dir or config.APP_DIR
+        return os.path.join(base_dir, APP_EXE_NAME)
+    if base_dir is None:
+        running = running_app_path()
+        if running:
+            return running
+        base_dir = choose_install_dir() or os.path.join(os.path.expanduser("~"), "Applications")
     return os.path.join(base_dir, f"{APP_BUNDLE_NAME}.app")
 
 
-def build_helper_script(source_app, target_app, parent_pid, quarantine=True, workdir=None, relaunch=True):
+def previous_app_path(target_app=None):
+    """Path of the rollback copy kept beside the installed bundle."""
+    return (target_app or installed_app_path()) + PREVIOUS_SUFFIX
+
+
+def has_rollback(target_app=None, exists=os.path.exists):
+    """True when a previous bundle is available for a rollback."""
+    return bool(exists(previous_app_path(target_app)))
+
+
+def build_helper_script(
+    source_app,
+    target_app,
+    parent_pid,
+    quarantine=True,
+    workdir=None,
+    relaunch=True,
+    backup=True,
+):
     """Shell script that replaces the bundle once the current process exits.
 
-    ``relaunch=False`` is for headless verification (a runner has no GUI session
-    to open the replaced bundle in); production always relaunches.
+    With ``backup`` the current bundle is copied to ``<target>.previous`` first,
+    which is what the Roll Back menu item restores. ``relaunch=False`` is for
+    headless verification (a runner has no GUI session to open the replaced
+    bundle in); production always relaunches.
     """
     lines = [
         "#!/bin/sh",
         "set -eu",
         f"while kill -0 {int(parent_pid)} 2>/dev/null; do sleep 1; done",
         "sleep 1",
+    ]
+    if backup:
+        backup_path = previous_app_path(target_app)
+        lines += [
+            f'if [ -d "{target_app}" ]; then',
+            f'  rm -rf "{backup_path}"',
+            f'  ditto "{target_app}" "{backup_path}"',
+            "fi",
+        ]
+    lines += [
         f'rm -rf "{target_app}"',
         f'ditto "{source_app}" "{target_app}"',
     ]
@@ -243,10 +451,113 @@ def write_helper(script, workdir=None, chmod=os.chmod):
     return path
 
 
-def stage_archive(archive_path, workdir, runner=subprocess.run):
-    """Extract a .dmg or .zip release and return the staged .app path."""
+def _powershell_quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def build_windows_helper_script(
+    source_exe,
+    target_exe,
+    parent_pid,
+    relaunch=True,
+    backup=True,
+    workdir=None,
+):
+    """PowerShell script that replaces the exe after the current process exits.
+
+    Windows cannot overwrite a running executable, so the helper waits for the
+    parent PID and only then copies the new file and starts it again.
+    """
+    source = _powershell_quote(source_exe)
+    target = _powershell_quote(target_exe)
+    previous = _powershell_quote(previous_app_path(target_exe))
+    lines = [
+        "$ErrorActionPreference = 'Stop'",
+        f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
+        "{ Start-Sleep -Seconds 1 }",
+        "Start-Sleep -Seconds 1",
+    ]
+    if backup:
+        lines.append(
+            "if (Test-Path -LiteralPath "
+            + target
+            + ") { Copy-Item -LiteralPath "
+            + target
+            + " -Destination "
+            + previous
+            + " -Force }"
+        )
+    lines.append(
+        f"Copy-Item -LiteralPath {source} -Destination {target} -Force"
+    )
+    if relaunch:
+        lines.append(f"Start-Process -FilePath {target}")
+    if workdir:
+        lines.append(
+            "Remove-Item -LiteralPath "
+            + _powershell_quote(workdir)
+            + " -Recurse -Force -ErrorAction SilentlyContinue"
+        )
+    return "\r\n".join(lines) + "\r\n"
+
+
+def write_windows_helper(script, workdir=None):
+    directory = workdir or tempfile.mkdtemp(prefix="orbit-update-")
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, "apply-update.ps1")
+    with open(path, "w", encoding="utf-8-sig") as handle:
+        handle.write(script)
+    return path
+
+
+def build_windows_rollback_script(backup_exe, target_exe, parent_pid, relaunch=True):
+    """PowerShell script that restores the saved previous exe."""
+    backup = _powershell_quote(backup_exe)
+    target = _powershell_quote(target_exe)
+    lines = [
+        "$ErrorActionPreference = 'Stop'",
+        f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
+        "{ Start-Sleep -Seconds 1 }",
+        "Start-Sleep -Seconds 1",
+        f"Copy-Item -LiteralPath {backup} -Destination {target} -Force",
+    ]
+    if relaunch:
+        lines.append(f"Start-Process -FilePath {target}")
+    return "\r\n".join(lines) + "\r\n"
+
+
+def stage_archive(archive_path, workdir, runner=subprocess.run, is_windows=None):
+    """Extract a release and return the staged .app or .exe path."""
     os.makedirs(workdir, exist_ok=True)
     lower = archive_path.lower()
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    if is_windows:
+        if lower.endswith(".exe"):
+            staged = os.path.join(workdir, os.path.basename(archive_path))
+            shutil.copy2(archive_path, staged)
+            return staged
+        if lower.endswith(".zip"):
+            try:
+                with zipfile.ZipFile(archive_path) as archive:
+                    base = os.path.realpath(workdir)
+                    for member in archive.infolist():
+                        target = os.path.realpath(os.path.join(workdir, member.filename))
+                        if target != base and not target.startswith(base + os.sep):
+                            raise UpdateError("archive invalide: chemin hors du dossier temporaire.")
+                    archive.extractall(workdir)
+            except (OSError, zipfile.BadZipFile) as exc:
+                raise UpdateError(f"extraction de l'archive impossible: {exc}") from exc
+            fallback = None
+            for root, _dirs, names in os.walk(workdir):
+                for name in names:
+                    if name.lower() == APP_EXE_NAME.lower():
+                        return os.path.join(root, name)
+                    if fallback is None and name.lower().endswith(".exe"):
+                        fallback = os.path.join(root, name)
+            if fallback:
+                return fallback
+            raise UpdateError("l'archive ne contient aucune application.")
+        raise UpdateError("format de mise à jour Windows inconnu (attendu .zip ou .exe).")
     if lower.endswith(".dmg"):
         mount = os.path.join(workdir, "mnt")
         os.makedirs(mount, exist_ok=True)
@@ -282,10 +593,92 @@ def stage_archive(archive_path, workdir, runner=subprocess.run):
     raise UpdateError("l'archive ne contient aucune application.")
 
 
-def apply_update(staged_app, target_app, parent_pid=None, workdir=None, spawn=subprocess.Popen):
-    """Spawn the detached helper that swaps the bundle and relaunches it."""
+def apply_update(
+    staged_app, target_app, parent_pid=None, workdir=None, spawn=subprocess.Popen, is_windows=None
+):
+    """Spawn the detached helper that swaps the app and relaunches it."""
     parent_pid = os.getpid() if parent_pid is None else parent_pid
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    if is_windows:
+        script = build_windows_helper_script(
+            staged_app, target_app, parent_pid, workdir=workdir
+        )
+        path = write_windows_helper(script, workdir=workdir)
+        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        )
+        process = spawn(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                path,
+            ],
+            creationflags=creationflags,
+            close_fds=True,
+        )
+        return path, process
     script = build_helper_script(staged_app, target_app, parent_pid, workdir=workdir)
+    path = write_helper(script, workdir=workdir)
+    process = spawn(["/bin/sh", path], start_new_session=True, close_fds=True)
+    return path, process
+
+
+def build_rollback_script(backup_app, target_app, parent_pid, relaunch=True):
+    """Shell script that puts the saved previous bundle back in place."""
+    lines = [
+        "#!/bin/sh",
+        "set -eu",
+        f"while kill -0 {int(parent_pid)} 2>/dev/null; do sleep 1; done",
+        "sleep 1",
+        f'rm -rf "{target_app}"',
+        f'ditto "{backup_app}" "{target_app}"',
+        f'xattr -dr {QUARANTINE_ATTR} "{target_app}" || true',
+    ]
+    if relaunch:
+        lines.append(f'open "{target_app}"')
+    return "\n".join(lines) + "\n"
+
+
+def rollback(
+    target_app=None,
+    workdir=None,
+    parent_pid=None,
+    spawn=subprocess.Popen,
+    exists=os.path.exists,
+    is_windows=None,
+):
+    """Restore ``<app>.previous`` with a detached helper; returns its path."""
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    target = target_app or installed_app_path(is_windows=is_windows)
+    backup = previous_app_path(target)
+    if not exists(backup):
+        raise UpdateError("aucune version précédente n'est enregistrée sur cet ordinateur.")
+    parent_pid = os.getpid() if parent_pid is None else parent_pid
+    if is_windows:
+        script = build_windows_rollback_script(backup, target, parent_pid)
+        path = write_windows_helper(script, workdir=workdir)
+        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        )
+        process = spawn(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                path,
+            ],
+            creationflags=creationflags,
+            close_fds=True,
+        )
+        return path, process
+    script = build_rollback_script(backup, target, parent_pid)
     path = write_helper(script, workdir=workdir)
     process = spawn(["/bin/sh", path], start_new_session=True, close_fds=True)
     return path, process
@@ -301,38 +694,54 @@ def run(
     parent_pid=None,
     spawn=subprocess.Popen,
     progress=None,
+    channel="stable",
+    is_windows=None,
 ):
-    """Download, verify and apply an update. Returns the manifest that was applied."""
+    """Download, verify and apply the channel release. Returns what was applied."""
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
     manifest = fetch_manifest(manifest_url, opener=opener)
-    if not force and not is_newer(manifest["version"], current_version()):
+    release = select_release(manifest, channel)
+    if not force and not is_newer(release.get("version", ""), current_version()):
         raise UpdateError(
-            f"aucune mise à jour disponible (installée {current_version()}, publiée {manifest['version']})."
+            f"aucune mise à jour disponible (installée {current_version()}, publiée {release.get('version', '')})."
         )
+    url, digest = artifact_for(release, is_windows=is_windows)
 
     workdir = workdir or tempfile.mkdtemp(prefix="orbit-update-")
     # A caller-supplied staging directory may not exist yet; the download writes
     # into it before stage_archive() gets a chance to create its subdirectories.
     os.makedirs(workdir, exist_ok=True)
-    archive = os.path.join(workdir, os.path.basename(manifest["macos_url"].split("?")[0]) or "update.dmg")
-    download(manifest["macos_url"], archive, opener=opener, progress=progress)
-    verify_checksum(archive, manifest["sha256"])
+    filename = os.path.basename(url.split("?")[0])
+    if not filename:
+        filename = "update.zip" if is_windows else "update.dmg"
+    archive = os.path.join(workdir, filename)
+    download(url, archive, opener=opener, progress=progress)
+    verify_checksum(archive, digest)
+    # Let stage_archive detect the host; callers may not accept extra keywords.
     staged = stage_archive(archive, workdir, runner=runner)
-    target = target_app or installed_app_path()
-    apply_update(staged, target, parent_pid=parent_pid, workdir=workdir, spawn=spawn)
-    return manifest
+    target = target_app or installed_app_path(is_windows=is_windows)
+    apply_update(
+        staged,
+        target,
+        parent_pid=parent_pid,
+        workdir=workdir,
+        spawn=spawn,
+        is_windows=is_windows,
+    )
+    return release
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    url = MANIFEST_URL
+    url = default_manifest_url()
     if "--manifest" in argv:
         url = argv[argv.index("--manifest") + 1]
     try:
         manifest = run(url)
     except (UpdateError, IndexError) as exc:
-        config.emit(f"[!] Mise à jour impossible: {exc}")
+        config.emit(i18n.t("update.cli_failed", error=exc))
         return 1
-    config.emit(f"Mise à jour {manifest['version']} prête; l'application va redémarrer.")
+    config.emit(i18n.t("update.cli_ready", version=manifest["version"]))
     return 0
 
 

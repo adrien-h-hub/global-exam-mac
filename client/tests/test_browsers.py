@@ -110,9 +110,9 @@ def test_playwright_chromium_installed_requires_a_directory():
 
 def test_status_message_prefers_a_real_browser():
     candidates = engine.mac_browser_candidates("/Applications")[:1]
-    assert engine.browser_status_message(candidates, False) == "Navigateur détecté : Google Chrome"
-    assert engine.browser_status_message([], True) == "Moteur Chromium installé"
-    assert "Aucun navigateur compatible" in engine.browser_status_message([], False)
+    assert engine.browser_status_message(candidates, False) == "Browser detected: Google Chrome"
+    assert engine.browser_status_message([], True) == "Chromium engine installed"
+    assert "No compatible browser" in engine.browser_status_message([], False)
 
 
 def test_launch_plan_tries_installed_browsers_first():
@@ -161,7 +161,7 @@ def test_install_chromium_reports_a_failure(monkeypatch, completed):
     messages = []
     assert engine.install_playwright_chromium(messages.append, runner=runner) is False
     joined = " ".join(messages)
-    assert "échoué" in joined
+    assert "failed" in joined
     assert "retry later" in joined
 
 
@@ -211,7 +211,7 @@ def test_ensure_browser_bootstraps_chromium_on_first_run(monkeypatch):
     assert installed == []
     assert chromium is True
     assert len(installed_calls) == 1
-    assert statuses == ["Installation de Chromium..."]
+    assert statuses == ["Installing Chromium..."]
 
 
 def test_ensure_browser_reports_when_install_fails(monkeypatch):
@@ -321,3 +321,16 @@ def test_build_sabotage_set_is_bounded():
     controller = engine.BotController(*(lambda *a, **k: None,) * 4)
     controller.target_accuracy = 0
     assert controller.build_sabotage_set(5) == {1, 2, 3, 4, 5}
+
+
+def test_ensure_browser_detects_installed_browsers_on_windows(monkeypatch):
+    monkeypatch.setattr(engine, "detect_installed_browsers", lambda: ["chrome"])
+    monkeypatch.setattr(engine, "playwright_chromium_installed", lambda: False)
+
+    def should_not_install(log):
+        raise AssertionError("Chromium must not be downloaded when Chrome exists")
+
+    monkeypatch.setattr(engine, "install_playwright_chromium", should_not_install)
+    installed, chromium = engine.ensure_browser(lambda line: None, is_mac=False)
+    assert installed == ["chrome"]
+    assert chromium is False

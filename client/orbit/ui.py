@@ -1,4 +1,4 @@
-"""Tk-free UI helpers for the native macOS dashboard.
+"""Tk-free UI helpers for the native dashboard (macOS and Windows).
 
 Everything in this module is pure or dependency-injected so badge colours, the
 native menu layout, progress easing, DPI rescaling and remembered window
@@ -8,10 +8,27 @@ widget construction with these values.
 
 import json
 import os
+import platform
 import re
 import subprocess
 
+from . import i18n
+
 APPEARANCES = ("dark", "light")
+
+# Shared surface tokens so every card, toolbar and empty state has the same
+# depth and border in both appearances. CustomTkinter still owns the controls;
+# these values only describe the containers around them.
+CARD_COLORS = {
+    "dark": {"surface": "#111827", "border": "#1F2937", "muted": "#1E293B"},
+    "light": {"surface": "#FFFFFF", "border": "#E2E8F0", "muted": "#F1F5F9"},
+}
+BADGE_DOT = "●"
+
+START_SEQUENCE = "<Command-r>"
+PAUSE_SEQUENCE = "<Command-Shift-p>"
+START_WINDOW = "__start_bot__"
+PAUSE_WINDOW = "__pause_bot__"
 
 # Text colours for inline labels (status line, email, ETA). The dark palette is
 # tuned for the default CustomTkinter dark chrome; the light palette keeps the
@@ -77,6 +94,7 @@ _STATE_ALIASES = {
 _GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+)([+-]\d+)$")
 
 _FONT_CANDIDATES_MAC = ("SF Pro Text", "SF Pro Display", "SF Pro", "Helvetica Neue", "Helvetica")
+_FONT_CANDIDATES_WINDOWS = ("Segoe UI Variable Text", "Segoe UI", "Tahoma")
 
 
 def normalise_state(state):
@@ -96,27 +114,57 @@ def text_color(role, appearance="dark"):
     return palette.get(role, palette["muted"])
 
 
+def card_style(appearance="dark"):
+    """Container colours for a card in the active appearance."""
+    return dict(CARD_COLORS[normalise_appearance(appearance)])
+
+
+def muted_text(appearance="dark"):
+    """Low-emphasis label colour for hints and metadata."""
+    return text_color("muted", appearance)
+
+
 def badge_palette(state, appearance="dark"):
     """Colour set for a status pill; unknown states degrade to ``idle``."""
     palette = BADGE_STATES[normalise_appearance(appearance)]
     return dict(palette[normalise_state(state)])
 
 
-def detect_appearance(runner=subprocess.run, is_mac=None, environ=None):
+def detect_appearance(runner=subprocess.run, is_mac=None, environ=None, is_windows=None):
     """Follow the system appearance, with ``ORBIT_APPEARANCE`` as an override.
 
     macOS stores the choice in the global domain: ``AppleInterfaceStyle`` exists
-    (and reads ``Dark``) only in dark mode. A missing key is light mode, not an
-    error. Non-macOS keeps the app's dark theme.
+    (and reads ``Dark``) only in dark mode. Windows stores ``AppsUseLightTheme``
+    under the personalisation key. A missing value keeps the dark theme.
     """
     environ = os.environ if environ is None else environ
     override = str(environ.get("ORBIT_APPEARANCE") or "").strip().lower()
     if override in APPEARANCES:
         return override
-    if is_mac is None:
-        is_mac = os.uname().sysname == "Darwin" if hasattr(os, "uname") else False
-    if not is_mac:
+    system = platform.system()
+    is_mac = system == "Darwin" if is_mac is None else is_mac
+    is_windows = system == "Windows" if is_windows is None else is_windows
+    if not is_mac and not is_windows:
         return "dark"
+    if is_windows:
+        try:
+            completed = runner(
+                [
+                    "reg",
+                    "query",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                    "/v",
+                    "AppsUseLightTheme",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "dark"
+        output = (getattr(completed, "stdout", "") or "").lower()
+        match = re.search(r"reg_dword\s+0x([0-9a-f]+)", output)
+        return "light" if match and int(match.group(1), 16) else "dark"
     try:
         completed = runner(
             ["defaults", "read", "-g", "AppleInterfaceStyle"],
@@ -128,6 +176,26 @@ def detect_appearance(runner=subprocess.run, is_mac=None, environ=None):
         return "dark"
     output = (getattr(completed, "stdout", "") or "").strip().lower()
     return "dark" if output == "dark" else "light"
+
+
+def enable_windows_dpi_awareness():
+    """Ask Windows for crisp per-monitor text before Tk creates a window.
+
+    CustomTkinter draws at the Tk scale; without this call Windows bitmap-stretches
+    the whole window on a 125% or 150% display. It is best-effort and never raises.
+    """
+    if platform.system() != "Windows":
+        return False
+    try:
+        import ctypes
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (AttributeError, OSError):
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        return False
+    return True
 
 
 def ease_out_cubic(value):
@@ -253,15 +321,20 @@ def save_window_geometry(path, geometry):
     return True
 
 
-def preferred_font_family(families, is_mac=True):
-    """First macOS system UI font available to Tk, else ``None``.
+def preferred_font_family(families, is_mac=True, is_windows=False):
+    """First system UI font available to Tk, else ``None``.
 
-    Tk does not expose San Francisco under a stable family on every release, so
-    the caller falls back to Tk's own default when nothing matches.
+    Tk does not expose San Francisco or Segoe UI Variable under a stable family
+    on every release, so the caller falls back to Tk's own default.
     """
+    available = {str(name).strip().lower(): str(name) for name in families or ()}
+    if is_windows:
+        for candidate in _FONT_CANDIDATES_WINDOWS:
+            if candidate.lower() in available:
+                return available[candidate.lower()]
+        return None
     if not is_mac:
         return None
-    available = {str(name).strip().lower(): str(name) for name in families or ()}
     for candidate in _FONT_CANDIDATES_MAC:
         if candidate.lower() in available:
             return available[candidate.lower()]
@@ -287,62 +360,106 @@ def describe_widget(widget, name, description=None):
     return widget
 
 
-def menu_spec(app_name, version="", is_mac=True):
-    """Native menu bar definition for macOS.
+def refresh_description(widget, description):
+    """Update the accessible description without losing focus support."""
+    try:
+        widget._a11y_description = str(description or "")
+    except Exception:
+        pass
+    return widget
 
-    Kept as data so the layout (and the keyboard accelerators) can be asserted
-    without constructing Tk menus. Command identifiers map to callbacks in
-    ``client.app``.
+
+def menu_spec(app_name, version="", is_mac=True, language="en"):
+    """Native menu bar definition, localised and testable as data.
+
+    Command identifiers map to callbacks in ``client.app``. ``language``
+    defaults to English so callers that do not care keep the old contract.
     """
+
+    def tr(key, **kwargs):
+        return i18n.translate(language, key, **kwargs)
+
     if not is_mac:
+        # Windows shows this menu bar inside the window. Keep the same commands
+        # as macOS, with Ctrl accelerators instead of Command glyphs.
         return [
             {
-                "title": "File",
+                "title": tr("menu.file"),
                 "items": [
-                    {"label": "Export Support Bundle…", "command": "export-support"},
+                    {"label": tr("menu.setup"), "command": "setup-check"},
+                    {"label": tr("menu.history"), "command": "history"},
+                    {"label": tr("menu.preferences"), "command": "preferences"},
                     {"separator": True},
-                    {"label": "Quit", "command": "quit", "accelerator": "Ctrl+Q"},
+                    {"label": tr("menu.support"), "command": "export-support"},
+                    {"separator": True},
+                    {"label": tr("menu.quit_plain"), "command": "quit", "accelerator": "Ctrl+Q"},
                 ],
-            }
+            },
+            {
+                "title": tr("menu.automation"),
+                "items": [
+                    {"label": tr("menu.start"), "command": "start-bot", "accelerator": "Ctrl+R"},
+                    {"label": tr("menu.pause"), "command": "pause-bot", "accelerator": "Ctrl+Shift+P"},
+                ],
+            },
+            {
+                "title": tr("tools.updates").rstrip("…"),
+                "items": [
+                    {"label": tr("menu.check_updates"), "command": "check-updates"},
+                    {"label": tr("menu.restart"), "command": "restart-engine"},
+                    {"separator": True},
+                    {"label": tr("menu.about", app=app_name, version=version).strip(), "command": "about"},
+                ],
+            },
         ]
-    title = f"About {app_name} {version}".strip()
     return [
         {
             "title": app_name,
             "items": [
-                {"label": title, "command": "about"},
+                {"label": tr("menu.about", app=app_name, version=version).strip(), "command": "about"},
                 {"separator": True},
-                {"label": "Check for Updates…", "command": "check-updates", "accelerator": "⌘U"},
-                {"label": "Restart Browser Engine", "command": "restart-engine"},
+                {"label": tr("menu.preferences"), "command": "preferences", "accelerator": "⌘,"},
+                {"label": tr("menu.check_updates"), "command": "check-updates", "accelerator": "⌘U"},
+                {"label": tr("menu.setup"), "command": "setup-check", "accelerator": "⇧⌘K"},
+                {"label": tr("menu.history"), "command": "history", "accelerator": "⌘Y"},
+                {"label": tr("menu.restart"), "command": "restart-engine"},
                 {
-                    "label": "Export Support Bundle…",
+                    "label": tr("menu.support"),
                     "command": "export-support",
                     "accelerator": "⇧⌘D",
                 },
+                {"label": tr("rollback.menu"), "command": "rollback"},
                 {"separator": True},
-                {"label": f"Hide {app_name}", "command": "hide", "accelerator": "⌘H"},
-                {"label": f"Quit {app_name}", "command": "quit", "accelerator": "⌘Q"},
+                {"label": tr("menu.hide", app=app_name), "command": "hide", "accelerator": "⌘H"},
+                {"label": tr("menu.quit", app=app_name), "command": "quit", "accelerator": "⌘Q"},
             ],
         },
         {
-            "title": "Edit",
+            "title": tr("menu.automation"),
             "items": [
-                {"label": "Undo", "command": "undo", "accelerator": "⌘Z"},
-                {"label": "Redo", "command": "redo", "accelerator": "⇧⌘Z"},
-                {"separator": True},
-                {"label": "Cut", "command": "cut", "accelerator": "⌘X"},
-                {"label": "Copy", "command": "copy", "accelerator": "⌘C"},
-                {"label": "Paste", "command": "paste", "accelerator": "⌘V"},
-                {"label": "Select All", "command": "select-all", "accelerator": "⌘A"},
+                {"label": tr("menu.start"), "command": "start-bot", "accelerator": "⌘R"},
+                {"label": tr("menu.pause"), "command": "pause-bot", "accelerator": "⇧⌘P"},
             ],
         },
         {
-            "title": "Window",
+            "title": tr("menu.edit"),
             "items": [
-                {"label": "Minimize", "command": "minimize", "accelerator": "⌘M"},
-                {"label": "Zoom", "command": "zoom"},
+                {"label": tr("menu.undo"), "command": "undo", "accelerator": "⌘Z"},
+                {"label": tr("menu.redo"), "command": "redo", "accelerator": "⇧⌘Z"},
                 {"separator": True},
-                {"label": "Close Window", "command": "close", "accelerator": "⌘W"},
+                {"label": tr("menu.cut"), "command": "cut", "accelerator": "⌘X"},
+                {"label": tr("menu.copy"), "command": "copy", "accelerator": "⌘C"},
+                {"label": tr("menu.paste"), "command": "paste", "accelerator": "⌘V"},
+                {"label": tr("menu.select_all"), "command": "select-all", "accelerator": "⌘A"},
+            ],
+        },
+        {
+            "title": tr("menu.window"),
+            "items": [
+                {"label": tr("menu.minimize"), "command": "minimize", "accelerator": "⌘M"},
+                {"label": tr("menu.zoom"), "command": "zoom"},
+                {"separator": True},
+                {"label": tr("menu.close"), "command": "close", "accelerator": "⌘W"},
             ],
         },
     ]

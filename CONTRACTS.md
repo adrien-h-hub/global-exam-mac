@@ -9,28 +9,52 @@ The updater (`client/launcher.py`) and the release workflow
 
 ```json
 {
-  "version": "3.4.9",
-  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.4.9/OrbitAutoPilot-3.4.9-universal2.dmg",
+  "version": "3.5.0",
+  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.5.0/OrbitAutoPilot-3.5.0-universal2.dmg",
   "sha256": "<64 hex characters>",
   "min_macos": "11.0",
-  "notes": "optional, free text"
+  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.5.0/OrbitAutoPilot-3.5.0-windows-x64.zip",
+  "windows_sha256": "<64 hex characters>",
+  "min_windows": "10",
+  "signed": false,
+  "notarized": false,
+  "notes": "optional, free text",
+  "beta": {
+    "version": "3.6.0-beta.1",
+    "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.6.0-beta.1/OrbitAutoPilot-3.6.0-beta.1-universal2.dmg",
+    "sha256": "<64 hex characters>",
+    "notes": "optional beta notes"
+  }
 }
 ```
 
 Rules:
 
 - `version` matches `client/VERSION` of the built commit.
-- `macos_url` is the **single** macOS artifact URL (a `.dmg`, or a `.zip` for older
+- `macos_url` is the macOS artifact URL (a `.dmg`, or a `.zip` for older
   clients). It must be `https://`.
-- `sha256` is the digest of exactly that artifact. The updater refuses to install
-  anything whose digest does not match, and refuses a manifest without a
-  well-formed digest.
+- `windows_url` is the Windows artifact URL (a `.zip` containing
+  `OrbitAutoPilot.exe`). It must be `https://`. A release needs at least one of
+  `macos_url` or `windows_url`.
+- `sha256` is the digest of the macOS artifact. `windows_sha256` is the digest of
+  the Windows artifact; if it is absent the shared `sha256` is used. The updater
+  refuses to install anything whose digest does not match, and refuses a manifest
+  without a well-formed digest for the selected platform.
 - The updater never installs a version that is not newer than `client/VERSION`
   unless `--force` is passed.
+- `beta` is optional and uses the same three required fields. The Beta update
+  channel selects it; Stable and an unknown channel use the top-level release.
+  A Beta channel with no `beta` entry falls back to Stable.
+- `signed` and `notarized` describe the published artifact. They are informational:
+  the updater still relies on HTTPS and SHA-256, and Setup Check shows the local
+  signature state.
 
 The default manifest location is
-`https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json`
-and can be overridden with `ORBIT_MANIFEST_URL` or `--manifest <url>`.
+`https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json`.
+It can be overridden with `ORBIT_MANIFEST_URL`, `--manifest <url>`, or
+**Preferences → Update source**. Windows also reads
+`ORBIT_WINDOWS_MANIFEST_URL`, so a Gist manifest can serve Windows users while
+macOS keeps the release manifest.
 
 ## Artifacts
 
@@ -38,7 +62,8 @@ and can be overridden with `ORBIT_MANIFEST_URL` or `--manifest <url>`.
 | --- | --- |
 | `OrbitAutoPilot-<version>-universal2.dmg` | Primary macOS download (`macos_url`) |
 | `OrbitAutoPilot-<version>-universal2.zip` | Fallback archive for older clients |
-| `manifest.json` | Version, `macos_url`, `sha256` |
+| `OrbitAutoPilot-<version>-windows-x64.zip` | Windows download (`windows_url`) |
+| `manifest.json` | Version, both artifact URLs and their SHA-256 digests |
 
 `OrbitAutoPilot.app` inside the DMG is a `universal2` bundle (arm64 + x86_64),
 built from the two per-architecture PyInstaller bundles and merged with `lipo`.
@@ -46,17 +71,32 @@ built from the two per-architecture PyInstaller bundles and merged with `lipo`.
 ## Update flow
 
 1. Fetch and validate the manifest.
-2. Download `macos_url` to a temporary directory.
-3. Compare `sha256`; abort on mismatch.
-4. Extract (`.dmg` via `hdiutil`, `.zip` via `ditto`) into the temporary directory.
-5. Write `/tmp/orbit-update-*/apply-update.sh` and launch it detached. The helper
-   waits for the current process to exit, `ditto`s the new bundle over the
-   installed one, clears `com.apple.quarantine`, relaunches the app and removes
-   the temporary directory.
+2. Select the channel release (Stable or Beta).
+3. Download `macos_url` to a temporary directory.
+4. Compare `sha256`; abort on mismatch.
+5. Extract (`.dmg` via `hdiutil`, `.zip` via `ditto`) into the temporary directory.
+6. Write `/tmp/orbit-update-*/apply-update.sh` and launch it detached. The helper
+   waits for the current process to exit, copies the installed bundle to
+   `<app>.previous`, `ditto`s the new bundle into place, clears
+   `com.apple.quarantine`, relaunches the app and removes the temporary directory.
+
+On Windows the flow is the same until staging: the ZIP is extracted with
+`zipfile`, then a detached PowerShell helper (`apply-update.ps1`) waits for the
+parent PID, copies `OrbitAutoPilot.exe` to `OrbitAutoPilot.exe.previous`, copies
+the staged exe into place, starts it and removes the temporary directory. The exe
+must live in a writable folder, not in `Program Files` or inside the ZIP.
 
 Because the helper runs detached, an update can replace an app bundle that lives
-in `/Applications` (or the per-user `~/Applications` fallback) while it is still
-running.
+in `/Applications` (or the per-user `~/Applications` fallback), or a Windows exe
+that is still running, after the process exits.
+
+## Rollback
+
+`OrbitAutoPilot.app.previous` is kept beside the installed bundle on macOS.
+On Windows the saved file is `OrbitAutoPilot.exe.previous`. The dashboard menu
+item **Roll Back to Previous Version** writes a detached helper that waits for
+the app to exit, restores the saved copy and relaunches it. A rollback needs no
+network and no manifest.
 
 ## Release verification
 
@@ -64,9 +104,16 @@ Three layers check a build, from cheapest to most realistic:
 
 | Command | What it proves |
 | --- | --- |
-| `python -m pytest client/tests -q` | Unit tests plus `client/tests/test_macos_e2e_simulation.py`, which runs the real client code against executable `ioreg`/`security`/`hdiutil`/`ditto` shims, a TLS manifest server and a full update cycle. |
-| `<app>/Contents/MacOS/OrbitAutoPilot --self-test` | The bundle imports its dependencies and can read its bundled secrets. |
+| `python -m pytest client/tests -q` | Unit tests plus `client/tests/test_macos_e2e_simulation.py`, which runs the real client code against executable `ioreg`/`security`/`hdiutil`/`ditto` shims, a TLS manifest server and a full update cycle. Windows-specific branches are covered by platform-parameterized tests. |
+| `<app>/Contents/MacOS/OrbitAutoPilot --self-test` (macOS) or `dist\OrbitAutoPilot.exe --self-test` (Windows) | The bundle imports its dependencies and can read its bundled secrets. |
 | `<app>/Contents/MacOS/OrbitAutoPilot --smoke-test [--smoke-report <path>]` | Real machine checks: platform UUID, Keychain session round trip, Chromium cache, Tk, `Info.plist` version and icon, updater contract. Exits non-zero when a check fails. |
+
+The workflow's `windows` job builds the one-file exe, runs `--self-test` and
+`--diagnostics` on a real Windows runner, and uploads
+`OrbitAutoPilot-<version>-windows-x64.zip`. The universal job adds its digest to
+`manifest.json`, and the release job publishes the ZIP with the DMG. If the
+`WINDOWS_GIST_ID` and `WINDOWS_GIST_TOKEN` secrets exist, the release job also
+refreshes the Gist manifest that Windows users can select in Preferences.
 
 The workflow's `Live DMG smoke test` job mounts the published DMG on both a
 `macos-15` (arm64) and a `macos-15-intel` (x86_64) runner, installs it into a
@@ -86,9 +133,10 @@ session token, and is uploaded as the `macos-support-bundle` artifact.
 
 | Command | Purpose |
 | --- | --- |
-| `<app> --diagnostics` | Redacted JSON snapshot (version, architecture, macOS, data paths, browser/Keychain probes). |
+| `<app> --diagnostics` | Redacted JSON snapshot (version, architecture, OS, data paths, browser/Keychain probes). |
 | `<app> --export-support-bundle [dir]` | Zip with `diagnostics.json`, `diagnostics.txt` and the log tail. Defaults to Desktop/Downloads. |
-| `<app> --check-update` | Query the manifest and print the newer release, or `À jour`. |
+| `<app> --check-update` | Query the channel manifest and print the newer release, or the up-to-date message. |
+| `<app> --health-check` | JSON setup report (browser, driver, Keychain, disk, signature). Exits 1 when a check fails. |
 
 The CI `tests` job also runs `ruff check client scripts main.py --select E9,F`,
 `bash -n` over every release script and a `yaml.safe_load` validation of this
@@ -98,5 +146,9 @@ workflow, so a broken shell script or workflow never reaches a release tag.
 
 When the five `APPLE_*` secrets are configured (see the workflow), the universal
 bundle is signed inside-out with the hardened runtime, packaged into a DMG, notarized
-with `xcrun notarytool` and stapled. Without those secrets the workflow still
-publishes unsigned artifacts, and the manifest is unchanged.
+with `xcrun notarytool` and stapled. The generated manifest reports
+`"signed": true` and `"notarized": true`. Without those secrets the workflow still
+publishes unsigned artifacts with both flags false, and Setup Check shows the local
+signature state (Developer ID, ad-hoc or unsigned). The Windows exe is unsigned
+and has no Authenticode signature unless the maintainer adds a signing step; the
+manifest flags currently describe the macOS artifact only.

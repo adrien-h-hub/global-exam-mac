@@ -83,18 +83,18 @@ def gather_diagnostics(
     log_path = config.LOG_PATH if log_path is None else log_path
     now = now or datetime.now(timezone.utc)
 
-    macos_version = ""
+    os_version = ""
     if is_mac:
-        macos_version = _run(runner, ["sw_vers", "-productVersion"]) or platform.mac_ver()[0]
+        os_version = _run(runner, ["sw_vers", "-productVersion"]) or platform.mac_ver()[0]
     else:
-        macos_version = platform.release()
+        os_version = platform.release()
 
     browsers = probes.get("browsers")
     if browsers is None:
         try:
             from .engine import detect_installed_browsers
 
-            browsers = [browser.name for browser in detect_installed_browsers()] if is_mac else []
+            browsers = [browser.name for browser in detect_installed_browsers()]
         except Exception:
             browsers = []
     chromium = probes.get("chromium")
@@ -134,6 +134,33 @@ def gather_diagnostics(
     if appearance is None:
         appearance = ui.detect_appearance(runner=runner, is_mac=is_mac, environ=environ)
 
+    selector_health = probes.get("selector_health") or {}
+    if not isinstance(selector_health, dict):
+        selector_health = {}
+    selector_health = {
+        str(name)[:40]: max(0, int(count or 0))
+        for name, count in selector_health.items()
+    }
+    last_error = str(probes.get("last_engine_error") or "").strip()[:300]
+    if not last_error:
+        # The in-memory error is gone after an app restart; read the durable copy
+        # the engine writes when it stops, so the support bundle still explains it.
+        try:
+            from .engine import read_engine_error
+
+            stored = read_engine_error() or {}
+            last_error = str(stored.get("message") or "").strip()[:300]
+            stored_error = {
+                "when": str(stored.get("timestamp") or "")[:40],
+                "type": str(stored.get("type") or "")[:40],
+            }
+        except Exception:
+            stored_error = {}
+    else:
+        stored_error = {}
+    if not isinstance(stored_error, dict):
+        stored_error = {}
+
     report = {
         "generated_at": now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
         "app": {
@@ -147,7 +174,10 @@ def gather_diagnostics(
             "platform": platform.platform(),
             "system": platform.system(),
             "machine": platform.machine(),
-            "macos_version": macos_version,
+            "os_version": os_version,
+            # Kept for older diagnostics readers; on Windows it is the Windows
+            # release, not a macOS version.
+            "macos_version": os_version,
             "locale": environ.get("LANG", ""),
             "timezone": now.astimezone().tzname() or "",
         },
@@ -165,6 +195,15 @@ def gather_diagnostics(
             "secrets_redacted": True,
         },
         "browsers": {"installed": list(browsers or []), "chromium_installed": bool(chromium)},
+        "engine": {
+            "selector_health": selector_health,
+            "missing_selectors": sorted(
+                name for name, count in selector_health.items() if not count
+            ),
+            "last_error": redact_home(last_error),
+            "last_error_when": stored_error.get("when", ""),
+            "last_error_type": stored_error.get("type", ""),
+        },
     }
     return report
 
@@ -225,6 +264,7 @@ def write_support_bundle(
     limit=DEFAULT_LOG_LIMIT,
     timestamp=None,
     now=None,
+    probes=None,
 ):
     """Write a zip containing diagnostics and a recent log tail.
 
@@ -235,7 +275,7 @@ def write_support_bundle(
 
     directory = directory or default_bundle_dir()
     os.makedirs(directory, exist_ok=True)
-    report = report or gather_diagnostics(log_path=log_path, now=now)
+    report = report or gather_diagnostics(log_path=log_path, now=now, probes=probes)
     stamp = (timestamp or datetime.now()).strftime("%Y%m%d-%H%M%S")
     archive = os.path.join(directory, f"{APP_BUNDLE_NAME}-support-{stamp}.zip")
     counter = 2

@@ -160,3 +160,33 @@ def test_candidate_hwids_deduplicates():
         uuid_reader=lambda is_mac=True: (None, None),
     )
     assert candidates == ["123456"]
+
+
+def test_windows_hwid_uses_the_machine_guid():
+    value = hwid.compute_hwid(
+        is_mac=False,
+        is_windows=True,
+        getnode=lambda: 999,
+        windows_guid_reader=lambda: "abc-123",
+    )
+    assert value == hwid.windows_fingerprint("abc-123")
+    assert value.startswith("win-")
+    assert len(value) == len("win-") + 16
+
+
+def test_windows_hwid_falls_back_to_the_node_when_the_registry_is_missing():
+    assert (
+        hwid.compute_hwid(
+            is_mac=False,
+            is_windows=True,
+            getnode=lambda: 999,
+            windows_guid_reader=lambda: None,
+        )
+        == "999"
+    )
+    assert hwid.candidate_hwids(
+        is_mac=False,
+        is_windows=True,
+        getnode=lambda: 999,
+        windows_guid_reader=lambda: None,
+    ) == ["999"]

@@ -79,6 +79,24 @@ except Exception:  # pragma: no cover
     _install_customtkinter_stub()
 
 
+@pytest.fixture(autouse=True)
+def english_ui_language():
+    """Keep assertions deterministic; the app resolves the real language at start."""
+    from client.orbit import i18n
+
+    i18n.set_language("en")
+    yield
+
+
+@pytest.fixture(autouse=True)
+def isolate_engine_error(tmp_path, monkeypatch):
+    """A simulated engine failure must not write into the real data folder."""
+    from client.orbit import engine
+
+    monkeypatch.setattr(engine, "ENGINE_ERROR_PATH", str(tmp_path / "engine_error.json"))
+    yield
+
+
 @pytest.fixture
 def completed():
     """Build a fake subprocess.CompletedProcess."""

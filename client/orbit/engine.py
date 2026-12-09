@@ -13,12 +13,23 @@ import socket
 import subprocess
 import tempfile
 import time
+import traceback
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
+from . import i18n
 from . import state as orbit_state
-from .config import BATCH_STATE_PATH, IS_MAC, PROFILE_DIR, restrict_permissions
+from .config import (
+    BATCH_STATE_PATH,
+    CURRENT_VERSION,
+    ENGINE_ERROR_PATH,
+    IS_MAC,
+    IS_WINDOWS,
+    PROFILE_DIR,
+    restrict_permissions,
+)
 
 # =====================================================================
 # BROWSER DISCOVERY
@@ -29,6 +40,15 @@ MAC_BROWSER_BUNDLES = (
     ("Brave Browser", "Brave Browser", "executable", "Brave Browser"),
 )
 APPLICATIONS_DIR = "/Applications"
+WINDOWS_CHROME_PATHS = (
+    r"Google\Chrome\Application\chrome.exe",
+)
+WINDOWS_EDGE_PATHS = (
+    r"Microsoft\Edge\Application\msedge.exe",
+)
+WINDOWS_BRAVE_PATHS = (
+    r"BraveSoftware\Brave-Browser\Application\brave.exe",
+)
 
 CHROMIUM_BUNDLE_PREFIXES = ("chromium-", "chromium_headless_shell-")
 
@@ -44,6 +64,8 @@ class BrowserCandidate:
 
     @property
     def executable_path(self):
+        if self.kind == "path":
+            return self.app_path
         if self.kind != "executable":
             return None
         return os.path.join(self.app_path, "Contents", "MacOS", self.value)
@@ -65,26 +87,72 @@ def mac_browser_candidates(applications_dir=APPLICATIONS_DIR):
     return candidates
 
 
-def detect_installed_browsers(exists=os.path.exists, candidates=None):
+def windows_browser_candidates(
+    program_files=None, program_files_x86=None, local_appdata=None, home=None
+):
+    """Chrome, Edge and Brave install locations on Windows.
+
+    The first existing path wins; every candidate is launched through
+    ``executable_path`` so an unusual install folder still works when listed in
+    one of the standard roots.
+    """
+    environ = os.environ
+    home = os.path.expanduser("~") if home is None else str(home)
+    roots = []
+    for root in (
+        program_files or environ.get("ProgramFiles"),
+        program_files_x86 or environ.get("ProgramFiles(x86)"),
+    ):
+        if root:
+            roots.append(root)
+    local = local_appdata or environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+    roots.append(local)
+
+    candidates = []
+    for name, relatives in (
+        ("Google Chrome", WINDOWS_CHROME_PATHS),
+        ("Microsoft Edge", WINDOWS_EDGE_PATHS),
+        ("Brave Browser", WINDOWS_BRAVE_PATHS),
+    ):
+        for root in roots:
+            for relative in relatives:
+                path = os.path.join(root, relative)
+                candidates.append(BrowserCandidate(name, path, "path", None))
+    return candidates
+
+
+def detect_installed_browsers(exists=os.path.exists, candidates=None, is_mac=None, is_windows=None):
     """Installed supported browsers, in preference order.
 
     Channel-based browsers are probed through their .app bundle; Brave is launched
     by executable path, so the binary itself (not just the bundle) must exist.
     """
-    candidates = candidates if candidates is not None else mac_browser_candidates()
+    is_mac = IS_MAC if is_mac is None else is_mac
+    is_windows = IS_WINDOWS if is_windows is None else is_windows
+    if candidates is None:
+        if is_mac:
+            candidates = mac_browser_candidates()
+        elif is_windows:
+            candidates = windows_browser_candidates()
+        else:
+            candidates = []
     installed = []
+    seen = set()
     for candidate in candidates:
         probe = candidate.executable_path or candidate.app_path
-        if exists(probe):
-            installed.append(candidate)
+        if candidate.name in seen or not exists(probe):
+            continue
+        seen.add(candidate.name)
+        installed.append(candidate)
     return installed
 
 
-def chromium_cache_dirs(environ=None, home=None, is_mac=None):
+def chromium_cache_dirs(environ=None, home=None, is_mac=None, is_windows=None):
     """Directories where Playwright keeps downloaded browsers."""
     environ = os.environ if environ is None else environ
     home = os.path.expanduser("~") if home is None else home
     is_mac = IS_MAC if is_mac is None else is_mac
+    is_windows = IS_WINDOWS if is_windows is None else is_windows
 
     override = (environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
     if override and override != "0":
@@ -94,6 +162,9 @@ def chromium_cache_dirs(environ=None, home=None, is_mac=None):
         return [os.path.join(package_root, ".local-browsers")]
     if is_mac:
         return [os.path.join(home, "Library", "Caches", "ms-playwright")]
+    if is_windows:
+        local = environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+        return [os.path.join(local, "ms-playwright")]
     return [os.path.join(home, ".cache", "ms-playwright")]
 
 
@@ -114,13 +185,10 @@ def browser_status_message(installed, chromium_ready):
     """User-facing status shown before the engine starts."""
     if installed:
         names = ", ".join(candidate.name for candidate in installed)
-        return f"Navigateur détecté : {names}"
+        return i18n.t("engine.browser_detected", names=names)
     if chromium_ready:
-        return "Moteur Chromium installé"
-    return (
-        "Aucun navigateur compatible trouvé. Installez Google Chrome, Microsoft Edge "
-        "ou Brave, ou laissez OrbitAutoPilot installer Chromium automatiquement."
-    )
+        return i18n.t("engine.chromium_ready")
+    return i18n.t("engine.no_browser")
 
 
 def build_launch_plan(profile_dir, browser_args, installed, chromium_ready):
@@ -158,6 +226,56 @@ def build_launch_plan(profile_dir, browser_args, installed, chromium_ready):
 
 
 # =====================================================================
+# PAGE SELECTOR HEALTH
+# =====================================================================
+# The solver depends on these stable anchors rather than on the current Vue
+# markup. If GlobalExam ships a redesign, the setup log says which anchor is
+# missing before a batch silently stops finding answers.
+SELECTOR_ANCHORS = {
+    "app": "#app",
+    "buttons": "button, [role='button']",
+    "answers": "label, input, select, textarea, [contenteditable='true']",
+    "images": "#app img",
+}
+
+
+OPTIONAL_SELECTORS = ("images",)
+
+
+def missing_selectors(report):
+    """Names of required anchors that matched nothing in the last probe.
+
+    Images are optional: text-only slides legitimately have none.
+    """
+    return [
+        name
+        for name, count in (report or {}).items()
+        if not count and name not in OPTIONAL_SELECTORS
+    ]
+
+
+async def probe_selectors(page, anchors=None):
+    """Count each anchor on the live page; a dead page gives an empty report."""
+    anchors = dict(anchors or SELECTOR_ANCHORS)
+    try:
+        counts = await page.evaluate(
+            """(selectors) => selectors.map((selector) => {
+                try { return document.querySelectorAll(selector).length; }
+                catch (error) { return 0; }
+            })""",
+            list(anchors.values()),
+        )
+    except Exception:
+        return {}
+    if not isinstance(counts, (list, tuple)):
+        return {}
+    return {
+        name: max(0, int(count or 0))
+        for name, count in zip(anchors.keys(), counts)
+    }
+
+
+# =====================================================================
 # CHROMIUM BOOTSTRAP
 # =====================================================================
 def playwright_driver_command():
@@ -188,12 +306,9 @@ def install_playwright_chromium(log_callback, timeout=1800, runner=subprocess.ru
     """One-time Chromium download for machines without a supported browser."""
     argv = playwright_driver_command()
     if not argv:
-        log_callback(
-            "[WARNING] Playwright CLI introuvable. Installez Google Chrome, "
-            "ou lancez: python -m playwright install chromium"
-        )
+        log_callback("[WARNING] " + i18n.t("engine.driver_missing"))
         return False
-    log_callback("[SETUP] Téléchargement de Chromium (une seule fois)...")
+    log_callback(i18n.t("engine.setup_installing"))
     try:
         completed = runner(
             argv + ["install", "chromium"],
@@ -203,28 +318,32 @@ def install_playwright_chromium(log_callback, timeout=1800, runner=subprocess.ru
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        log_callback(f"[WARNING] Téléchargement Chromium impossible: {exc}")
+        log_callback("[WARNING] " + i18n.t("engine.chromium_impossible", error=exc))
         return False
     if getattr(completed, "returncode", 1) != 0:
         lines = (completed.stderr or completed.stdout or "").strip().splitlines()
         details = " | ".join(lines[-2:]) if lines else f"code {completed.returncode}"
-        log_callback(f"[WARNING] Téléchargement Chromium échoué: {details}")
+        log_callback("[WARNING] " + i18n.t("engine.chromium_failed", detail=details))
         return False
-    log_callback("[SETUP] Chromium installé.")
+    log_callback(i18n.t("engine.chromium_installed"))
     return True
 
 
 def ensure_browser(log_callback, status_callback=None, is_mac=None, installer=None):
-    """Return ``(installed, chromium_ready)``, installing Chromium when needed."""
+    """Return ``(installed, chromium_ready)``, installing Chromium when needed.
+
+    Detection is platform-aware and runs on macOS and Windows; ``is_mac`` is
+    accepted for older callers and no longer gates the probe.
+    """
     installer = installer or install_playwright_chromium
-    installed = detect_installed_browsers() if (IS_MAC if is_mac is None else is_mac) else []
+    installed = detect_installed_browsers()
     chromium_ready = playwright_chromium_installed()
     if installed or chromium_ready:
         return installed, chromium_ready
 
     log_callback("[SETUP] " + browser_status_message(installed, chromium_ready))
     if status_callback:
-        status_callback("Installation de Chromium...")
+        status_callback(i18n.t("engine.installing_status"))
     installer(log_callback)
     return installed, playwright_chromium_installed()
 
@@ -259,6 +378,60 @@ def _singleton_lock_owner(path):
         return host, int(pid_text)
     except ValueError:
         return None
+
+
+def profile_directory(base=None, is_mac=None):
+    """Platform-specific Chromium profile, kept apart from the other OS family."""
+    base = PROFILE_DIR if base is None else base
+    is_mac = IS_MAC if is_mac is None else is_mac
+    return base + ("_mac" if is_mac else "_win")
+
+
+def write_engine_error(error, path=None, context=None):
+    """Persist one unexpected engine failure so support can read it after a restart.
+
+    The current process only holds ``engine_error`` in memory; if the user
+    restarts the app or closes the window before exporting a support bundle, the
+    cause was lost. This small JSON file is the durable copy. It never contains
+    exam content.
+    """
+    destination = path or ENGINE_ERROR_PATH
+    payload = {
+        "format": 1,
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "version": CURRENT_VERSION,
+        "type": type(error).__name__ if not isinstance(error, str) else "EngineError",
+        "message": str(error or "")[:2000],
+        "traceback": "".join(traceback.format_exception(error))[-4000:]
+        if isinstance(error, BaseException)
+        else "",
+    }
+    if isinstance(context, dict):
+        payload.update(
+            {str(key): value for key, value in context.items() if isinstance(value, (str, int, float, bool, dict, list, type(None)))}
+        )
+    try:
+        directory = os.path.dirname(destination) or "."
+        os.makedirs(directory, exist_ok=True)
+        temporary = destination + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, destination)
+    except OSError:
+        return False
+    return True
+
+
+def read_engine_error(path=None):
+    """Load the last persisted engine failure, or ``None``."""
+    try:
+        with open(path or ENGINE_ERROR_PATH, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def clear_singleton_locks(profile_dir):
@@ -352,12 +525,14 @@ class BotController:
         progress_callback,
         telemetry_callback,
         ready_callback=None,
+        event_callback=None,
     ):
         self.log = log_callback
         self.set_status = status_callback
         self.set_progress = progress_callback
         self.update_telemetry = telemetry_callback
         self.ready_callback = ready_callback
+        self.event_callback = event_callback
 
         self.current_props = None
         self.current_url = ""
@@ -374,6 +549,15 @@ class BotController:
         self.last_result_url = None
         self.completed_activities = 0
         self.batch_target = 0
+
+        # Exact-slide resume: the last question seen in the current activity.
+        # ``resume_question`` is the slide the next launch should reopen.
+        self.current_question = 0
+        self.current_part_id = None
+        self.resume_question = 0
+        self.resume_slide_attempts = 0
+        self.selector_report = {}
+        self._selector_checked_url = ""
 
         self.target_activities = 5
         self.target_accuracy = 85
@@ -398,8 +582,13 @@ class BotController:
         self.running = False
         self.browser_ready = False
 
-    def reset_for_restart(self):
-        """Reset a finished controller so it can be started on a new thread."""
+    def reset_for_restart(self, preserve_resume=False):
+        """Reset a finished controller so it can be started on a new thread.
+
+        ``preserve_resume`` keeps the auto-resume intent when the old loop died
+        before it could consume a manual restart request.
+        """
+        resume_intent = self.resume_after_reconnect
         self.shutdown_requested = False
         self.restart_requested = False
         self.running = False
@@ -407,7 +596,7 @@ class BotController:
         self.engine_error = None
         self.recovering = False
         self.engine_ready_at = None
-        self.resume_after_reconnect = False
+        self.resume_after_reconnect = bool(resume_intent) if preserve_resume else False
         self.engine_alive = False
         self.page = None
         self.context = None
@@ -432,14 +621,40 @@ class BotController:
             except Exception:
                 pass
 
+    def _record_engine_error(self, exc, first_line):
+        """Write the durable failure record; a broken disk must not mask the stop."""
+        try:
+            write_engine_error(
+                exc,
+                context={
+                    "first_line": first_line,
+                    "selector_report": dict(self.selector_report or {}),
+                    "page_url": str(getattr(self.page, "url", "") or "")[:300],
+                    "batch_target": int(self.batch_target or 0),
+                    "completed": int(self.completed_activities or 0),
+                    "running": bool(self.running),
+                },
+            )
+        except Exception:
+            pass
+
     def consume_resume_intent(self):
         """Return and clear the one-shot auto-resume request for the UI."""
         intent = self.resume_after_reconnect
         self.resume_after_reconnect = False
         return intent
 
+    def _emit_event(self, name, payload=None):
+        """Tell the UI about a batch or engine event; never break the engine."""
+        if not self.event_callback:
+            return
+        try:
+            self.event_callback(name, dict(payload or {}))
+        except Exception as exc:
+            self.log(f"[WARNING] Event callback failed: {exc}")
+
     def _persist_position(self):
-        """Save the current activity page so a later launch can reopen it."""
+        """Save the current activity page and slide so a later launch can reopen it."""
         if self.batch_target < 1 or self.completed_activities >= self.batch_target:
             return
         orbit_state.save_batch(
@@ -448,7 +663,48 @@ class BotController:
             self.completed_activities,
             url=self.resume_url or "",
             last_result=self.last_result_url or "",
+            # The highest of the two is the next unsolved slide: after a slide is
+            # validated ``resume_question`` points past it, while ``current_question``
+            # still names the slide that was just answered.
+            question=max(self.current_question, self.resume_question),
+            part_id=self.current_part_id,
         )
+
+    def should_fast_forward(self, q_num):
+        """True when the saved slide is later than the current question."""
+        try:
+            current = int(q_num)
+            target = int(self.resume_question)
+        except (TypeError, ValueError):
+            return False
+        return 0 < current < target
+
+    def mark_slide_advanced(self, q_num):
+        """Remember that the slide ``q_num`` is done; resume at the next one."""
+        try:
+            next_slide = int(q_num) + 1
+        except (TypeError, ValueError):
+            next_slide = 0
+        self.resume_question = next_slide if next_slide > 0 else 0
+        self.current_question = max(0, next_slide - 1)
+
+    def _reset_slide_tracking(self):
+        """Forget per-activity slide state before the next activity starts."""
+        self.resume_question = 0
+        self.current_question = 0
+        self.current_part_id = None
+        self.resume_slide_attempts = 0
+
+    async def check_selectors(self):
+        """Probe the live page anchors once per activity and log the result."""
+        report = await probe_selectors(self.page)
+        self.selector_report = report
+        missing = missing_selectors(report)
+        if report and not missing:
+            self.log(i18n.t("engine.selector_ok"))
+        elif missing:
+            self.log(i18n.t("engine.selector_missing", names=", ".join(missing)))
+        return report
 
     async def handle_response(self, response):
         content_type = response.headers.get("content-type", "").lower()
@@ -460,12 +716,17 @@ class BotController:
                     if "props" in data:
                         self.current_props = data["props"]
                         self.current_url = url
+                        q_num = self.current_props.get("activityPagination", {}).get("meta", {}).get("current_question_number", 0)
+                        part_id = self.current_props.get("examPart", {}).get("data", {}).get("id")
+                        try:
+                            self.current_question = max(0, int(q_num or 0))
+                        except (TypeError, ValueError):
+                            self.current_question = 0
+                        self.current_part_id = part_id
                         page_url = getattr(self.page, "url", "")
                         if "/activity/" in page_url and "/result" not in page_url:
                             self.resume_url = page_url
                             self._persist_position()
-                        q_num = self.current_props.get("activityPagination", {}).get("meta", {}).get("current_question_number", 0)
-                        part_id = self.current_props.get("examPart", {}).get("data", {}).get("id")
                         self.log(f"[SYNC] Slide ID: {part_id} | Question {q_num}")
             except Exception:
                 pass
@@ -910,21 +1171,28 @@ class BotController:
         num_wrong = max(0, min(total_slides, num_wrong))
         slides = list(range(1, total_slides + 1))
         sabotage_slides = set(random.sample(slides, num_wrong))
-        self.log(f"[ACCURACY PLAN] Target: {self.target_accuracy}% -> Will intentionally miss {num_wrong}/{total_slides} slide(s).")
+        self.log(
+            i18n.t(
+                "engine.accuracy_plan",
+                accuracy=self.target_accuracy,
+                wrong=num_wrong,
+                total=total_slides,
+            )
+        )
         return sabotage_slides
 
     def _prepare_profile(self):
-        profile_suffix = "_mac" if IS_MAC else "_win"
-        active_profile_dir = PROFILE_DIR + profile_suffix
+        active_profile_dir = profile_directory()
         try:
             os.makedirs(active_profile_dir, mode=0o700, exist_ok=True)
         except OSError:
-            active_profile_dir = tempfile.mkdtemp(prefix=f"orbit_browser_profile{profile_suffix}-")
+            suffix = "_mac" if IS_MAC else "_win"
+            active_profile_dir = tempfile.mkdtemp(prefix=f"orbit_browser_profile{suffix}-")
         restrict_permissions(active_profile_dir, 0o700)
 
         removed_locks = clear_singleton_locks(active_profile_dir)
         if removed_locks:
-            self.log(f"[SYSTEM] Cleared stale browser lock(s): {', '.join(removed_locks)}")
+            self.log(i18n.t("engine.stale_locks", names=", ".join(removed_locks)))
         return active_profile_dir
 
     async def _launch_browser_context(self, playwright, browser_args, allow_install=True):
@@ -934,7 +1202,7 @@ class BotController:
 
         if not plan:
             self.log("[FATAL] " + browser_status_message(installed, chromium_ready))
-            self.set_status("Aucun navigateur disponible. Voir les logs.")
+            self.set_status(i18n.t("engine.no_browser_available"))
             return None, None
 
         missing_engine = False
@@ -959,8 +1227,7 @@ class BotController:
             if await asyncio.to_thread(install_playwright_chromium, self.log):
                 return await self._launch_browser_context(playwright, browser_args, allow_install=False)
 
-        self.log("[FATAL] Aucun navigateur compatible. Installez Google Chrome, "
-                 "ou lancez: python -m playwright install chromium")
+        self.log("[FATAL] " + i18n.t("engine.no_browser"))
         return None, None
 
     async def main_loop(self):
@@ -980,7 +1247,16 @@ class BotController:
                     self._check_restart()
                     await self._run_engine()
                     # ``_run_engine`` returns when it cannot launch any browser,
-                    # or when the user quits; do not spin in that case.
+                    # or when the user quits; do not spin in that case. A browser
+                    # launch failure is a real stop, so keep the same evidence as
+                    # an exception path for the next support bundle.
+                    if self.engine_error and not self.shutdown_requested:
+                        message = str(self.engine_error).strip().splitlines()[0][:180]
+                        self.log(f"[FATAL] EngineError: {message}")
+                        self._record_engine_error(
+                            RuntimeError(message), message
+                        )
+                        self._emit_event("engine_stopped", {"message": message})
                     break
                 except EngineRestartRequested:
                     self.running = False
@@ -990,8 +1266,8 @@ class BotController:
                     await self._close_browser()
                     if self.shutdown_requested:
                         break
-                    self.log("[ENGINE] Restart requested. Opening a fresh browser session...")
-                    self.set_status("Restarting browser engine...")
+                    self.log(i18n.t("engine.restart_requested"))
+                    self.set_status(i18n.t("engine.restarting"))
                     self.recovering = True
                     restarts = 0
                     await self._sleep(0.4)
@@ -1013,10 +1289,11 @@ class BotController:
                         restarts = 0
                     self.engine_ready_at = None
                     if not engine_error_is_transient(message):
-                        self.log(f"[FATAL] Engine stopped unexpectedly: {first_line}")
-                        self.set_status(
-                            "Error: engine stopped — click Restart Engine or export a support bundle."
-                        )
+                        self.log(i18n.t("engine.engine_stopped", message=first_line))
+                        self.log(f"[FATAL] {exc.__class__.__name__}: {first_line}")
+                        self._record_engine_error(exc, first_line)
+                        self.set_status(i18n.t("engine.error_stopped"))
+                        self._emit_event("engine_stopped", {"message": first_line})
                         break
 
                     self.recovering = True
@@ -1024,23 +1301,30 @@ class BotController:
                     restarts += 1
                     if restarts > ENGINE_MAX_RESTARTS:
                         self.log(
-                            f"[FATAL] Engine stopped after {ENGINE_MAX_RESTARTS} automatic "
-                            f"restarts: {first_line}"
+                            i18n.t(
+                                "engine.engine_stopped_after",
+                                count=ENGINE_MAX_RESTARTS,
+                                message=first_line,
+                            )
                         )
-                        self.log(
-                            "[FATAL] Click Restart Engine, or export a support bundle from the menu."
-                        )
-                        self.set_status(
-                            "Error: engine stopped — click Restart Engine or export a support bundle."
-                        )
+                        self.log(i18n.t("engine.restart_hint"))
+                        self.log(f"[FATAL] {exc.__class__.__name__}: {first_line}")
+                        self._record_engine_error(exc, first_line)
+                        self.set_status(i18n.t("engine.error_stopped"))
+                        self._emit_event("engine_stopped", {"message": first_line})
                         break
 
                     delay = engine_restart_delay(restarts)
                     self.log(
-                        f"[ENGINE] Browser connection lost ({first_line}). "
-                        f"Restarting {restarts}/{ENGINE_MAX_RESTARTS} in {delay:g}s..."
+                        i18n.t(
+                            "engine.connection_lost",
+                            message=first_line,
+                            count=restarts,
+                            max=ENGINE_MAX_RESTARTS,
+                            delay=delay,
+                        )
                     )
-                    self.set_status("Browser engine disconnected — restarting automatically...")
+                    self.set_status(i18n.t("engine.restarting_auto"))
                     await self._sleep(delay)
         finally:
             self.engine_alive = False
@@ -1055,8 +1339,8 @@ class BotController:
 
         self._check_restart()
         async with async_playwright() as playwright:
-            self.log("[SYSTEM] Preparing Browser environment...")
-            self.set_status("Launching browser...")
+            self.log(i18n.t("engine.launching_log"))
+            self.set_status(i18n.t("engine.launching"))
 
             browser_args = [
                 "--disable-background-timer-throttling",
@@ -1071,7 +1355,7 @@ class BotController:
             if not self.context:
                 self.engine_error = "No compatible browser could be launched."
                 self.log("[FATAL] No compatible browser could be launched.")
-                self.set_status("Error: Browser failed to launch. See logs.")
+                self.set_status(i18n.t("engine.error_launch"))
                 return
             # A restart may arrive while a slow browser is still starting.
             self._check_restart()
@@ -1088,12 +1372,16 @@ class BotController:
                 self.batch_target = saved_batch["target"]
                 self.completed_activities = saved_batch["completed"]
                 self.last_result_url = saved_batch["last_result"] or None
+                self.resume_question = saved_batch.get("question") or 0
+                self.current_part_id = saved_batch.get("part_id")
                 if not self.resume_url:
                     self.resume_url = saved_batch["url"] or None
 
             target_url = self.resume_url or "https://auth.global-exam.com/login"
             if self.resume_url:
-                self.log(f"[RESUME] Reopening the last activity: {self.resume_url}")
+                self.log(i18n.t("engine.resume_open", url=self.resume_url))
+                if self.resume_question:
+                    self.log(i18n.t("engine.resume_slide", slide=self.resume_question))
             else:
                 self.log("[SYSTEM] Navigating to GlobalExam login...")
             try:
@@ -1111,12 +1399,12 @@ class BotController:
                     self.log(f"[WARNING] Ready callback failed: {exc}")
 
             if self.recovering:
-                self.set_status("Browser reconnected — click START BOT to resume.")
+                self.set_status(i18n.t("engine.reconnected"))
                 self.recovering = False
             else:
-                self.set_status("En attente de connexion manuelle...")
-            self.log(f"\n[ATTENTION] Connecte-toi MANUELLEMENT avec le compte : {self.authorized_email}")
-            self.log("Ouvre ta première activité, ferme les pop-ups, puis clique sur 'START BOT'.\n")
+                self.set_status(i18n.t("engine.waiting_login"))
+            self.log("\n" + i18n.t("engine.manual_login", email=self.authorized_email))
+            self.log(i18n.t("engine.manual_login_hint") + "\n")
 
             while not self.shutdown_requested:
                 self._check_restart()
@@ -1131,20 +1419,32 @@ class BotController:
                     self.last_result_url = saved["last_result"] or None
                     if not self.resume_url:
                         self.resume_url = saved["url"] or None
+                    self.resume_question = saved.get("question") or 0
                     self.log(
-                        f"[RESUME] Continuing batch at {completed_activities}/{target_total} "
-                        "completed activities."
+                        i18n.t(
+                            "engine.resume_continue",
+                            completed=completed_activities,
+                            target=target_total,
+                        )
                     )
                 else:
                     completed_activities = 0
                     self.last_result_url = None
                     self.resume_url = None
+                    self.resume_question = 0
+                    self.current_question = 0
+                    self.current_part_id = None
                     orbit_state.save_batch(BATCH_STATE_PATH, target_total, 0)
+                self.resume_slide_attempts = 0
                 self.batch_target = target_total
                 self.completed_activities = completed_activities
                 self.set_progress(
                     completed_activities / max(1, target_total),
-                    f"Activity {completed_activities} / {target_total}",
+                    i18n.t(
+                        "progress.status",
+                        completed=completed_activities,
+                        total=target_total,
+                    ),
                 )
 
                 self.current_props = await self.extract_initial_props()
@@ -1187,8 +1487,18 @@ class BotController:
                                 url=self.resume_url or "",
                                 last_result=current_url,
                             )
+                        # The saved slide belongs to the activity that just ended;
+                        # carrying it into the next one made the engine skip slides.
+                        self._reset_slide_tracking()
                         prog = completed_activities / max(1, target_total)
-                        self.set_progress(prog, f"Activity {completed_activities} / {target_total}")
+                        self.set_progress(
+                            prog,
+                            i18n.t(
+                                "progress.status",
+                                completed=completed_activities,
+                                total=target_total,
+                            ),
+                        )
                         self.log(f"\n[COMPLETED] Activity {completed_activities}/{target_total} finished!")
 
                         if completed_activities >= target_total:
@@ -1197,8 +1507,26 @@ class BotController:
                             self.last_result_url = None
                             self.batch_target = 0
                             self.completed_activities = 0
+                            self.resume_question = 0
+                            self.current_question = 0
+                            self.current_part_id = None
                             self.log("[BATCH DONE] All requested activities completed!")
-                            self.set_status(f"Completed {completed_activities}/{target_total} Activities!")
+                            self.set_status(
+                                i18n.t(
+                                    "engine.completed",
+                                    completed=completed_activities,
+                                    target=target_total,
+                                )
+                            )
+                            self._emit_event(
+                                "batch_complete",
+                                {
+                                    "completed": completed_activities,
+                                    "target": target_total,
+                                    "minutes": self.time_per_activity_mins,
+                                    "accuracy": self.target_accuracy,
+                                },
+                            )
                             self.running = False
                             break
 
@@ -1210,7 +1538,7 @@ class BotController:
 
                         if not self.auto_chain:
                             self.log("[PAUSE] Auto-chain is OFF. Bot paused.")
-                            self.set_status("Paused — Click START BOT for next activity")
+                            self.set_status(i18n.t("engine.paused_next"))
                             self.running = False
                             continue
 
@@ -1238,13 +1566,14 @@ class BotController:
                             self.current_props = await self.extract_initial_props()
                             last_solved_part_id = None
                             slide_counter = 0
+                            self._reset_slide_tracking()
 
                             total_q = self.current_props.get("activityPagination", {}).get("meta", {}).get("total", 10) if self.current_props else 10
                             if not isinstance(total_q, int) or total_q <= 0:
                                 total_q = 10
                             sabotage_slides = self.build_sabotage_set(total_q)
                         else:
-                            self.log("[!] Could not find transition button. Pausing.")
+                            self.log(i18n.t("engine.no_transition"))
                             self.running = False
                         continue
 
@@ -1273,8 +1602,43 @@ class BotController:
                         continue
 
                     if len(questions) > 0:
+                        if self.page.url != self._selector_checked_url and "/activity/" in self.page.url:
+                            await self.check_selectors()
+                            self._selector_checked_url = self.page.url
+
                         q_num = self.current_props.get("activityPagination", {}).get("meta", {}).get("current_question_number", slide_counter)
                         current_slide_key = f"{part_id}_Q{q_num}"
+
+                        # A saved slide can be far ahead of the reopened activity.
+                        # The old three-click cap silently resumed in the wrong
+                        # place; allow enough clicks for the whole activity while
+                        # still stopping if the page stops advancing.
+                        try:
+                            saved_slide = int(self.resume_question)
+                        except (TypeError, ValueError):
+                            saved_slide = 0
+                        fast_forward_limit = max(3, min(60, saved_slide + 1))
+                        if self.should_fast_forward(q_num) and self.resume_slide_attempts < fast_forward_limit:
+                            self.resume_slide_attempts += 1
+                            self.log(i18n.t("engine.fast_forward", slide=self.resume_question))
+                            skipped = await self.real_click_button_or_link(
+                                ["Suivant", "Continuer", "Next"]
+                            )
+                            if skipped:
+                                # Re-read the page on the next loop instead of
+                                # waiting for a part change that may not happen
+                                # when slides share the same part id.
+                                await asyncio.sleep(1.2)
+                                continue
+                            self.log(
+                                i18n.t("engine.fast_forward_failed", slide=self.resume_question)
+                            )
+                            self.resume_question = 0
+                        elif self.should_fast_forward(q_num):
+                            self.log(
+                                i18n.t("engine.fast_forward_failed", slide=self.resume_question)
+                            )
+                            self.resume_question = 0
 
                         if current_slide_key != last_solved_part_id:
                             slide_counter += 1
@@ -1284,7 +1648,21 @@ class BotController:
                                 total_q = meta_total
                                 sabotage_slides = self.build_sabotage_set(total_q)
 
-                            self.set_status(f"Activity {completed_activities + 1}/{target_total} — Solving Slide #{q_num}/{total_q}")
+                            self.set_status(
+                                i18n.t(
+                                    "engine.solving",
+                                    activity=completed_activities + 1,
+                                    target=target_total,
+                                    slide=q_num,
+                                    total=total_q,
+                                )
+                            )
+                            try:
+                                self.current_question = max(0, int(q_num or 0))
+                            except (TypeError, ValueError):
+                                self.current_question = 0
+                            self.current_part_id = part_id
+                            self._persist_position()
 
                             try:
                                 await self.page.evaluate("() => document.querySelectorAll('[data-bot-used]').forEach(el => delete el.dataset.botUsed)")
@@ -1314,6 +1692,9 @@ class BotController:
                                 next_clicked = await self.real_click_button_or_link(["Suivant", "Terminer", "Voir mes résultats", "Continuer"])
                                 if next_clicked:
                                     await self.wait_for_slide_change(part_id, timeout=7.0)
+                                    self.mark_slide_advanced(q_num)
+                                    self.resume_slide_attempts = 0
+                                    self._persist_position()
 
             try:
                 if self.context:

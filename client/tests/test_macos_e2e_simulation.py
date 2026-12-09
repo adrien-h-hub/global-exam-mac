@@ -470,7 +470,7 @@ def test_browser_priority_then_chromium_bootstrap(sim, monkeypatch):
         "Brave Browser",
     ]
     assert engine.browser_status_message(installed, False) == (
-        "Navigateur détecté : Google Chrome, Microsoft Edge, Brave Browser"
+        "Browser detected: Google Chrome, Microsoft Edge, Brave Browser"
     )
 
     plan = engine.build_launch_plan("/profile", ["--no-first-run"], installed, False)
@@ -505,8 +505,8 @@ def test_browser_priority_then_chromium_bootstrap(sim, monkeypatch):
     )
     assert installed_after == []
     assert chromium_ready is True
-    assert statuses == ["Installation de Chromium..."]
-    assert engine.browser_status_message([], True) == "Moteur Chromium installé"
+    assert statuses == ["Installing Chromium..."]
+    assert engine.browser_status_message([], True) == "Chromium engine installed"
     assert sim.calls("ditto") == []
 
 
@@ -547,6 +547,8 @@ def test_macos_shortcuts_scaling_and_window_bounds(sim):
         "<Command-q>",
         "<Command-w>",
         "<Command-m>",
+        "<Command-r>",
+        "<Command-Shift-p>",
     }
     assert set(root.bindings) == set(bindings)
     assert bindings["<Command-w>"] == macos.CLOSE_WINDOW
@@ -594,7 +596,7 @@ def test_first_run_screen_report_matches_the_simulated_machine(sim):
     assert engine.browser_status_message(
         engine.detect_installed_browsers(candidates=engine.mac_browser_candidates(str(sim.apps))),
         engine.playwright_chromium_installed(),
-    ).startswith("Aucun navigateur compatible")
+    ).startswith("No compatible browser")
 
 
 def test_support_bundle_redacts_the_simulated_machine_identity(sim):

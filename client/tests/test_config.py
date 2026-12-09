@@ -91,3 +91,23 @@ def test_session_and_profile_live_in_the_data_dir():
     assert config.SESSION_PATH.startswith(config.DATA_DIR)
     assert os.path.basename(config.SESSION_PATH) == "session.bin"
     assert config.PROFILE_DIR.startswith(config.DATA_DIR)
+
+
+def test_windows_data_dirs_stay_in_the_user_profile():
+    dirs = config.candidate_data_dirs(
+        environ={"APPDATA": r"C:\Users\me\AppData\Roaming", "LOCALAPPDATA": r"C:\Users\me\AppData\Local"},
+        home=r"C:\Users\me",
+        is_mac=False,
+        is_windows=True,
+    )
+    import ntpath
+
+    assert dirs[0] == ntpath.join(r"C:\Users\me\AppData\Roaming", "OrbitAutoPilot")
+    assert dirs[1] == ntpath.join(r"C:\Users\me\AppData\Local", "OrbitAutoPilot")
+
+
+def test_linux_source_runs_use_xdg_data_home():
+    dirs = config.candidate_data_dirs(
+        environ={"XDG_DATA_HOME": "/home/me/.data"}, home="/home/me", is_mac=False, is_windows=False
+    )
+    assert dirs[0] == "/home/me/.data/OrbitAutoPilot"

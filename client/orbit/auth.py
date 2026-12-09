@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timezone
 
+from . import i18n
 from .config import resolve_resource_path
 
 
@@ -35,13 +36,13 @@ def authenticate_license(client, username, password, license_key, hwids):
     """
     candidates = [value for value in hwids if value]
     if not candidates:
-        raise AuthError("Empreinte matérielle indisponible.")
+        raise AuthError(i18n.t("auth.no_hwid"))
     primary = candidates[0]
 
     for hwid in candidates:
         blacklist = client.table("hwid_blacklist").select("*").eq("hwid", hwid).execute()
         if blacklist.data:
-            raise AuthError("ACCÈS RÉVOQUÉ (HWID BANNED)")
+            raise AuthError(i18n.t("auth.banned"))
 
     response = (
         client.table("licenses")
@@ -52,21 +53,21 @@ def authenticate_license(client, username, password, license_key, hwids):
         .execute()
     )
     if not response.data:
-        raise AuthError("Identifiants ou clé invalides.")
+        raise AuthError(i18n.t("auth.invalid"))
 
     license_data = response.data[0]
 
     expires_at = parse_expiry(license_data.get("expires_at"))
     if expires_at is None:
-        raise AuthError("Date d'expiration de licence invalide.")
+        raise AuthError(i18n.t("auth.bad_expiry"))
     if datetime.now(timezone.utc) > expires_at:
-        raise AuthError("Cette licence a expiré.")
+        raise AuthError(i18n.t("auth.expired"))
 
     db_hwid = license_data.get("hwid")
     if not db_hwid:
         client.table("licenses").update({"hwid": primary}).eq("license_key", license_key).execute()
     elif db_hwid not in candidates:
-        raise AuthError("Clé verrouillée sur un autre ordinateur.")
+        raise AuthError(i18n.t("auth.other_machine"))
     elif db_hwid != primary:
         client.table("licenses").update({"hwid": primary}).eq("license_key", license_key).execute()
 
@@ -77,15 +78,17 @@ def load_secrets(filename="ge_secrets.json"):
     """Read the bundled Supabase credentials; return ``(data, error)``."""
     path = resolve_resource_path(filename)
     if not path:
-        return None, f"{filename} introuvable dans le bundle."
+        return None, i18n.t("auth.secrets_missing", filename=filename)
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, ValueError) as exc:
-        return None, f"{filename} illisible: {exc}"
+        return None, i18n.t("auth.secrets_unreadable", filename=filename, error=exc)
     if not isinstance(data, dict):
-        return None, f"{filename} invalide: objet JSON attendu."
+        return None, i18n.t("auth.secrets_invalid", filename=filename)
     missing = [key for key in ("SUPABASE_URL", "SUPABASE_KEY") if not data.get(key)]
     if missing:
-        return None, f"{filename} incomplet: {', '.join(missing)} manquant(s)."
+        return None, i18n.t(
+            "auth.secrets_incomplete", filename=filename, missing=", ".join(missing)
+        )
     return data, None

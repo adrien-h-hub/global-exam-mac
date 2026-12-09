@@ -5,6 +5,7 @@ directory and its version string lives here so that the frozen (PyInstaller)
 layout and a source checkout behave identically.
 """
 
+import ntpath
 import os
 import platform
 import sys
@@ -12,7 +13,10 @@ import tempfile
 
 APP_NAME = "OrbitAutoPilot"
 BUNDLE_IDENTIFIER = "com.orbitautopilot.app"
-IS_MAC = platform.system() == "Darwin"
+PLATFORM_SYSTEM = platform.system()
+IS_MAC = PLATFORM_SYSTEM == "Darwin"
+IS_WINDOWS = PLATFORM_SYSTEM == "Windows"
+IS_LINUX = PLATFORM_SYSTEM == "Linux"
 # "Consolas" only ships with Windows: Tk silently substitutes a proportional font on macOS.
 MONOSPACE_FONT_FAMILY = "Menlo" if IS_MAC else "Consolas"
 
@@ -97,14 +101,34 @@ def read_version(default="0.0.0"):
 CURRENT_VERSION = read_version()
 
 
-def candidate_data_dirs():
-    """Writable locations for the session and the browser profile, best first."""
-    if not IS_MAC:
-        return [APP_DIR]
-    home = os.path.expanduser("~")
+def candidate_data_dirs(environ=None, home=None, is_mac=None, is_windows=None):
+    """Writable locations for the session and the browser profile, best first.
+
+    Windows uses the per-user roaming profile so the app never asks for
+    administrator rights when it is installed under Program Files.
+    """
+    environ = os.environ if environ is None else environ
+    home = os.path.expanduser("~") if home is None else str(home)
+    is_mac = IS_MAC if is_mac is None else bool(is_mac)
+    is_windows = IS_WINDOWS if is_windows is None else bool(is_windows)
+    if is_windows:
+        roaming = environ.get("APPDATA") or ntpath.join(home, "AppData", "Roaming")
+        local = environ.get("LOCALAPPDATA") or ntpath.join(home, "AppData", "Local")
+        return [
+            ntpath.join(roaming, APP_NAME),
+            ntpath.join(local, APP_NAME),
+            os.path.join(tempfile.gettempdir(), APP_NAME),
+        ]
+    if is_mac:
+        return [
+            os.path.join(home, "Library", "Application Support", APP_NAME),
+            os.path.join(home, "Library", "Preferences", APP_NAME),
+            os.path.join(home, ".orbitautopilot"),
+            os.path.join(tempfile.gettempdir(), APP_NAME),
+        ]
+    xdg = environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
     return [
-        os.path.join(home, "Library", "Application Support", APP_NAME),
-        os.path.join(home, "Library", "Preferences", APP_NAME),
+        os.path.join(xdg, APP_NAME),
         os.path.join(home, ".orbitautopilot"),
         os.path.join(tempfile.gettempdir(), APP_NAME),
     ]
@@ -142,8 +166,6 @@ def restrict_permissions(path, mode):
 
 
 def initialise_data_dir():
-    if not IS_MAC:
-        return APP_DIR
     chosen = pick_writable_dir(candidate_data_dirs())
     if chosen is None:
         chosen = tempfile.mkdtemp(prefix=f"{APP_NAME}-")
@@ -157,6 +179,10 @@ PROFILE_DIR = os.path.join(DATA_DIR, "bot_browser_profile")
 WINDOW_STATE_PATH = os.path.join(DATA_DIR, "window.json")
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
 BATCH_STATE_PATH = os.path.join(DATA_DIR, "batch.json")
+HISTORY_PATH = os.path.join(DATA_DIR, "history.json")
+# Written when the engine stops on an unexpected error, so a later support
+# bundle still contains the failure after the window or the app is restarted.
+ENGINE_ERROR_PATH = os.path.join(DATA_DIR, "engine_error.json")
 
 
 def log_directory():

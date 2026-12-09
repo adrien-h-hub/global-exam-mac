@@ -160,13 +160,13 @@ def test_self_test_fails_without_secrets(monkeypatch, capsys):
 
 
 def test_main_update_reports_the_new_version(monkeypatch, capsys):
-    monkeypatch.setattr(app, "run_update", lambda url: {"version": "3.9.0"})
+    monkeypatch.setattr(app, "run_update", lambda url, **kwargs: {"version": "3.9.0"})
     assert app.main(["--update"]) == 0
     assert "3.9.0" in capsys.readouterr().out
 
 
 def test_main_update_reports_a_failure(monkeypatch, capsys):
-    def boom(url):
+    def boom(url, **kwargs):
         raise app.UpdateError("offline")
 
     monkeypatch.setattr(app, "run_update", boom)
@@ -190,6 +190,7 @@ def test_smoke_report_is_written_and_never_raises(tmp_path):
     assert "native_menu=OK" in text
     assert "ui_polish=OK" in text
     assert "support_bundle=OK" in text
+    assert "setup_health=" in text
     assert "SMOKE RESULT:" in text
     assert code in (0, 1)
 
@@ -249,6 +250,9 @@ def test_restart_engine_keeps_the_resume_intent_of_a_running_batch():
         def after(self, delay, callback):
             self.after_calls.append((delay, callback))
 
+        def _tr(self, key, **kwargs):
+            return app.i18n.t(key, **kwargs)
+
         def _restart_if_idle(self):
             raise AssertionError("the live engine must handle the restart")
 
@@ -293,6 +297,9 @@ def test_engine_ready_starts_a_batch_flagged_for_auto_resume():
 
         def update_status(self, message):
             pass
+
+        def _tr(self, key, **kwargs):
+            return app.i18n.t(key, **kwargs)
 
         def start_bot(self):
             self.started = True
@@ -348,21 +355,59 @@ def test_main_reports_a_support_bundle_failure(monkeypatch, capsys):
 
 
 def test_main_check_update_reports_a_newer_release(monkeypatch, capsys):
-    monkeypatch.setattr(app, "check_for_update", lambda: {"version": "3.5.0"})
+    monkeypatch.setattr(app, "check_for_update", lambda **kwargs: {"version": "3.5.0"})
     assert app.main(["--check-update"]) == 0
     assert "3.5.0" in capsys.readouterr().out
 
 
 def test_main_check_update_reports_up_to_date(monkeypatch, capsys):
-    monkeypatch.setattr(app, "check_for_update", lambda: None)
+    monkeypatch.setattr(app, "check_for_update", lambda **kwargs: None)
     assert app.main(["--check-update"]) == 0
-    assert "À jour" in capsys.readouterr().out
+    output = capsys.readouterr().out.lower()
+    assert "up to date" in output or "à jour" in output
 
 
 def test_main_check_update_reports_a_failure(monkeypatch, capsys):
-    def boom():
+    def boom(**kwargs):
         raise app.UpdateError("offline")
 
     monkeypatch.setattr(app, "check_for_update", boom)
     assert app.main(["--check-update"]) == 1
     assert "offline" in capsys.readouterr().out
+
+
+def test_bind_shortcuts_routes_start_and_pause_actions():
+    root = FakeRoot()
+    actions = []
+    app.bind_shortcuts(
+        root,
+        lambda: None,
+        is_mac=True,
+        on_start=lambda: actions.append("start"),
+        on_pause=lambda: actions.append("pause"),
+    )
+    root.bindings["<Command-r>"]("event")
+    root.bindings["<Command-Shift-p>"]("event")
+    assert actions == ["start", "pause"]
+
+
+def test_main_health_check_prints_the_report(monkeypatch, capsys):
+    monkeypatch.setattr(
+        app.health,
+        "check_report",
+        lambda: {"status": "ok", "checks": [{"id": "data_dir", "status": "ok"}]},
+    )
+    assert app.main(["--health-check"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "ok"
+    assert report["checks"][0]["id"] == "data_dir"
+
+
+def test_main_health_check_returns_one_on_failure(monkeypatch, capsys):
+    monkeypatch.setattr(
+        app.health,
+        "check_report",
+        lambda: {"status": "fail", "checks": [{"id": "browser", "status": "fail"}]},
+    )
+    assert app.main(["--health-check"]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "fail"

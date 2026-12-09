@@ -61,11 +61,15 @@ def test_parse_manifest_normalises_the_digest():
 
 def test_version_ordering():
     assert launcher.version_key("3.4.10") > launcher.version_key("3.4.9")
-    assert launcher.version_key("v3.4.8") == (3, 4, 8)
-    assert launcher.version_key(None) == (0,)
+    assert launcher.version_key("v3.4.8") == ((3, 4, 8), 1)
+    assert launcher.version_key(None) == ((0,), 1)
     assert launcher.is_newer("3.5.0", "3.4.8")
     assert not launcher.is_newer("3.4.8", "3.4.8")
     assert not launcher.is_newer("3.4.1", "3.4.8")
+    assert launcher.is_newer("3.6.0-beta.1", "3.5.0")
+    assert not launcher.is_newer("3.6.0-beta.1", "3.6.0")
+    assert launcher.is_newer("3.6.0", "3.6.0-beta.1")
+    assert launcher.is_newer("3.6.0-rc.1", "3.6.0-beta.2")
 
 
 def test_sha256_of_matches_hashlib(tmp_path):
@@ -332,7 +336,8 @@ def test_main_reports_an_error(monkeypatch, capsys):
 
     monkeypatch.setattr(launcher, "run", boom)
     assert launcher.main([]) == 1
-    assert "Mise à jour impossible" in capsys.readouterr().out
+    output = capsys.readouterr().out.lower()
+    assert "update failed" in output or "mise à jour impossible" in output
 
 
 def test_fetch_manifest_retries_transient_errors():
@@ -465,3 +470,203 @@ def test_check_for_update_propagates_failures(monkeypatch):
     monkeypatch.setattr(launcher, "fetch_manifest", boom)
     with pytest.raises(launcher.UpdateError, match="offline"):
         launcher.check_for_update()
+
+
+BETA = {
+    "version": "3.6.0-beta.1",
+    "macos_url": "https://github.com/o/r/releases/download/v3.6.0-beta.1/beta.dmg",
+    "sha256": "b" * 64,
+    "notes": "Beta build",
+}
+
+
+def test_manifest_accepts_beta_signing_flags_and_channel_selection():
+    parsed = launcher.parse_manifest(
+        dict(MANIFEST, beta=BETA, signed=True, notarized=True)
+    )
+    assert parsed["beta"]["version"] == "3.6.0-beta.1"
+    assert parsed["signed"] is True
+    assert parsed["notarized"] is True
+    assert launcher.select_release(parsed, "beta")["version"] == "3.6.0-beta.1"
+    assert launcher.select_release(parsed, "stable")["version"] == "3.5.0"
+    assert launcher.select_release(parsed, "nightly")["version"] == "3.5.0"
+    assert launcher.normalise_channel("BETA") == "beta"
+    assert launcher.normalise_channel("nightly") == "stable"
+
+
+def test_manifest_ignores_an_invalid_optional_beta_release():
+    broken_version = launcher.parse_manifest(dict(MANIFEST, beta=dict(BETA, version="beta")))
+    assert broken_version["beta"] is None
+    assert broken_version["version"] == "3.5.0"
+    broken_url = launcher.parse_manifest(dict(MANIFEST, beta=dict(BETA, macos_url="http://x")))
+    assert broken_url["beta"] is None
+    assert launcher.parse_manifest(dict(MANIFEST, beta=None))["beta"] is None
+
+
+def test_running_app_path_prefers_the_current_bundle(monkeypatch):
+    monkeypatch.setattr(launcher.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(
+        launcher.sys,
+        "executable",
+        "/Users/me/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot",
+    )
+    assert launcher.installed_app_path() == "/Users/me/Applications/OrbitAutoPilot.app"
+
+
+def test_beta_channel_checks_and_installs_the_beta_release(monkeypatch):
+    parsed = launcher.parse_manifest(dict(MANIFEST, beta=BETA))
+    monkeypatch.setattr(launcher, "fetch_manifest", lambda *a, **k: parsed)
+    assert launcher.check_for_update(current="3.5.0", channel="beta")["version"] == (
+        "3.6.0-beta.1"
+    )
+    assert launcher.check_for_update(current="3.5.0") is None
+
+
+def test_helper_script_keeps_a_rollback_copy():
+    target = "/Applications/OrbitAutoPilot.app"
+    script = launcher.build_helper_script("/tmp/staged/OrbitAutoPilot.app", target, 1)
+    assert f'rm -rf "{target}.previous"' in script
+    assert f'ditto "{target}" "{target}.previous"' in script
+    assert script.index("kill -0") < script.index("OrbitAutoPilot.app.previous")
+    assert ".previous" not in launcher.build_helper_script(
+        "/tmp/a.app", "/tmp/b.app", 1, backup=False
+    )
+
+
+def test_rollback_paths_and_scripts():
+    target = "/Applications/OrbitAutoPilot.app"
+    assert launcher.previous_app_path(target) == target + ".previous"
+    assert launcher.has_rollback(target, exists=lambda path: True) is True
+    assert launcher.has_rollback(target, exists=lambda path: False) is False
+
+    script = launcher.build_rollback_script(
+        target + ".previous", target, 4242
+    )
+    assert script.startswith("#!/bin/sh\n")
+    assert "kill -0 4242" in script
+    assert f'ditto "{target}.previous" "{target}"' in script
+    assert "xattr -dr com.apple.quarantine" in script
+    assert f'open "{target}"' in script
+    assert "open " not in launcher.build_rollback_script(
+        target + ".previous", target, 1, relaunch=False
+    )
+
+
+def test_rollback_refuses_without_a_saved_version():
+    with pytest.raises(launcher.UpdateError, match="aucune version"):
+        launcher.rollback(
+            target_app="/Applications/OrbitAutoPilot.app",
+            exists=lambda path: False,
+        )
+
+
+def test_rollback_spawns_a_detached_helper(tmp_path):
+    target = "/Applications/OrbitAutoPilot.app"
+    spawned = []
+
+    class Process:
+        pid = 99
+
+    path, _process = launcher.rollback(
+        target_app=target,
+        workdir=str(tmp_path),
+        exists=lambda candidate: candidate == target + ".previous",
+        spawn=lambda argv, **kwargs: spawned.append((argv, kwargs)) or Process(),
+    )
+    assert spawned[0][0] == ["/bin/sh", path]
+    assert spawned[0][1]["start_new_session"] is True
+    assert os.path.isfile(path)
+    assert 'ditto "/Applications/OrbitAutoPilot.app.previous"' in open(path, encoding="utf-8").read()
+
+
+WINDOWS_MANIFEST = {
+    "version": "3.5.0",
+    "windows_url": "https://github.com/o/r/releases/download/v3.5.0/OrbitAutoPilot-3.5.0-windows-x64.zip",
+    "sha256": DIGEST,
+}
+
+
+def test_parse_manifest_accepts_a_windows_only_release():
+    parsed = launcher.parse_manifest(dict(WINDOWS_MANIFEST))
+    assert parsed["windows_url"].endswith(".zip")
+    assert parsed["windows_sha256"] == DIGEST
+    assert parsed["macos_url"] == ""
+
+
+def test_parse_manifest_rejects_an_insecure_windows_url():
+    with pytest.raises(launcher.UpdateError, match="windows_url"):
+        launcher.parse_manifest(dict(WINDOWS_MANIFEST, windows_url="http://x/update.zip"))
+
+
+def test_artifact_for_selects_the_current_platform():
+    both = launcher.parse_manifest(
+        dict(MANIFEST, windows_url="https://x/a.zip", windows_sha256="b" * 64)
+    )
+    assert launcher.artifact_for(both, is_windows=False) == (both["macos_url"], DIGEST)
+    assert launcher.artifact_for(both, is_windows=True) == ("https://x/a.zip", "b" * 64)
+    with pytest.raises(launcher.UpdateError, match="windows_url"):
+        launcher.artifact_for(launcher.parse_manifest(dict(MANIFEST)), is_windows=True)
+
+
+def test_check_for_update_refuses_a_release_without_a_windows_artifact(monkeypatch):
+    parsed = launcher.parse_manifest(dict(MANIFEST))
+    monkeypatch.setattr(launcher, "fetch_manifest", lambda *a, **k: parsed)
+    with pytest.raises(launcher.UpdateError, match="windows_url"):
+        launcher.check_for_update(current="3.4.8", is_windows=True)
+
+
+def test_windows_helper_script_waits_and_keeps_a_rollback_copy(tmp_path):
+    script = launcher.build_windows_helper_script(
+        r"C:\tmp\OrbitAutoPilot.exe",
+        r"C:\Apps\OrbitAutoPilot.exe",
+        4242,
+        workdir=r"C:\tmp\orbit-update",
+    )
+    assert "Get-Process -Id 4242" in script
+    assert "Copy-Item -LiteralPath 'C:\\Apps\\OrbitAutoPilot.exe'" in script
+    assert "OrbitAutoPilot.exe.previous" in script
+    assert "Start-Process -FilePath 'C:\\Apps\\OrbitAutoPilot.exe'" in script
+    assert script.index("Get-Process") < script.index("Copy-Item")
+    assert "start_new_session" not in script
+    headless = launcher.build_windows_helper_script("a.exe", "b.exe", 1, relaunch=False)
+    assert "Start-Process" not in headless
+
+
+def test_stage_windows_zip_extracts_the_exe(tmp_path):
+    import zipfile
+
+    archive = tmp_path / "update.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("OrbitAutoPilot.exe", "binary")
+    staged = launcher.stage_archive(str(archive), str(tmp_path / "work"), is_windows=True)
+    assert staged.endswith("OrbitAutoPilot.exe")
+    assert os.path.isfile(staged)
+
+
+def test_apply_update_uses_powershell_on_windows(tmp_path):
+    spawned = []
+
+    class Process:
+        pid = 1
+
+    path, _process = launcher.apply_update(
+        "staged.exe",
+        "target.exe",
+        parent_pid=99,
+        workdir=str(tmp_path),
+        spawn=lambda argv, **kwargs: spawned.append((argv, kwargs)) or Process(),
+        is_windows=True,
+    )
+    assert spawned[0][0][0] == "powershell"
+    assert spawned[0][0][-1] == path
+    assert os.path.isfile(path)
+
+
+def test_default_manifest_url_uses_the_windows_source(monkeypatch):
+    monkeypatch.setenv("ORBIT_WINDOWS_MANIFEST_URL", "https://gist.example/manifest.json")
+    assert launcher.default_manifest_url(is_windows=True) == "https://gist.example/manifest.json"
+    assert launcher.default_manifest_url(is_windows=False).startswith("https://github.com/")
+    assert (
+        launcher.default_manifest_url(is_windows=True, override="https://example.com/m.json")
+        == "https://example.com/m.json"
+    )

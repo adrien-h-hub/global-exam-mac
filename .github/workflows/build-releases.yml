@@ -1,4 +1,4 @@
-name: Build macOS Releases
+name: Build macOS and Windows Releases
 
 on:
   workflow_dispatch:
@@ -154,9 +154,83 @@ jobs:
           path: OrbitAutoPilot-${{ matrix.arch }}.zip
           if-no-files-found: error
 
+  windows:
+    name: Build Windows exe
+    needs: tests
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --only-binary=cryptography -r requirements.txt "pyinstaller>=6.10,<7"
+
+      - name: Write ge_secrets.json for build
+        shell: bash
+        env:
+          GE_SECRETS_JSON: ${{ secrets.GE_SECRETS_JSON }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          import sys
+
+          raw = os.environ.get("GE_SECRETS_JSON", "").strip()
+          if not raw:
+              sys.exit("GE_SECRETS_JSON repository secret is not set")
+          try:
+              data = json.loads(raw)
+          except ValueError as exc:
+              sys.exit(f"GE_SECRETS_JSON is not valid JSON: {exc}")
+          missing = [key for key in ("SUPABASE_URL", "SUPABASE_KEY") if not data.get(key)]
+          if missing:
+              sys.exit(f"GE_SECRETS_JSON is missing: {', '.join(missing)}")
+          with open("ge_secrets.json", "w", encoding="utf-8") as handle:
+              json.dump(data, handle)
+          PY
+
+      # The unit suite runs in the Linux `tests` job. Windows-specific branches
+      # are covered there with injected platform flags; this job proves the real
+      # one-file exe imports, starts and reads its secrets.
+      - name: Build the one-file exe
+        run: python scripts/build_windows.py
+
+      - name: Smoke test the exe
+        shell: pwsh
+        run: |
+          & dist/OrbitAutoPilot.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & dist/OrbitAutoPilot.exe --diagnostics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Zip the exe
+        shell: pwsh
+        run: |
+          $version = (Get-Content client/VERSION -Raw).Trim()
+          Compress-Archive -Path dist/OrbitAutoPilot.exe `
+            -DestinationPath "dist/OrbitAutoPilot-$version-windows-x64.zip" -Force
+
+      - name: Upload the Windows exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/OrbitAutoPilot-*-windows-x64.zip
+          if-no-files-found: error
+
   universal:
     name: Universal2 DMG, signing and notarization
-    needs: build
+    needs:
+      - build
+      - windows
     runs-on: macos-15
 
     steps:
@@ -305,7 +379,12 @@ jobs:
           repository = os.environ["GITHUB_REPOSITORY"]
           tag = f"v{version}"
           digest = hashlib.sha256(open(dmg, "rb").read()).hexdigest()
-          notes = f"OrbitAutoPilot {version} (universal2)"
+          windows = __import__("glob").glob("artifacts/windows-exe/*.zip")
+          if not windows:
+              sys.exit("the Windows exe artifact is missing")
+          windows_zip = windows[0]
+          windows_digest = hashlib.sha256(open(windows_zip, "rb").read()).hexdigest()
+          notes = f"OrbitAutoPilot {version} (universal2 + Windows)"
           try:
               text = open("RELEASE_NOTES.md", encoding="utf-8").read()
               marker = f"## {version}"
@@ -320,6 +399,11 @@ jobs:
               "macos_url": f"https://github.com/{repository}/releases/download/{tag}/{os.path.basename(dmg)}",
               "sha256": digest,
               "min_macos": "11.0",
+              "windows_url": f"https://github.com/{repository}/releases/download/{tag}/{os.path.basename(windows_zip)}",
+              "windows_sha256": windows_digest,
+              "min_windows": "10",
+              "signed": os.environ.get("SIGNED") == "true",
+              "notarized": os.environ.get("NOTARIZED") == "true",
               "notes": notes,
           }
           with open("dist/manifest.json", "w", encoding="utf-8") as handle:
@@ -329,6 +413,8 @@ jobs:
         env:
           VERSION: ${{ steps.dmg.outputs.version }}
           DMG: ${{ steps.dmg.outputs.path }}
+          SIGNED: ${{ steps.signing.outputs.enabled }}
+          NOTARIZED: ${{ steps.signing.outputs.enabled }}
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
@@ -449,6 +535,12 @@ jobs:
           name: macos-universal2
           path: downloaded
 
+      - name: Download the Windows exe
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-exe
+          path: downloaded/windows
+
       # Only publish after both macOS smoke jobs pass, so a broken DMG never
       # becomes the release that every installed client downloads.
       - name: Publish release assets
@@ -464,7 +556,9 @@ jobs:
           fi
           DMG="$(find downloaded -name 'OrbitAutoPilot-*.dmg' -print -quit)"
           MANIFEST="downloaded/manifest.json"
+          WINDOWS_ZIP="$(find downloaded/windows -name 'OrbitAutoPilot-*-windows-x64.zip' -print -quit)"
           test -n "$DMG" || { echo "::error::no DMG in the verified artifact"; exit 1; }
+          test -n "$WINDOWS_ZIP" || { echo "::error::no Windows zip in the verified artifact"; exit 1; }
           test -f "$MANIFEST" || { echo "::error::no manifest in the verified artifact"; exit 1; }
           NOTES="$RUNNER_TEMP/release-notes.md"
           python3 - "$VERSION" > "$NOTES" <<'PY'
@@ -486,5 +580,33 @@ jobs:
           fi
           gh release upload "$TAG" \
             "$DMG" \
+            "$WINDOWS_ZIP" \
             "$MANIFEST" \
             --clobber
+
+      - name: Refresh the Windows update Gist (optional)
+        env:
+          GIST_ID: ${{ secrets.WINDOWS_GIST_ID }}
+          GIST_TOKEN: ${{ secrets.WINDOWS_GIST_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GIST_ID:-}" ] || [ -z "${GIST_TOKEN:-}" ]; then
+            echo "::notice::WINDOWS_GIST_ID / WINDOWS_GIST_TOKEN absent; skipping Gist refresh."
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json
+          import pathlib
+
+          manifest = json.loads(
+              pathlib.Path("downloaded/manifest.json").read_text(encoding="utf-8")
+          )
+          payload = {"files": {"manifest.json": {"content": json.dumps(manifest, indent=2)}}}
+          pathlib.Path("gist-payload.json").write_text(json.dumps(payload), encoding="utf-8")
+          PY
+          curl -fsS -X PATCH \
+            -H "Authorization: Bearer $GIST_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/gists/$GIST_ID" \
+            --data-binary @gist-payload.json > /dev/null
+          echo "Windows Gist manifest refreshed."
