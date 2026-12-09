@@ -256,6 +256,9 @@ def test_restart_engine_keeps_the_resume_intent_of_a_running_batch():
         def _restart_if_idle(self):
             raise AssertionError("the live engine must handle the restart")
 
+        def _sync_action_buttons(self):
+            pass
+
     dashboard = FakeDashboard()
     app.GlobalExamDashboard.restart_engine(dashboard)
 
@@ -287,6 +290,9 @@ def test_engine_ready_starts_a_batch_flagged_for_auto_resume():
             self.badges = []
 
         def _reset_restart_button(self):
+            pass
+
+        def _sync_action_buttons(self):
             pass
 
         def set_badge(self, *args):
