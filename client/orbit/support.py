@@ -142,24 +142,29 @@ def gather_diagnostics(
         for name, count in selector_health.items()
     }
     last_error = str(probes.get("last_engine_error") or "").strip()[:300]
-    if not last_error:
-        # The in-memory error is gone after an app restart; read the durable copy
-        # the engine writes when it stops, so the support bundle still explains it.
-        try:
-            from .engine import read_engine_error
+    # The in-memory error is gone after an app restart; read the durable copy
+    # the engine writes when it stops, so the support bundle still explains it.
+    stored = {}
+    try:
+        from .engine import read_engine_error
 
-            stored = read_engine_error() or {}
-            last_error = str(stored.get("message") or "").strip()[:300]
-            stored_error = {
-                "when": str(stored.get("timestamp") or "")[:40],
-                "type": str(stored.get("type") or "")[:40],
-            }
-        except Exception:
-            stored_error = {}
-    else:
-        stored_error = {}
-    if not isinstance(stored_error, dict):
-        stored_error = {}
+        stored = read_engine_error() or {}
+    except Exception:
+        stored = {}
+    if not isinstance(stored, dict):
+        stored = {}
+    if not last_error:
+        last_error = str(stored.get("message") or "").strip()[:300]
+    stored_error = {
+        "when": str(stored.get("timestamp") or "")[:40],
+        "type": str(stored.get("type") or "")[:40],
+    }
+    stored_selectors = stored.get("selector_report")
+    if not selector_health and isinstance(stored_selectors, dict):
+        selector_health = {
+            str(name)[:40]: max(0, int(count or 0))
+            for name, count in stored_selectors.items()
+        }
 
     report = {
         "generated_at": now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -203,6 +208,9 @@ def gather_diagnostics(
             "last_error": redact_home(last_error),
             "last_error_when": stored_error.get("when", ""),
             "last_error_type": stored_error.get("type", ""),
+            "last_error_traceback": redact_home(
+                str(stored.get("traceback") or "")
+            )[:4000],
         },
     }
     return report

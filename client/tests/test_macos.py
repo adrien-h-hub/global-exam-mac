@@ -21,6 +21,7 @@ def test_non_mac_bindings_use_control_keys():
     assert bindings["<Control-v>"] == "<<Paste>>"
     assert bindings["<Control-x>"] == "<<Cut>>"
     assert bindings["<Control-a>"] == "<<SelectAll>>"
+    assert bindings["<Control-q>"] is None
     assert "<Command-q>" not in bindings
 
 

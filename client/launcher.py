@@ -11,6 +11,7 @@ on Windows) so a running app can replace itself.
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -95,6 +96,30 @@ def version_key(value):
 
 def is_newer(remote, local):
     return version_key(remote) > version_key(local)
+
+
+def _version_tuple(value):
+    match = re.match(r"^\s*(\d+)(?:\.(\d+))?", str(value or ""))
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2) or 0))
+
+
+def ensure_windows_supported(release, is_windows=None, windows_version=None):
+    """Refuse a Windows build that needs a newer Windows release."""
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    if not is_windows:
+        return
+    minimum = _version_tuple((release or {}).get("min_windows"))
+    if not minimum:
+        return
+    current_text = platform.release() if windows_version is None else windows_version
+    current = _version_tuple(current_text)
+    if current and current < minimum:
+        raise UpdateError(
+            f"cette version demande Windows {(release or {}).get('min_windows')} "
+            f"ou plus récent (ordinateur : Windows {current_text})."
+        )
 
 
 def normalise_channel(value):
@@ -321,6 +346,7 @@ def check_for_update(
     sleep=time.sleep,
     channel="stable",
     is_windows=None,
+    windows_version=None,
 ):
     """Return the release for a channel when it is newer, else ``None``.
 
@@ -334,6 +360,7 @@ def check_for_update(
     local = current_version() if current is None else current
     if not is_newer(release.get("version", ""), local):
         return None
+    ensure_windows_supported(release, is_windows=is_windows, windows_version=windows_version)
     artifact_for(release, is_windows=is_windows)
     return release
 
@@ -455,6 +482,38 @@ def _powershell_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def _powershell_unlock_function():
+    """PowerShell helper that waits until Windows releases an executable file."""
+    return [
+        "function Wait-OrbitFileUnlocked {",
+        "  param([string]$Path, [int]$Seconds = 60)",
+        "  $deadline = (Get-Date).AddSeconds($Seconds)",
+        "  while ((Get-Date) -lt $deadline) {",
+        "    if (-not (Test-Path -LiteralPath $Path)) { return }",
+        "    try {",
+        "      $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, "
+        "[System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)",
+        "      $stream.Close()",
+        "      return",
+        "    } catch { Start-Sleep -Milliseconds 500 }",
+        "  }",
+        "}",
+    ]
+
+
+def _powershell_copy_retry(source, target, attempts=60):
+    """PowerShell lines that retry a copy while the one-file bootloader exits."""
+    return [
+        "$copied = $false",
+        f"for ($attempt = 0; $attempt -lt {int(attempts)} -and -not $copied; $attempt++) {{",
+        "  try {",
+        f"    Copy-Item -LiteralPath {source} -Destination {target} -Force -ErrorAction Stop",
+        "    $copied = $true",
+        "  } catch { Start-Sleep -Seconds 1 }",
+        "}",
+    ]
+
+
 def build_windows_helper_script(
     source_exe,
     target_exe,
@@ -465,31 +524,36 @@ def build_windows_helper_script(
 ):
     """PowerShell script that replaces the exe after the current process exits.
 
-    Windows cannot overwrite a running executable, so the helper waits for the
-    parent PID and only then copies the new file and starts it again.
+    A PyInstaller one-file app is a bootloader parent plus a Python child. The
+    child PID exits first, but the bootloader can still hold the exe open. Wait
+    for the file lock, retry the copy, and relaunch the current exe if the swap
+    still fails, so an update never leaves the user with a closed app.
     """
     source = _powershell_quote(source_exe)
     target = _powershell_quote(target_exe)
     previous = _powershell_quote(previous_app_path(target_exe))
-    lines = [
-        "$ErrorActionPreference = 'Stop'",
+    lines = ["$ErrorActionPreference = 'Stop'"]
+    lines += _powershell_unlock_function()
+    lines += [
         f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
         "{ Start-Sleep -Seconds 1 }",
-        "Start-Sleep -Seconds 1",
+        f"Wait-OrbitFileUnlocked -Path {target} -Seconds 60",
     ]
     if backup:
         lines.append(
-            "if (Test-Path -LiteralPath "
-            + target
-            + ") { Copy-Item -LiteralPath "
-            + target
-            + " -Destination "
-            + previous
-            + " -Force }"
+            f"if (Test-Path -LiteralPath {target}) {{ try {{ Copy-Item -LiteralPath "
+            f"{target} -Destination {previous} -Force -ErrorAction Stop }} catch {{ }} }}"
         )
-    lines.append(
-        f"Copy-Item -LiteralPath {source} -Destination {target} -Force"
-    )
+    lines += _powershell_copy_retry(source, target)
+    lines += ["if (-not $copied) {"]
+    if backup:
+        lines.append(
+            f"  if (Test-Path -LiteralPath {previous}) {{ try {{ Copy-Item -LiteralPath "
+            f"{previous} -Destination {target} -Force -ErrorAction Stop }} catch {{ }} }}"
+        )
+    if relaunch:
+        lines.append(f"  Start-Process -FilePath {target}")
+    lines += ["  exit 1", "}"]
     if relaunch:
         lines.append(f"Start-Process -FilePath {target}")
     if workdir:
@@ -514,13 +578,18 @@ def build_windows_rollback_script(backup_exe, target_exe, parent_pid, relaunch=T
     """PowerShell script that restores the saved previous exe."""
     backup = _powershell_quote(backup_exe)
     target = _powershell_quote(target_exe)
-    lines = [
-        "$ErrorActionPreference = 'Stop'",
+    lines = ["$ErrorActionPreference = 'Stop'"]
+    lines += _powershell_unlock_function()
+    lines += [
         f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
         "{ Start-Sleep -Seconds 1 }",
-        "Start-Sleep -Seconds 1",
-        f"Copy-Item -LiteralPath {backup} -Destination {target} -Force",
+        f"Wait-OrbitFileUnlocked -Path {target} -Seconds 60",
     ]
+    lines += _powershell_copy_retry(backup, target)
+    lines += ["if (-not $copied) {"]
+    if relaunch:
+        lines.append(f"  Start-Process -FilePath {target}")
+    lines += ["  exit 1", "}"]
     if relaunch:
         lines.append(f"Start-Process -FilePath {target}")
     return "\r\n".join(lines) + "\r\n"
@@ -696,6 +765,7 @@ def run(
     progress=None,
     channel="stable",
     is_windows=None,
+    windows_version=None,
 ):
     """Download, verify and apply the channel release. Returns what was applied."""
     is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
@@ -705,6 +775,7 @@ def run(
         raise UpdateError(
             f"aucune mise à jour disponible (installée {current_version()}, publiée {release.get('version', '')})."
         )
+    ensure_windows_supported(release, is_windows=is_windows, windows_version=windows_version)
     url, digest = artifact_for(release, is_windows=is_windows)
 
     workdir = workdir or tempfile.mkdtemp(prefix="orbit-update-")

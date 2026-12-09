@@ -198,11 +198,11 @@ Voir [CONTRACTS.md](CONTRACTS.md) et [.github/workflows/build-releases.yml](.git
 4. Lancez `OrbitAutoPilot.exe`. Si SmartScreen apparaît, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
 5. Connectez-vous, connectez-vous manuellement à GlobalExam, puis cliquez sur **DÉMARRER**.
 
-La version Windows n’est pas signée. Le programme de mise à jour garde l’ancien exe sous `OrbitAutoPilot.exe.previous` et peut y revenir.
+La version Windows n’est pas signée. Le programme de mise à jour garde l’ancien exe sous `OrbitAutoPilot.exe.previous`, et **Mises à jour → Revenir à la version précédente** le restaure.
 
 ### Étape 4 — Garder l’application à jour
 
-Ouvrez l’application et cliquez sur **Check Updates** dans la barre du haut. Le tableau de bord affiche la progression du téléchargement et les notes de version. Le programme de mise à jour télécharge en HTTPS, vérifie l’empreinte SHA-256, puis remplace l’application installée. Sous Windows, l’assistant attend la fermeture de l’exe, garde une copie de retour arrière et relance le nouvel exe.
+Ouvrez l’application et cliquez sur **Check Updates** dans la barre du haut. Le tableau de bord affiche la progression du téléchargement et les notes de version. Le programme de mise à jour télécharge en HTTPS, vérifie l’empreinte SHA-256, puis remplace l’application installée. Sous Windows, l’assistant attend que l’exe et son chargeur libèrent le fichier, garde une copie de retour arrière et relance le nouvel exe.
 
 Vous pouvez aussi lancer la vérification sans ouvrir la fenêtre :
 
@@ -225,7 +225,7 @@ Saisissez les trois valeurs fournies par le propriétaire de l’application :
 | --- | --- |
 | Username | Le nom du compte de l’application. Ce n’est pas votre adresse GlobalExam. |
 | Password | Le mot de passe du compte de l’application. |
-| Licence key | La clé liée à ce Mac. Une licence correspond à un Mac. |
+| Licence key | La clé liée à cet ordinateur. Une licence correspond à un ordinateur. |
 
 L’application vérifie la licence auprès de son service. Sous macOS, elle stocke le nom d’utilisateur et la clé de licence dans le Trousseau d’accès et garde une copie chiffrée `session.bin` synchronisée. Sous Windows, elle utilise uniquement le fichier `session.bin` chiffré. Ces données restent sur cet ordinateur. Elle ne stocke pas le mot de passe de l’application.
 
@@ -338,7 +338,7 @@ Le manifeste contient :
 
 Un objet `beta` facultatif, avec les mêmes champs, publie une préversion. **Préférences** permet de choisir le canal Stable ou Bêta ; le canal Bêta revient à Stable si le manifeste ne contient pas d’entrée bêta.
 
-Le programme de mise à jour refuse un manifeste sans HTTPS, sans version valide ou sans empreinte SHA-256 de 64 caractères. Il télécharge le DMG, vérifie l’empreinte, extrait l’application et lance un assistant détaché. Cet assistant garde le bundle actuel sous `OrbitAutoPilot.app.previous`, remplace le bundle installé, retire l’attribut de quarantaine de la nouvelle copie et la relance. Si la nouvelle version pose problème, **Revenir à la version précédente** restaure la copie sans téléchargement.
+Le programme de mise à jour refuse un manifeste sans HTTPS, sans version valide ou sans empreinte SHA-256 de 64 caractères. Il télécharge l’artefact de la plateforme (DMG sous macOS, ZIP sous Windows), vérifie l’empreinte, l’extrait et lance un assistant détaché. Cet assistant garde le bundle actuel sous `OrbitAutoPilot.app.previous`, remplace le bundle installé, retire l’attribut de quarantaine de la nouvelle copie et la relance. Si la nouvelle version pose problème, **Revenir à la version précédente** restaure la copie sans téléchargement.
 
 Si la mise à jour échoue, l’application installée reste utilisable. Consultez le journal ou exportez une archive de diagnostic.
 
@@ -348,7 +348,7 @@ Les utilisateurs Windows peuvent garder un manifeste séparé, par exemple un Gi
 
 Le workflow de publication actualise ce Gist automatiquement si les secrets `WINDOWS_GIST_ID` et `WINDOWS_GIST_TOKEN` existent. Sans eux, mettez le Gist à jour vous-même.
 
-Un manifeste Windows a besoin de `windows_url` et `windows_sha256` (ou d’un `sha256` commun). Un manifeste réservé à macOS fait dire à Windows qu’aucune version Windows n’est disponible.
+Un manifeste Windows a besoin de `windows_url` et `windows_sha256` (ou d’un `sha256` commun). Un manifeste réservé à macOS fait dire à Windows qu’aucune version Windows n’est disponible. Le champ facultatif `min_windows` (par exemple `"10"`) fait refuser une version qui exige un Windows plus récent.
 
 Pour le développement, vous pouvez remplacer l’URL du manifeste :
 
@@ -856,9 +856,9 @@ Non. Elle stocke le nom d’utilisateur et la clé de licence dans le Trousseau 
 </details>
 
 <details>
-<summary><strong>Puis-je utiliser une licence sur deux Mac ?</strong></summary>
+<summary><strong>Puis-je utiliser une licence sur deux ordinateurs ?</strong></summary>
 
-Non. La licence est liée à un identifiant matériel. Déplacer l’application sur un autre Mac ne déplace pas la licence. Contactez le propriétaire de l’application si vous avez besoin d’un transfert.
+Non. La licence est liée à un identifiant matériel. Déplacer l’application sur un autre ordinateur ne déplace pas la licence. Contactez le propriétaire de l’application si vous avez besoin d’un transfert.
 
 </details>
 

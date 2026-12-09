@@ -224,6 +224,39 @@ def test_engine_selector_health_is_reported_without_exam_content():
     assert len(report["engine"]["last_error"]) == 300
 
 
+def test_support_reads_the_persisted_traceback_and_selector_health(monkeypatch, tmp_path):
+    from client.orbit import engine
+
+    path = tmp_path / "engine_error.json"
+    try:
+        raise RuntimeError("boom")
+    except RuntimeError as exc:
+        engine.write_engine_error(
+            exc,
+            path=str(path),
+            context={"selector_report": {"app": 2, "answers": 0}},
+        )
+    monkeypatch.setattr(engine, "ENGINE_ERROR_PATH", str(path))
+    report = support.gather_diagnostics(
+        is_mac=False,
+        probes={
+            "browsers": [],
+            "chromium": False,
+            "keychain": False,
+            "hwid": HWID,
+            "session_file": False,
+            "appearance": "dark",
+        },
+        data_dir=str(tmp_path),
+        log_path=str(tmp_path / "none.log"),
+    )
+    assert report["engine"]["last_error"] == "boom"
+    assert report["engine"]["last_error_type"] == "RuntimeError"
+    assert "Traceback" in report["engine"]["last_error_traceback"]
+    assert report["engine"]["selector_health"] == {"app": 2, "answers": 0}
+    assert report["engine"]["missing_selectors"] == ["answers"]
+
+
 def test_engine_probes_accept_bad_values_without_raising():
     report = support.gather_diagnostics(
         is_mac=False,

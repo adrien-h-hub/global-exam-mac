@@ -82,9 +82,11 @@ built from the two per-architecture PyInstaller bundles and merged with `lipo`.
 
 On Windows the flow is the same until staging: the ZIP is extracted with
 `zipfile`, then a detached PowerShell helper (`apply-update.ps1`) waits for the
-parent PID, copies `OrbitAutoPilot.exe` to `OrbitAutoPilot.exe.previous`, copies
-the staged exe into place, starts it and removes the temporary directory. The exe
-must live in a writable folder, not in `Program Files` or inside the ZIP.
+parent PID, waits for the one-file bootloader to release the exe file, copies
+`OrbitAutoPilot.exe` to `OrbitAutoPilot.exe.previous`, retries the copy, starts
+the new exe and removes the temporary directory. If the copy still fails, it
+starts the current exe again. The exe must live in a writable folder, not in
+`Program Files` or inside the ZIP.
 
 Because the helper runs detached, an update can replace an app bundle that lives
 in `/Applications` (or the per-user `~/Applications` fallback), or a Windows exe
@@ -95,21 +97,22 @@ that is still running, after the process exits.
 `OrbitAutoPilot.app.previous` is kept beside the installed bundle on macOS.
 On Windows the saved file is `OrbitAutoPilot.exe.previous`. The dashboard menu
 item **Roll Back to Previous Version** writes a detached helper that waits for
-the app to exit, restores the saved copy and relaunches it. A rollback needs no
-network and no manifest.
+the app and the file lock, restores the saved copy and relaunches it. A rollback
+needs no network and no manifest.
 
 ## Release verification
 
-Three layers check a build, from cheapest to most realistic:
+Four layers check a build, from cheapest to most realistic:
 
 | Command | What it proves |
 | --- | --- |
 | `python -m pytest client/tests -q` | Unit tests plus `client/tests/test_macos_e2e_simulation.py`, which runs the real client code against executable `ioreg`/`security`/`hdiutil`/`ditto` shims, a TLS manifest server and a full update cycle. Windows-specific branches are covered by platform-parameterized tests. |
 | `<app>/Contents/MacOS/OrbitAutoPilot --self-test` (macOS) or `dist\OrbitAutoPilot.exe --self-test` (Windows) | The bundle imports its dependencies and can read its bundled secrets. |
+| `python scripts/verify_windows_helper.py` (Windows) | Locks a temporary exe, runs the generated PowerShell helper, and checks the swap plus rollback on a real Windows file system. |
 | `<app>/Contents/MacOS/OrbitAutoPilot --smoke-test [--smoke-report <path>]` | Real machine checks: platform UUID, Keychain session round trip, Chromium cache, Tk, `Info.plist` version and icon, updater contract. Exits non-zero when a check fails. |
 
 The workflow's `windows` job builds the one-file exe, runs `--self-test` and
-`--diagnostics` on a real Windows runner, and uploads
+`--diagnostics`, exercises the update helper, and uploads
 `OrbitAutoPilot-<version>-windows-x64.zip`. The universal job adds its digest to
 `manifest.json`, and the release job publishes the ZIP with the DMG. If the
 `WINDOWS_GIST_ID` and `WINDOWS_GIST_TOKEN` secrets exist, the release job also

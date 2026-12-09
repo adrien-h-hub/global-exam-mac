@@ -212,6 +212,12 @@ jobs:
           & dist/OrbitAutoPilot.exe --diagnostics
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Exercise the Windows update helper
+        shell: pwsh
+        run: |
+          python scripts/verify_windows_helper.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Zip the exe
         shell: pwsh
         run: |

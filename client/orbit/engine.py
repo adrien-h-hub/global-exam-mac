@@ -1223,7 +1223,11 @@ class BotController:
                 first_line = message.strip().splitlines()[0] if message.strip() else err.__class__.__name__
                 self.log(f"[WARNING] {label} unavailable: {first_line[:160]}")
 
-        if missing_engine and allow_install:
+        # A detected browser can still fail to start (policy, a broken install,
+        # a locked profile). Install the bundled Chromium as a second path
+        # instead of leaving Setup stuck on "browser detected".
+        if allow_install and (missing_engine or not chromium_ready):
+            self.log("[SETUP] Trying Playwright Chromium as a fallback...")
             if await asyncio.to_thread(install_playwright_chromium, self.log):
                 return await self._launch_browser_context(playwright, browser_args, allow_install=False)
 

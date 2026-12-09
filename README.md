@@ -99,6 +99,8 @@ macOS uses Keychain plus an encrypted session file. Windows uses the encrypted s
 <a id="installation"></a>
 ## Installation
 
+**Windows 10/11?** Go directly to [Windows installation](#windows-installation). The steps below are for macOS.
+
 ### Step 1 — Download the verified release
 
 Open the [latest release](https://github.com/adrien-h-hub/global-exam-mac/releases/latest).
@@ -198,16 +200,22 @@ See [CONTRACTS.md](CONTRACTS.md) and [.github/workflows/build-releases.yml](.git
 4. Run `OrbitAutoPilot.exe`. If SmartScreen appears, click **More info** then **Run anyway**.
 5. Sign in, log in to GlobalExam manually, then click **START BOT**.
 
-The Windows build is unsigned. The updater keeps the previous exe as `OrbitAutoPilot.exe.previous` and can roll back to it.
+The Windows build is unsigned. The updater keeps the previous exe as `OrbitAutoPilot.exe.previous`, and **Updates → Roll Back to Previous Version** restores it.
 
 ### Step 4 — Keep the app up to date
 
-Open the app and click **Check Updates** in the top bar. The dashboard shows download progress and the release notes. The updater downloads over HTTPS, checks the SHA-256 digest and then replaces the installed app. On Windows, the helper waits for the exe to exit, keeps a rollback copy and starts the new exe.
+Open the app and click **Check Updates** in the top bar. The dashboard shows download progress and the release notes. The updater downloads over HTTPS, checks the SHA-256 digest and then replaces the installed app. On Windows, the helper waits for the one-file exe and its bootloader to release the file, keeps a rollback copy and starts the new exe.
 
 You can also run the check without opening the window:
 
 ```bash
 /Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --check-update
+```
+
+On Windows:
+
+```bat
+OrbitAutoPilot.exe --check-update
 ```
 
 <p align="right"><a href="#contents">Back to contents</a></p>
@@ -225,7 +233,7 @@ Enter the three values from your app owner:
 | --- | --- |
 | Username | Your app account name. This is not your GlobalExam email. |
 | Password | Your app account password. |
-| Licence key | The key bound to this Mac. One licence is for one Mac. |
+| Licence key | The key bound to this computer. One licence is for one computer. |
 
 The app verifies the licence with its licence service. On macOS it stores the app username and licence key in the Keychain and keeps an encrypted `session.bin` copy in sync. On Windows it uses the encrypted `session.bin` file. Both stay on this computer. It does not save your app password.
 
@@ -338,7 +346,7 @@ The manifest contains:
 
 An optional `beta` object with the same fields publishes a prerelease. **Preferences** lets you choose the Stable or Beta channel; Beta falls back to Stable when the manifest has no beta entry.
 
-The updater refuses a manifest without HTTPS, a valid version or a 64-character SHA-256 digest. It downloads the DMG, verifies the digest, extracts the app and starts a detached helper. The helper keeps the current bundle as `OrbitAutoPilot.app.previous`, replaces the installed bundle, clears the quarantine attribute on the new copy and relaunches it. If the new version has a problem, **Roll Back to Previous Version** restores the saved copy without a download.
+The updater refuses a manifest without HTTPS, a valid version or a 64-character SHA-256 digest. It downloads the artifact for this platform (DMG on macOS, ZIP on Windows), verifies the digest, extracts it and starts a detached helper. The helper keeps the current bundle as `OrbitAutoPilot.app.previous`, replaces the installed bundle, clears the quarantine attribute on the new copy and relaunches it. If the new version has a problem, **Roll Back to Previous Version** restores the saved copy without a download.
 
 If the update fails, the installed app stays usable. Read the log or export a support bundle.
 
@@ -354,7 +362,7 @@ You can also set it for a source run or a terminal check:
 export ORBIT_WINDOWS_MANIFEST_URL="https://gist.githubusercontent.com/you/abc/raw/manifest.json"
 ```
 
-A Windows manifest needs `windows_url` and `windows_sha256` (or a shared `sha256`). A macOS-only manifest makes Windows report that no Windows build is available.
+A Windows manifest needs `windows_url` and `windows_sha256` (or a shared `sha256`). A macOS-only manifest makes Windows report that no Windows build is available. The optional `min_windows` field (for example `"10"`) makes the updater refuse a build that needs a newer Windows release.
 
 For development, you can override the manifest URL on any platform:
 
@@ -874,9 +882,9 @@ No. It stores the app username and licence key in the Keychain and keeps an encr
 </details>
 
 <details>
-<summary><strong>Can I use one licence on two Macs?</strong></summary>
+<summary><strong>Can I use one licence on two computers?</strong></summary>
 
-No. The licence is bound to one hardware identifier. Moving the app to another Mac does not move the licence. Contact the app owner if you need a transfer.
+No. The licence is bound to one hardware identifier. Moving the app to another computer does not move the licence. Contact the app owner if you need a transfer.
 
 </details>
 

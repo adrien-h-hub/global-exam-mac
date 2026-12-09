@@ -307,6 +307,12 @@ def test_menu_adds_setup_history_preferences_and_automation_commands():
     assert items["Batch History…"]["accelerator"] == "⌘Y"
     assert items["Start / Resume"]["accelerator"] == "⌘R"
 
+    windows = ui.menu_spec("OrbitAutoPilot", "3.5.0", is_mac=False, language="en")
+    windows_commands = {
+        item.get("command") for section in windows for item in section["items"]
+    }
+    assert "rollback" in windows_commands
+
 
 def test_menu_is_localised_in_french():
     spec = ui.menu_spec("OrbitAutoPilot", "3.5.0", is_mac=True, language="fr")

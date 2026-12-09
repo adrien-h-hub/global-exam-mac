@@ -407,6 +407,7 @@ def menu_spec(app_name, version="", is_mac=True, language="en"):
                 "items": [
                     {"label": tr("menu.check_updates"), "command": "check-updates"},
                     {"label": tr("menu.restart"), "command": "restart-engine"},
+                    {"label": tr("rollback.menu"), "command": "rollback"},
                     {"separator": True},
                     {"label": tr("menu.about", app=app_name, version=version).strip(), "command": "about"},
                 ],

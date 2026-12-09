@@ -623,12 +623,30 @@ def test_windows_helper_script_waits_and_keeps_a_rollback_copy(tmp_path):
         workdir=r"C:\tmp\orbit-update",
     )
     assert "Get-Process -Id 4242" in script
+    assert "Wait-OrbitFileUnlocked" in script
+    assert "[System.IO.FileShare]::None" in script
     assert "Copy-Item -LiteralPath 'C:\\Apps\\OrbitAutoPilot.exe'" in script
     assert "OrbitAutoPilot.exe.previous" in script
     assert "Start-Process -FilePath 'C:\\Apps\\OrbitAutoPilot.exe'" in script
-    assert script.index("Get-Process") < script.index("Copy-Item")
+    assert "for ($attempt = 0; $attempt -lt 60" in script
+    assert "if (-not $copied)" in script
     assert "start_new_session" not in script
+    assert script.index("Get-Process") < script.index("Copy-Item")
+    assert script.index("Wait-OrbitFileUnlocked -Path") < script.index("Copy-Item")
     headless = launcher.build_windows_helper_script("a.exe", "b.exe", 1, relaunch=False)
+    assert "Start-Process" not in headless
+
+
+def test_windows_rollback_waits_for_the_file_lock_and_retries():
+    script = launcher.build_windows_rollback_script(
+        r"C:\Apps\OrbitAutoPilot.exe.previous", r"C:\Apps\OrbitAutoPilot.exe", 7
+    )
+    assert "Get-Process -Id 7" in script
+    assert "Wait-OrbitFileUnlocked -Path 'C:\\Apps\\OrbitAutoPilot.exe'" in script
+    assert "Copy-Item -LiteralPath 'C:\\Apps\\OrbitAutoPilot.exe.previous'" in script
+    assert "Start-Process -FilePath 'C:\\Apps\\OrbitAutoPilot.exe'" in script
+    assert "start_new_session" not in script
+    headless = launcher.build_windows_rollback_script("a.exe", "b.exe", 1, relaunch=False)
     assert "Start-Process" not in headless
 
 
@@ -660,6 +678,19 @@ def test_apply_update_uses_powershell_on_windows(tmp_path):
     assert spawned[0][0][0] == "powershell"
     assert spawned[0][0][-1] == path
     assert os.path.isfile(path)
+
+
+def test_min_windows_is_enforced(monkeypatch):
+    parsed = launcher.parse_manifest(dict(WINDOWS_MANIFEST, min_windows="10"))
+    monkeypatch.setattr(launcher, "fetch_manifest", lambda *a, **k: parsed)
+    with pytest.raises(launcher.UpdateError, match="Windows 10"):
+        launcher.check_for_update(
+            current="3.4.8", is_windows=True, windows_version="8.1"
+        )
+    release = launcher.check_for_update(
+        current="3.4.8", is_windows=True, windows_version="10"
+    )
+    assert release["version"] == "3.5.0"
 
 
 def test_default_manifest_url_uses_the_windows_source(monkeypatch):
