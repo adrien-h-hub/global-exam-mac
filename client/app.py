@@ -190,11 +190,13 @@ class StatusBadge:
 class LoginWindow(ctk.CTk):
     def __init__(self, supabase_url, supabase_key, hwids=None, session=None, version=CURRENT_VERSION):
         super().__init__()
+        self.appearance = ui.detect_appearance(is_mac=IS_MAC)
         self.title(i18n.t("login.window_title", version=version))
         self.geometry(
             ui.center_geometry(380, 440, self.winfo_screenwidth(), self.winfo_screenheight())
         )
-        self.resizable(False, False)
+        self.resizable(True, True)
+        self.minsize(380, 440)
 
         self.authenticated = False
         self.authorized_email = ""
@@ -226,7 +228,14 @@ class LoginWindow(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _build_ui(self):
-        container = ctk.CTkFrame(self, corner_radius=12)
+        style = ui.card_style(self.appearance)
+        container = ctk.CTkFrame(
+            self,
+            corner_radius=14,
+            border_width=1,
+            fg_color=style["surface"],
+            border_color=style["border"],
+        )
         container.pack(fill="both", expand=True, padx=25, pady=25)
 
         ctk.CTkLabel(
@@ -260,7 +269,15 @@ class LoginWindow(ctk.CTk):
             self.pass_entry, i18n.t("login.password"), i18n.t("login.a11y_password")
         )
 
-        self.eye_btn = ctk.CTkButton(pass_row, text="👁", width=40, height=40, command=self.toggle_password_visibility)
+        self.eye_btn = ctk.CTkButton(
+            pass_row,
+            text=i18n.t("login.show_short"),
+            width=68,
+            height=40,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self.toggle_password_visibility,
+            **ui.button_style("secondary", self.appearance),
+        )
         self.eye_btn.pack(side="right")
         ui.describe_widget(
             self.eye_btn, i18n.t("login.show_password"), i18n.t("login.a11y_password")
@@ -276,26 +293,45 @@ class LoginWindow(ctk.CTk):
         if saved_key:
             self.key_entry.insert(0, saved_key)
 
-        self.login_btn = ctk.CTkButton(container, text=i18n.t("login.authenticate"), height=40, font=ctk.CTkFont(weight="bold"), command=self.verify_license)
+        self.login_btn = ctk.CTkButton(
+            container,
+            text=i18n.t("login.authenticate"),
+            height=40,
+            font=ctk.CTkFont(weight="bold"),
+            command=self.verify_license,
+            **ui.button_style("primary", self.appearance),
+        )
         self.login_btn.pack(fill="x", padx=30, pady=(0, 15))
         ui.describe_widget(
             self.login_btn, i18n.t("login.authenticate"), i18n.t("login.a11y_submit")
         )
 
-        self.error_lbl = ctk.CTkLabel(container, text="", text_color="#EF4444", font=ctk.CTkFont(size=12))
-        self.error_lbl.pack()
+        self.error_lbl = ctk.CTkLabel(
+            container,
+            text="",
+            text_color=ui.text_color("danger", self.appearance),
+            font=ctk.CTkFont(size=12),
+            wraplength=300,
+            justify="center",
+        )
+        self.error_lbl.pack(fill="x", padx=20)
+
+    def _show_error(self, text, role="danger"):
+        self.error_lbl.configure(
+            text=text, text_color=ui.text_color(role, self.appearance)
+        )
 
     def toggle_password_visibility(self):
         self.show_pass = not self.show_pass
         if self.show_pass:
             self.pass_entry.configure(show="")
-            self.eye_btn.configure(text="🔒")
+            self.eye_btn.configure(text=i18n.t("login.hide_short"))
             ui.describe_widget(
                 self.eye_btn, i18n.t("login.hide_password"), i18n.t("login.a11y_password")
             )
         else:
             self.pass_entry.configure(show="*")
-            self.eye_btn.configure(text="👁")
+            self.eye_btn.configure(text=i18n.t("login.show_short"))
             ui.describe_widget(
                 self.eye_btn, i18n.t("login.show_password"), i18n.t("login.a11y_password")
             )
@@ -304,9 +340,7 @@ class LoginWindow(ctk.CTk):
         if self._closed or self._verify_inflight:
             return
         if not self.supabase:
-            self.error_lbl.configure(
-                text=i18n.t("login.server_error"), text_color="#EF4444"
-            )
+            self._show_error(i18n.t("login.server_error"))
             return
 
         username = self.user_entry.get().strip()
@@ -314,7 +348,7 @@ class LoginWindow(ctk.CTk):
         license_key = self.key_entry.get().strip()
 
         if not username or not password or not license_key:
-            self.error_lbl.configure(text=i18n.t("login.fill_all"), text_color="#EF4444")
+            self._show_error(i18n.t("login.fill_all"))
             return
 
         self._verify_inflight = True
@@ -340,7 +374,7 @@ class LoginWindow(ctk.CTk):
 
     def _finish_error(self, message):
         self._verify_inflight = False
-        self.error_lbl.configure(text=message, text_color="#EF4444")
+        self._show_error(message)
         self.login_btn.configure(state="normal", text=i18n.t("login.authenticate"))
 
     def _finish_success(self, license_data, username, license_key):
@@ -351,9 +385,7 @@ class LoginWindow(ctk.CTk):
             self.destroy()
             return
         self._verify_inflight = False
-        self.error_lbl.configure(
-            text=i18n.t("login.session_warning"), text_color="#FBBF24"
-        )
+        self._show_error(i18n.t("login.session_warning"), "warn")
         self.login_btn.configure(state="normal", text=i18n.t("login.authenticate"))
         self.after(1500, self._close_after_session_warning)
 
@@ -416,6 +448,7 @@ class GlobalExamDashboard(ctk.CTk):
         screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
         self._full_size = fit_window_size(680, 780, screen_width, screen_height)
         minimum = ui.window_minimums(*self._full_size, min_height=640)
+        self._minimum_size = minimum
         self.resizable(True, True)
         self.minsize(*minimum)
         remembered = ui.clamp_geometry(
@@ -424,7 +457,10 @@ class GlobalExamDashboard(ctk.CTk):
             screen_height,
             *minimum,
         )
-        self.geometry(remembered or ui.center_geometry(*self._full_size, screen_width, screen_height))
+        self._normal_geometry = remembered or ui.center_geometry(
+            *self._full_size, screen_width, screen_height
+        )
+        self.geometry(self._normal_geometry)
         # Keep the log readable without pushing the buttons off a 13" MacBook screen.
         self._log_box_height = min(190, max(90, self._full_size[1] - 640))
         self._progress_animation = 0
@@ -448,6 +484,8 @@ class GlobalExamDashboard(ctk.CTk):
         self._start_heartbeat()
         self._watch_scaling()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        # Check for updates once the window is ready, without blocking startup.
+        self.after(3000, self._run_startup_update_check)
         if not self._onboarded:
             # Guided first run: a setup check instead of a cryptic engine error.
             self.after(900, self.open_setup_check)
@@ -462,7 +500,16 @@ class GlobalExamDashboard(ctk.CTk):
         self._static_texts.append((widget, option, key, kwargs))
         return widget
 
+    def _button(self, parent, role="secondary", **kwargs):
+        """Create a themed button and remember it for live appearance changes."""
+        button = ctk.CTkButton(
+            parent, **ui.button_style(role, self.appearance), **kwargs
+        )
+        self._themed_buttons.append((button, role))
+        return button
+
     def _build_ui(self):
+        self._themed_buttons = []
         style = ui.card_style(self.appearance)
         self.header_frame = ctk.CTkFrame(
             self,
@@ -515,46 +562,42 @@ class GlobalExamDashboard(ctk.CTk):
         tool_style = {
             "height": 28,
             "font": ctk.CTkFont(size=12, weight="bold"),
-            "fg_color": "#334155",
-            "hover_color": "#475569",
         }
         self.update_btn = self._static(
-            ctk.CTkButton(
+            self._button(
                 tools_row, text="", width=96, command=self.check_for_updates, **tool_style
             ),
             "tools.updates",
         )
         self.update_btn.pack(side="left")
         self.support_btn = self._static(
-            ctk.CTkButton(
+            self._button(
                 tools_row, text="", width=94, command=self.export_support_bundle, **tool_style
             ),
             "tools.support",
         )
         self.support_btn.pack(side="left", padx=(8, 0))
         self.setup_btn = self._static(
-            ctk.CTkButton(
+            self._button(
                 tools_row, text="", width=98, command=self.open_setup_check, **tool_style
             ),
             "tools.setup",
         )
         self.setup_btn.pack(side="left", padx=(8, 0))
         self.restart_btn = self._static(
-            ctk.CTkButton(
+            self._button(
                 tools_row, text="", width=102, command=self.restart_engine, **tool_style
             ),
             "tools.restart",
         )
         self.restart_btn.pack(side="left", padx=(8, 0))
 
-        self.prefs_btn = ctk.CTkButton(
+        self.prefs_btn = self._button(
             tools_row,
-            text="⚙",
-            width=30,
+            text=i18n.t("tools.preferences_short"),
+            width=38,
             height=28,
-            font=ctk.CTkFont(size=14, weight="bold"),
-            fg_color="#334155",
-            hover_color="#475569",
+            font=ctk.CTkFont(size=11, weight="bold"),
             command=self.open_preferences,
         )
         self.prefs_btn.pack(side="right")
@@ -605,7 +648,7 @@ class GlobalExamDashboard(ctk.CTk):
             text=f"{self._tr('status.prefix')} {initial_status}",
             text_color=ui.text_color("info", self.appearance),
             font=ctk.CTkFont(size=13, weight="bold"),
-            wraplength=590,
+            wraplength=560,
             justify="left",
         )
         self.status_lbl.pack(anchor="w", padx=18, pady=(0, 14))
@@ -708,7 +751,7 @@ class GlobalExamDashboard(ctk.CTk):
             self.time_slider, self._tr("a11y.minutes"), self._tr("a11y.minutes")
         )
 
-        acc_cell, self.acc_val_lbl = cell(1, 0, "accuracy.label", "warn")
+        acc_cell, self.acc_val_lbl = cell(1, 0, "accuracy.label", "info")
         self.acc_slider = ctk.CTkSlider(
             acc_cell, from_=75, to=95, number_of_steps=20, command=self.on_settings_change
         )
@@ -751,7 +794,7 @@ class GlobalExamDashboard(ctk.CTk):
         self.est_val_lbl = ctk.CTkLabel(
             est_row,
             text="",
-            text_color=ui.text_color("danger", self.appearance),
+            text_color=ui.text_color("info", self.appearance),
             font=ctk.CTkFont(size=13, weight="bold"),
         )
         self.est_val_lbl.pack(side="right")
@@ -779,11 +822,10 @@ class GlobalExamDashboard(ctk.CTk):
         self.btn_frame.pack(fill="x", padx=20, pady=8)
 
         self.start_btn = self._static(
-            ctk.CTkButton(
+            self._button(
                 self.btn_frame,
+                role="success",
                 text="",
-                fg_color="#10B981",
-                hover_color="#059669",
                 height=44,
                 corner_radius=12,
                 font=ctk.CTkFont(size=14, weight="bold"),
@@ -793,11 +835,10 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.start_btn.pack(side="left", expand=True, fill="x", padx=(0, 8))
         self.stop_btn = self._static(
-            ctk.CTkButton(
+            self._button(
                 self.btn_frame,
+                role="danger",
                 text="",
-                fg_color="#EF4444",
-                hover_color="#DC2626",
                 height=44,
                 corner_radius=12,
                 font=ctk.CTkFont(size=14, weight="bold"),
@@ -807,11 +848,10 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.stop_btn.pack(side="left", expand=True, fill="x", padx=(8, 8))
         self.stealth_btn = self._static(
-            ctk.CTkButton(
+            self._button(
                 self.btn_frame,
+                role="neutral",
                 text="",
-                fg_color="#4B5563",
-                hover_color="#374151",
                 height=44,
                 corner_radius=12,
                 font=ctk.CTkFont(size=14, weight="bold"),
@@ -843,14 +883,12 @@ class GlobalExamDashboard(ctk.CTk):
             "section.log",
         ).pack(side="left")
         self.history_btn = self._static(
-            ctk.CTkButton(
+            self._button(
                 log_toolbar,
                 text="",
                 width=92,
                 height=24,
                 font=ctk.CTkFont(size=11, weight="bold"),
-                fg_color="#334155",
-                hover_color="#475569",
                 command=self.open_history,
             ),
             "history.button",
@@ -874,6 +912,7 @@ class GlobalExamDashboard(ctk.CTk):
         )
 
         self.on_settings_change()
+        self._sync_action_buttons()
 
     # -- presets, language and live retranslation -----------------------
     def _preset_menu_values(self):
@@ -1004,7 +1043,8 @@ class GlobalExamDashboard(ctk.CTk):
         window.geometry(
             ui.center_geometry(600, 470, window.winfo_screenwidth(), window.winfo_screenheight())
         )
-        window.resizable(False, False)
+        window.resizable(True, True)
+        window.minsize(560, 440)
         window.transient(self)
         self._setup_window = window
         self._setup_rows = {}
@@ -1055,20 +1095,18 @@ class GlobalExamDashboard(ctk.CTk):
                 text_color=ui.muted_text(self.appearance),
                 font=ctk.CTkFont(size=10),
                 anchor="w",
-                wraplength=250,
+                wraplength=220,
                 justify="left",
             )
             detail.pack(side="left", fill="x", expand=True)
             status = ctk.CTkLabel(row, text="", font=ctk.CTkFont(size=10, weight="bold"), width=68)
             status.pack(side="left", padx=4)
-            repair = ctk.CTkButton(
+            repair = self._button(
                 row,
                 text=self._tr("setup.repair"),
                 width=64,
                 height=22,
                 font=ctk.CTkFont(size=10, weight="bold"),
-                fg_color="#334155",
-                hover_color="#475569",
                 command=lambda name=check_id: self._run_setup_repair(name),
             )
             repair.pack(side="right", padx=8)
@@ -1083,8 +1121,9 @@ class GlobalExamDashboard(ctk.CTk):
         buttons = ctk.CTkFrame(container, fg_color="transparent")
         buttons.pack(fill="x", padx=18, pady=10)
         self._static(
-            ctk.CTkButton(
+            self._button(
                 buttons,
+                role="primary",
                 text="",
                 width=120,
                 height=30,
@@ -1094,40 +1133,34 @@ class GlobalExamDashboard(ctk.CTk):
             "setup.run",
         ).pack(side="left")
         self._static(
-            ctk.CTkButton(
+            self._button(
                 buttons,
                 text="",
                 width=120,
                 height=30,
                 font=ctk.CTkFont(size=12),
-                fg_color="#334155",
-                hover_color="#475569",
                 command=lambda: self._run_setup_repair("clear_locks"),
             ),
             "setup.repair.clear_locks",
         ).pack(side="left", padx=(8, 0))
         self._static(
-            ctk.CTkButton(
+            self._button(
                 buttons,
                 text="",
                 width=120,
                 height=30,
                 font=ctk.CTkFont(size=12),
-                fg_color="#334155",
-                hover_color="#475569",
                 command=lambda: self._run_setup_repair("open_data_dir"),
             ),
             "setup.open_data",
         ).pack(side="left", padx=(8, 0))
         self._static(
-            ctk.CTkButton(
+            self._button(
                 buttons,
                 text="",
                 width=76,
                 height=30,
                 font=ctk.CTkFont(size=12),
-                fg_color="#334155",
-                hover_color="#475569",
                 command=close,
             ),
             "common.close",
@@ -1242,7 +1275,8 @@ class GlobalExamDashboard(ctk.CTk):
         window.geometry(
             ui.center_geometry(500, 560, window.winfo_screenwidth(), window.winfo_screenheight())
         )
-        window.resizable(False, False)
+        window.resizable(True, True)
+        window.minsize(460, 520)
         window.transient(self)
         self._prefs_window = window
 
@@ -1320,8 +1354,9 @@ class GlobalExamDashboard(ctk.CTk):
             self._tr("prefs.update_source_hint"),
         )
         self._static(
-            ctk.CTkButton(
+            self._button(
                 source_row,
+                role="primary",
                 text="",
                 width=76,
                 height=28,
@@ -1335,7 +1370,7 @@ class GlobalExamDashboard(ctk.CTk):
             text=self._tr("prefs.update_source_hint"),
             text_color=ui.muted_text(self.appearance),
             font=ctk.CTkFont(size=10),
-            wraplength=440,
+            wraplength=420,
             justify="left",
         ).pack(anchor="w", padx=18, pady=(2, 0))
         self._prefs_source_lbl = ctk.CTkLabel(
@@ -1399,27 +1434,23 @@ class GlobalExamDashboard(ctk.CTk):
             ("prefs.open_data", lambda: self._run_setup_repair("open_data_dir")),
         ):
             self._static(
-                ctk.CTkButton(
+                self._button(
                     buttons,
                     text="",
                     width=104,
                     height=28,
                     font=ctk.CTkFont(size=11, weight="bold"),
-                    fg_color="#334155",
-                    hover_color="#475569",
                     command=command,
                 ),
                 key,
             ).pack(side="left", padx=(0, 6))
         self._static(
-            ctk.CTkButton(
+            self._button(
                 buttons,
                 text="",
                 width=72,
                 height=28,
                 font=ctk.CTkFont(size=11),
-                fg_color="#334155",
-                hover_color="#475569",
                 command=close,
             ),
             "common.close",
@@ -1469,6 +1500,8 @@ class GlobalExamDashboard(ctk.CTk):
         window.geometry(
             ui.center_geometry(620, 470, window.winfo_screenwidth(), window.winfo_screenheight())
         )
+        window.resizable(True, True)
+        window.minsize(520, 400)
         window.transient(self)
         self._history_window = window
 
@@ -1504,8 +1537,9 @@ class GlobalExamDashboard(ctk.CTk):
         buttons = ctk.CTkFrame(container, fg_color="transparent")
         buttons.pack(fill="x", padx=18, pady=(0, 12))
         self._static(
-            ctk.CTkButton(
+            self._button(
                 buttons,
+                role="primary",
                 text="",
                 height=28,
                 font=ctk.CTkFont(size=11, weight="bold"),
@@ -1514,25 +1548,22 @@ class GlobalExamDashboard(ctk.CTk):
             "history.export",
         ).pack(side="left")
         self._static(
-            ctk.CTkButton(
+            self._button(
                 buttons,
+                role="secondary_danger",
                 text="",
                 height=28,
                 font=ctk.CTkFont(size=11),
-                fg_color="#7F1D1D",
-                hover_color="#991B1B",
                 command=self.clear_history,
             ),
             "history.clear",
         ).pack(side="left", padx=(8, 0))
         self._static(
-            ctk.CTkButton(
+            self._button(
                 buttons,
                 text="",
                 height=28,
                 font=ctk.CTkFont(size=11),
-                fg_color="#334155",
-                hover_color="#475569",
                 command=close,
             ),
             "common.close",
@@ -1683,10 +1714,15 @@ class GlobalExamDashboard(ctk.CTk):
     def toggle_stealth(self):
         self.stealth_active = not self.stealth_active
         if self.stealth_active:
+            # Remember the real size before shrinking, so leaving stealth and
+            # closing the app both restore the user's window.
+            self._normal_geometry = self.geometry()
             self.controls_frame.pack_forget()
             self.prog_frame.pack_forget()
             self.log_frame.pack_forget()
             self.tools_row.pack_forget()
+            self.update_panel.pack_forget()
+            self.minsize(560, 220)
             self.geometry("580x230")
             self.attributes("-topmost", True)
             self.stealth_btn.configure(text="🔍 " + self._tr("expand"))
@@ -1697,7 +1733,8 @@ class GlobalExamDashboard(ctk.CTk):
             self.log_frame.pack(
                 fill="both", expand=True, padx=20, pady=(6, 18), after=self.btn_frame
             )
-            self.geometry(f"{self._full_size[0]}x{self._full_size[1]}")
+            self.minsize(*self._minimum_size)
+            self.geometry(self._normal_geometry)
             self.attributes("-topmost", False)
             self.stealth_btn.configure(text=self._tr("stealth"))
 
@@ -1800,11 +1837,24 @@ class GlobalExamDashboard(ctk.CTk):
         except (tk.TclError, RuntimeError):
             pass
 
-    def check_for_updates(self):
-        """Query the signed manifest without blocking the Tk thread."""
+    def _run_startup_update_check(self):
+        if getattr(self, "_closed", False):
+            return
+        try:
+            self.check_for_updates(silent=True)
+        except Exception:
+            pass
+
+    def check_for_updates(self, silent=False):
+        """Query the signed manifest without blocking the Tk thread.
+
+        ``silent`` skips the pop-up dialogs so a startup check stays quiet.
+        """
+        self._silent_update_check = bool(silent)
         self._hide_update_progress()
         self._updating_version = ""
-        self.append_log(self._tr("update.checking"))
+        if not silent:
+            self.append_log(self._tr("update.checking"))
         self.set_badge("NET", "busy", "CHECK")
         try:
             self.update_btn.configure(state="disabled", text=self._tr("tools.checking"))
@@ -1875,6 +1925,8 @@ class GlobalExamDashboard(ctk.CTk):
         self.set_badge("NET", "error", "OFFLINE")
         self._reset_update_button()
         self.append_log(f"[UPDATE] {message}")
+        if getattr(self, "_silent_update_check", False):
+            return
         try:
             tk_messagebox.showwarning(
                 self._tr("update.failed_title"),
@@ -1889,15 +1941,16 @@ class GlobalExamDashboard(ctk.CTk):
         if not manifest:
             self._hide_update_progress()
             self.append_log(self._tr("update.log_up_to_date", version=CURRENT_VERSION))
-            try:
-                tk_messagebox.showinfo(
-                    self._tr("update.failed_title"),
-                    self._tr(
-                        "update.up_to_date", app=APP_NAME, version=CURRENT_VERSION
-                    ),
-                )
-            except (tk.TclError, RuntimeError):
-                pass
+            if not getattr(self, "_silent_update_check", False):
+                try:
+                    tk_messagebox.showinfo(
+                        self._tr("update.failed_title"),
+                        self._tr(
+                            "update.up_to_date", app=APP_NAME, version=CURRENT_VERSION
+                        ),
+                    )
+                except (tk.TclError, RuntimeError):
+                    pass
             return
 
         self._updating_version = manifest["version"]
@@ -1961,6 +2014,38 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.after(300, self.on_close)
 
+    def _apply_appearance(self):
+        """Re-colour the main window after a light/dark switch."""
+        style = ui.card_style(self.appearance)
+        for frame in (
+            self.header_frame,
+            self.controls_frame,
+            self.prog_frame,
+            self.log_frame,
+        ):
+            try:
+                frame.configure(fg_color=style["surface"], border_color=style["border"])
+            except tk.TclError:
+                pass
+        alive = []
+        for button, role in self._themed_buttons:
+            try:
+                button.configure(**ui.button_style(role, self.appearance))
+            except tk.TclError:
+                continue
+            alive.append((button, role))
+        self._themed_buttons = alive
+        for label, role in (
+            (self.email_lbl, "success"),
+            (self.status_lbl, "info"),
+            (self.est_val_lbl, "info"),
+            (self.update_note, "info"),
+        ):
+            try:
+                label.configure(text_color=ui.text_color(role, self.appearance))
+            except tk.TclError:
+                pass
+
     def _watch_scaling(self):
         """Re-pin Tk scaling and re-colour badges after a display/theme change."""
         self._scale_dpi = macos_module.refresh_scaling(
@@ -1974,6 +2059,7 @@ class GlobalExamDashboard(ctk.CTk):
             self.appearance = appearance
             for badge in self.badges.values():
                 badge.set_appearance(appearance)
+            self._apply_appearance()
         if self._closed:
             return
         try:
@@ -2106,6 +2192,7 @@ class GlobalExamDashboard(ctk.CTk):
         if self._closed:
             return
         self._reset_restart_button()
+        self._sync_action_buttons()
         self.set_badge("ENG", "ok", "RUN" if self.bot.running else "READY")
         resume = self.bot.consume_resume_intent()
         if resume:
@@ -2115,7 +2202,20 @@ class GlobalExamDashboard(ctk.CTk):
             self._start_when_ready = False
             self.start_bot()
 
+    def _sync_action_buttons(self):
+        """Enable exactly one of Start/Pause for the current queue state."""
+        states = ui.action_states(
+            getattr(self.bot, "running", False), getattr(self, "_start_when_ready", False)
+        )
+        for button, state in ((self.start_btn, states["start"]), (self.stop_btn, states["pause"])):
+            try:
+                button.configure(state=state)
+            except tk.TclError:
+                pass
+
     def start_bot(self):
+        if self.bot.running:
+            return
         if not self.bot.browser_ready:
             # START is never a dead end: queue it and let the engine recover.
             self._start_when_ready = True
@@ -2125,6 +2225,7 @@ class GlobalExamDashboard(ctk.CTk):
             else:
                 self.append_log(self._tr("engine.start_restart_log"))
                 self.restart_engine()
+            self._sync_action_buttons()
             return
         self._start_when_ready = False
         self.bot.running = True
@@ -2137,8 +2238,11 @@ class GlobalExamDashboard(ctk.CTk):
         self.set_badge("ENG", "ok", "RUN")
         self.update_status(self._tr("engine.running"))
         self.append_log(f"\n[STARTED] Queue: {self.bot.target_activities} activities")
+        self._sync_action_buttons()
 
     def stop_bot(self):
+        if not self.bot.running and not self._start_when_ready:
+            return
         self._start_when_ready = False
         interrupted = bool(self.bot.running and self.bot.completed_activities > 0)
         self.bot.running = False
@@ -2157,6 +2261,7 @@ class GlobalExamDashboard(ctk.CTk):
             )
             self._batch_paused_recorded = True
             self._refresh_history_window()
+        self._sync_action_buttons()
 
     def restart_engine(self):
         """Reconnect the browser without making the user relaunch the app."""
@@ -2165,6 +2270,7 @@ class GlobalExamDashboard(ctk.CTk):
         was_running = self.bot.running
         self.bot.running = False
         self.countdown_active = False
+        self._sync_action_buttons()
         self.append_log("[ENGINE] " + self._tr("engine.restarting"))
         self.update_status(self._tr("engine.restarting"))
         self.set_badge("ENG", "busy", "RESTART")
@@ -2336,7 +2442,9 @@ class GlobalExamDashboard(ctk.CTk):
             return
         self._closed = True
         try:
-            ui.save_window_geometry(config.WINDOW_STATE_PATH, self.geometry())
+            # Never persist the tiny stealth geometry as the normal window size.
+            geometry = self._normal_geometry if self.stealth_active else self.geometry()
+            ui.save_window_geometry(config.WINDOW_STATE_PATH, geometry)
         except (tk.TclError, AttributeError):
             pass
         if self._scale_job is not None:

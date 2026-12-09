@@ -696,7 +696,7 @@ def test_min_windows_is_enforced(monkeypatch):
 def test_default_manifest_url_uses_the_windows_source(monkeypatch):
     monkeypatch.setenv("ORBIT_WINDOWS_MANIFEST_URL", "https://gist.example/manifest.json")
     assert launcher.default_manifest_url(is_windows=True) == "https://gist.example/manifest.json"
-    assert launcher.default_manifest_url(is_windows=False).startswith("https://github.com/")
+    assert launcher.default_manifest_url(is_windows=False).startswith("https://gist.githubusercontent.com/")
     assert (
         launcher.default_manifest_url(is_windows=True, override="https://example.com/m.json")
         == "https://example.com/m.json"

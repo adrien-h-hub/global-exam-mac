@@ -31,7 +31,7 @@ QUARANTINE_ATTR = "com.apple.quarantine"
 PREVIOUS_SUFFIX = ".previous"
 CHANNELS = ("stable", "beta")
 DEFAULT_MANIFEST_URL = (
-    "https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json"
+    "https://gist.githubusercontent.com/adrien-h-hub/c0333051233f4eb61308631ab2efce0c/raw/manifest.json"
 )
 MANIFEST_URL = os.environ.get("ORBIT_MANIFEST_URL", DEFAULT_MANIFEST_URL)
 
