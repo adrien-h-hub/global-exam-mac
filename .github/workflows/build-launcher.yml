@@ -1,0 +1,93 @@
+name: Build launcher binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to attach the binaries to"
+        required: true
+        default: "launcher-mac-windows-v3.5"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows launcher exe
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pyinstaller>=6.10,<7"
+
+      - name: Build launcher exe
+        run: python -m PyInstaller --noconfirm --clean --onefile --name "OrbitAutoPilotLauncher" launcher.py
+
+      - name: Upload launcher exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-windows
+          path: dist/OrbitAutoPilotLauncher.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS launcher app
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pyinstaller>=6.10,<7"
+
+      - name: Build launcher app
+        run: python -m PyInstaller --noconfirm --clean --windowed --name "OrbitAutoPilotLauncher" launcher.py
+
+      - name: Zip the app bundle
+        run: |
+          cd dist
+          zip -r OrbitAutoPilotLauncher-macos.zip OrbitAutoPilotLauncher.app
+
+      - name: Upload launcher app
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-macos
+          path: dist/OrbitAutoPilotLauncher-macos.zip
+          if-no-files-found: error
+
+  attach:
+    name: Attach binaries to release
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" \
+            artifacts/launcher-windows/OrbitAutoPilotLauncher.exe \
+            artifacts/launcher-macos/OrbitAutoPilotLauncher-macos.zip \
+            --clobber
