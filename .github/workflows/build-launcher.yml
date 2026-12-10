@@ -148,8 +148,10 @@ jobs:
 
       - name: Zip the app bundle
         run: |
-          cd dist
-          zip -r OrbitAutoPilotLauncher-macos.zip OrbitAutoPilotLauncher.app
+          set -euo pipefail
+          # zip -r follows the framework symlinks and invalidates the signature.
+          ditto -c -k --sequesterRsrc --keepParent \
+            "dist/OrbitAutoPilotLauncher.app" "dist/OrbitAutoPilotLauncher-macos.zip"
 
       - name: Upload the universal2 app
         uses: actions/upload-artifact@v4
