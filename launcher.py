@@ -1,31 +1,1042 @@
-"""Start OrbitAutoPilot 3.5.0.
+"""OrbitAutoPilot installer window.
 
-The launcher downloads this file and runs it. It starts OrbitAutoPilot 3.5.0
-from this machine. If the app is missing, it downloads the official build,
-checks its SHA-256, and starts it.
+Double-click the launcher: a small window shows the OrbitAutoPilot logo, the
+version and a progress bar while the app is downloaded, checked and installed.
+The app starts when the bar is full. No terminal window is used.
+
+The launcher uses only the standard library plus Tk, which Python ships with.
+
+    python launcher.py             # installer window
+    python launcher.py --console   # plain text output, for a terminal
 """
 
 import hashlib
+import json
+import locale
 import os
 import platform
+import queue
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.request
 import zipfile
 
-VERSION = "3.5.0"
+VERSION = "3.5.1"
+APP_NAME = "OrbitAutoPilot"
 EXE_NAME = "OrbitAutoPilot.exe"
+MAC_APP_NAME = "OrbitAutoPilot.app"
+REPO = "adrien-h-hub/global-exam-mac"
+# The launcher reads the newest release manifest, so it keeps installing the
+# current app after a release. The launcher itself has its own release, so the
+# list endpoint is used to skip releases that do not carry manifest.json.
+# These pinned URLs are the last known good build and are used only when the
+# manifest cannot be read.
+RELEASES_API = "https://api.github.com/repos/" + REPO + "/releases?per_page=20"
 ZIP_URL = (
-    "https://github.com/adrien-h-hub/global-exam-mac/releases/download/"
+    "https://github.com/" + REPO + "/releases/download/"
     "v3.5.0/OrbitAutoPilot-3.5.0-windows-x64.zip"
 )
 ZIP_SHA256 = "2a59ed86bf55c258952693dc2cdf759b8018da222c7c3ce28971101d98e30775"
 MAC_URL = (
-    "https://github.com/adrien-h-hub/global-exam-mac/releases/download/"
+    "https://github.com/" + REPO + "/releases/download/"
     "v3.5.0/OrbitAutoPilot-3.5.0-universal2.dmg"
 )
+MAC_SHA256 = "cbefb464b08ce6ea185d1e9a8fa06b6293be24c379b764a3799b2bb9f38776a9"
+
+# The automated browser engine needs a Chromium that still runs on the Mac.
+# macOS 10.15 and older are refused before anything is downloaded.
+MINIMUM_MACOS = (11, 0)
+
+WINDOW_WIDTH = 560
+WINDOW_HEIGHT = 300
+PADDING = 24
+BAR_HEIGHT = 6
+
+# Two calm surfaces, one accent. Light follows the system in daylight, dark at
+# night. Contrast of text on surface is 12:1 or better in both.
+PALETTE = {
+    "light": {
+        "bg": "#FFFFFF",
+        "text": "#101828",
+        "muted": "#667085",
+        "faint": "#98A2B3",
+        "track": "#EEF1F5",
+        "accent": "#1570EF",
+        "accent_press": "#175CD3",
+        "accent_text": "#FFFFFF",
+        "danger": "#B42318",
+        "ghost_text": "#344054",
+        "ghost_line": "#D0D5DD",
+        "ghost_hover": "#F5F7FA",
+        "focus": "#9CC2FF",
+    },
+    "dark": {
+        "bg": "#0F1720",
+        "text": "#E7EDF3",
+        "muted": "#94A3B8",
+        "faint": "#64748B",
+        "track": "#1B2733",
+        "accent": "#4C9AFF",
+        "accent_press": "#2F80ED",
+        "accent_text": "#08131F",
+        "danger": "#F97066",
+        "ghost_text": "#CBD5E1",
+        "ghost_line": "#334254",
+        "ghost_hover": "#16212C",
+        "focus": "#7FB4FF",
+    },
+}
+
+STRINGS = {
+    "en": {
+        "title": "OrbitAutoPilot",
+        "version": "Version " + VERSION,
+        "platform_windows": "Windows",
+        "platform_macos": "macOS",
+        "stage_download": "Downloading OrbitAutoPilot " + VERSION,
+        "detail_download": "OrbitAutoPilot is not installed yet. It will install in your user folder.",
+        "stage_check": "Checking the download",
+        "detail_check": "The SHA-256 digest must match the official build.",
+        "stage_install": "Installing OrbitAutoPilot " + VERSION,
+        "detail_install": "Windows: writing OrbitAutoPilot.exe to your user folder.",
+        "stage_copy": "Copying the app to Applications",
+        "detail_copy": "macOS: OrbitAutoPilot.app is copied, then opened.",
+        "stage_start": "OrbitAutoPilot is starting",
+        "detail_start": "The window closes by itself.",
+        "stopped": "Stopped",
+        "installed": "Installed",
+        "failed": "Installation failed",
+        "cancel": "Cancel",
+        "close": "Close",
+        "retry": "Try again",
+        "footnote": "Official build · SHA-256 checked",
+        "network": "The download failed. Check your connection, then try again.",
+        "damaged": "The download is damaged. Try again.",
+        "no_exe": "The download has no OrbitAutoPilot.exe.",
+        "mount": "macOS could not open the disk image.",
+        "no_app": "The disk image has no OrbitAutoPilot.app.",
+        "copy": "macOS could not copy the app to Applications.",
+        "start": "The app is installed but did not start. Open it from its folder.",
+        "old_macos": "OrbitAutoPilot needs macOS 11 Big Sur or newer. This Mac runs macOS {version}. The automated browser no longer supports older macOS versions.",
+    },
+    "fr": {
+        "title": "OrbitAutoPilot",
+        "version": "Version " + VERSION,
+        "platform_windows": "Windows",
+        "platform_macos": "macOS",
+        "stage_download": "Téléchargement d’OrbitAutoPilot " + VERSION,
+        "detail_download": "OrbitAutoPilot n’est pas encore installé. Il va s’installer dans votre dossier utilisateur.",
+        "stage_check": "Vérification du téléchargement",
+        "detail_check": "L’empreinte SHA-256 doit correspondre à la version officielle.",
+        "stage_install": "Installation d’OrbitAutoPilot " + VERSION,
+        "detail_install": "Windows : écriture d’OrbitAutoPilot.exe dans votre dossier utilisateur.",
+        "stage_copy": "Copie de l’application dans Applications",
+        "detail_copy": "macOS : OrbitAutoPilot.app est copiée, puis ouverte.",
+        "stage_start": "OrbitAutoPilot démarre",
+        "detail_start": "La fenêtre se ferme toute seule.",
+        "stopped": "Arrêté",
+        "installed": "Installé",
+        "failed": "L’installation a échoué",
+        "cancel": "Annuler",
+        "close": "Fermer",
+        "retry": "Réessayer",
+        "footnote": "Version officielle · SHA-256 vérifiée",
+        "network": "Le téléchargement a échoué. Vérifiez la connexion, puis réessayez.",
+        "damaged": "Le téléchargement est abîmé. Réessayez.",
+        "no_exe": "Le téléchargement ne contient pas OrbitAutoPilot.exe.",
+        "mount": "macOS n’a pas pu ouvrir l’image disque.",
+        "no_app": "L’image disque ne contient pas OrbitAutoPilot.app.",
+        "copy": "macOS n’a pas pu copier l’application dans Applications.",
+        "start": "L’application est installée mais n’a pas démarré. Ouvrez-la depuis son dossier.",
+        "old_macos": "OrbitAutoPilot nécessite macOS 11 Big Sur ou plus récent. Ce Mac utilise macOS {version}. Le navigateur automatisé ne prend plus en charge les versions plus anciennes de macOS.",
+    },
+}
+
+
+class InstallError(Exception):
+    """A step of the installation cannot be trusted or cannot finish."""
+
+
+def detect_language(name=None):
+    """Return ``fr`` for a French system, ``en`` for anything else."""
+    if name is None:
+        try:
+            name = locale.getlocale()[0] or os.environ.get("LANG") or ""
+        except Exception:
+            name = os.environ.get("LANG") or ""
+    return "fr" if str(name).strip().lower().startswith("fr") else "en"
+
+
+T = STRINGS[detect_language()]
+
+
+def _system_appearance(system):
+    """Read the light/dark choice of the desktop, or ``None``."""
+    try:
+        if system == "Darwin":
+            result = subprocess.run(
+                ["defaults", "read", "-g", "AppleInterfaceStyle"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return "dark" if "dark" in result.stdout.lower() else "light"
+        if system == "Windows":
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+            return "light" if value else "dark"
+    except Exception:
+        return None
+    return None
+
+
+def detect_appearance(system=None, environ=None, probe=None):
+    """Return ``light`` or ``dark``; ``ORBIT_LAUNCHER_APPEARANCE`` wins."""
+    environ = os.environ if environ is None else environ
+    override = str(environ.get("ORBIT_LAUNCHER_APPEARANCE") or "").strip().lower()
+    if override in ("light", "dark"):
+        return override
+    system = system or platform.system()
+    probe = probe or _system_appearance
+    return "dark" if probe(system) == "dark" else "light"
+
+
+def platform_label(system=None):
+    """The platform name shown under the product name."""
+    system = system or platform.system()
+    if system == "Darwin":
+        return T["platform_macos"]
+    if system == "Windows":
+        return T["platform_windows"]
+    return system
+
+
+def macos_version(value=None):
+    """Return ``(major, minor)`` for a macOS version string, or ``(0, 0)``."""
+    value = platform.mac_ver()[0] if value is None else str(value)
+    match = re.match(r"\s*(\d+)\.(\d+)", value)
+    if not match:
+        return (0, 0)
+    return (int(match.group(1)), int(match.group(2)))
+
+
+def macos_supported(value=None):
+    """Whether this Mac can run the automated Chromium browser.
+
+    An unknown version is allowed: the app bundle and the manifest still enforce
+    their own minimum, and a wrong block would be worse than a clear runtime error.
+    """
+    value = platform.mac_ver()[0] if value is None else str(value)
+    if not value.strip():
+        return True
+    return macos_version(value) >= MINIMUM_MACOS
+
+
+# --------------------------------------------------------------------------
+# Small helpers, no user interface and no network.
+# --------------------------------------------------------------------------
+
+
+def human_size(count):
+    """Return ``72.0 MB`` for 75497472, and ``""`` for an unknown size."""
+    if not count or count <= 0:
+        return ""
+    value = float(count)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return "%d %s" % (value, unit) if unit == "B" else "%.1f %s" % (value, unit)
+        value /= 1024.0
+    return ""
+
+
+def percent(done, total):
+    """Return the share of ``done`` in ``total``, kept between 0 and 100."""
+    if not total or total <= 0:
+        return 0.0
+    return max(0.0, min(100.0, float(done) * 100.0 / float(total)))
+
+
+def report_range(callback, start, end):
+    """Wrap a progress callback so that its 0-100 range becomes start-end."""
+
+    def report(done, total):
+        if callback is None:
+            return
+        span = end - start
+        callback(
+            start + span * percent(done, total) / 100.0,
+            human_size(done) + (" / " + human_size(total) if total else ""),
+        )
+
+    return report
+
+
+def base_directory():
+    """Folder of the running launcher, frozen or as a script."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def asset_path(name):
+    """Path of a picture: inside the PyInstaller bundle, or next to the script."""
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        candidate = os.path.join(bundle, "assets", name)
+        if os.path.isfile(candidate):
+            return candidate
+    return os.path.join(base_directory(), "assets", name)
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+# --------------------------------------------------------------------------
+# Where the app lives.
+# --------------------------------------------------------------------------
+
+
+def windows_install_dir(environ=None):
+    environ = os.environ if environ is None else environ
+    base = environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, APP_NAME)
+
+
+def windows_exe(folder=None, isfile=os.path.isfile, getsize=os.path.getsize):
+    """Path of an existing exe, or ``None``."""
+    folders = [base_directory()] if folder is None else [folder]
+    if folder is None:
+        folders.append(windows_install_dir())
+    for candidate in folders:
+        path = os.path.join(candidate, EXE_NAME)
+        try:
+            if isfile(path) and getsize(path) > 1024:
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def macos_app_path(isdir=os.path.isdir):
+    for candidate in (
+        "/Applications/" + MAC_APP_NAME,
+        os.path.expanduser("~/Applications/" + MAC_APP_NAME),
+    ):
+        if isdir(candidate):
+            return candidate
+    return None
+
+
+def macos_target_dir(applications="/Applications", iswritable=os.access):
+    """Install into ``/Applications`` when it is writable, else ``~/Applications``."""
+    if iswritable(applications, os.W_OK):
+        return applications
+    fallback = os.path.expanduser("~/Applications")
+    os.makedirs(fallback, exist_ok=True)
+    return fallback
+
+
+def installed_app(system=None, folder=None):
+    system = system or platform.system()
+    if system == "Darwin":
+        return macos_app_path()
+    return windows_exe(folder)
+
+
+# --------------------------------------------------------------------------
+# Download, check and install.
+# --------------------------------------------------------------------------
+
+
+def parse_release_manifest(raw):
+    """Validate the fields the installer needs from ``manifest.json``."""
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8")
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        raise InstallError(T["network"])
+    if not isinstance(data, dict):
+        raise InstallError(T["network"])
+    version = str(data.get("version") or "").strip()
+    if not version:
+        raise InstallError(T["network"])
+    release = {"version": version, "notes": str(data.get("notes") or "")}
+    for key in ("macos_url", "windows_url"):
+        value = str(data.get(key) or "").strip()
+        if value and not value.lower().startswith("https://"):
+            raise InstallError(T["network"])
+        release[key] = value
+    for key, fallback in (("sha256", ""), ("windows_sha256", data.get("sha256"))):
+        value = str(data.get(key) or fallback or "").strip().lower()
+        release[key] = value
+    if not release["macos_url"] and not release["windows_url"]:
+        raise InstallError(T["network"])
+    return release
+
+
+def resolve_release(opener=None):
+    """Fetch and validate the manifest of the newest published app release.
+
+    GitHub's ``/releases/latest`` can point at the launcher's own release, which
+    has no ``manifest.json``. The list is read in order and the first release
+    with a manifest wins; draft and prerelease builds are skipped.
+    """
+    open_url = opener or urllib.request.urlopen
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "OrbitAutoPilotLauncher/" + VERSION,
+    }
+    with open_url(urllib.request.Request(RELEASES_API, headers=headers)) as response:
+        releases = json.loads(response.read().decode("utf-8"))
+    if not isinstance(releases, list):
+        raise InstallError(T["network"])
+    for release in releases:
+        if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
+            continue
+        assets = {
+            str(asset.get("name") or ""): str(asset.get("browser_download_url") or "")
+            for asset in release.get("assets") or []
+            if isinstance(asset, dict)
+        }
+        manifest_url = assets.get("manifest.json") or ""
+        if not manifest_url.lower().startswith("https://"):
+            continue
+        with open_url(
+            urllib.request.Request(manifest_url, headers={"User-Agent": headers["User-Agent"]})
+        ) as response:
+            return parse_release_manifest(response.read())
+    raise InstallError(T["network"])
+
+
+def download(url, destination, on_progress=None, opener=None):
+    """Download ``url`` into ``destination`` and report the bytes read."""
+    open_url = opener or urllib.request.urlopen
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "OrbitAutoPilotLauncher/" + VERSION}
+    )
+    folder = os.path.dirname(destination)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with open_url(request) as response:
+        headers = getattr(response, "headers", None)
+        total = 0
+        if headers is not None:
+            total = int(headers.get("Content-Length") or 0)
+        done = 0
+        with open(destination, "wb") as handle:
+            while True:
+                block = response.read(256 * 1024)
+                if not block:
+                    break
+                handle.write(block)
+                done += len(block)
+                if on_progress:
+                    on_progress(done, total)
+    return destination
+
+
+def extract_exe(archive, folder, on_progress=None):
+    """Write ``OrbitAutoPilot.exe`` from the ZIP into ``folder``."""
+    target = os.path.join(folder, EXE_NAME)
+    with zipfile.ZipFile(archive) as bundle:
+        member = None
+        for info in bundle.infolist():
+            if info.filename.lower().endswith(EXE_NAME.lower()):
+                member = info
+                break
+        if member is None:
+            raise InstallError(T["no_exe"])
+        os.makedirs(folder, exist_ok=True)
+        done = 0
+        with bundle.open(member) as source, open(target, "wb") as destination:
+            while True:
+                block = source.read(256 * 1024)
+                if not block:
+                    break
+                destination.write(block)
+                done += len(block)
+                if on_progress:
+                    on_progress(done, member.file_size)
+    return target
+
+
+def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, release=None):
+    """Return ``(exe_path, installed_now)``."""
+    exe = windows_exe(folder)
+    if exe:
+        return exe, False
+
+    release = release or {}
+    version = str(release.get("version") or VERSION)
+    url = str(release.get("windows_url") or ZIP_URL)
+    expected = str(release.get("windows_sha256") or ZIP_SHA256)
+    target = folder or windows_install_dir()
+    os.makedirs(target, exist_ok=True)
+    archive = os.path.join(target, APP_NAME + "-" + version + ".zip")
+
+    if on_stage:
+        on_stage("download")
+    download(url, archive, report_range(on_progress, 6, 80), opener)
+
+    if on_stage:
+        on_stage("check")
+    if on_progress:
+        on_progress(84.0, os.path.basename(archive))
+    digest = sha256_of(archive)
+    if digest.lower() != expected.lower():
+        try:
+            os.remove(archive)
+        except OSError:
+            pass
+        raise InstallError(T["damaged"])
+
+    if on_stage:
+        on_stage("install")
+    exe = extract_exe(archive, target, report_range(on_progress, 86, 99))
+    try:
+        os.remove(archive)
+    except OSError:
+        pass
+    return exe, True
+
+
+def copy_app(mount, destination, on_progress=None, on_stage=None, popen=subprocess.Popen):
+    """Copy the .app out of the mounted disk image with ``ditto``."""
+    source = os.path.join(mount, MAC_APP_NAME)
+    if not os.path.isdir(source):
+        raise InstallError(T["no_app"])
+    if on_stage:
+        on_stage("copy")
+    if os.path.isdir(destination):
+        shutil.rmtree(destination, ignore_errors=True)
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    process = popen(["ditto", source, destination])
+    step = 0.0
+    while process.poll() is None:
+        time.sleep(0.25)
+        step = min(step + 1.5, 97.0)
+        if on_progress:
+            on_progress(80.0 + step * 18.0 / 97.0, "")
+    if process.returncode != 0:
+        raise InstallError(T["copy"])
+    return destination
+
+
+def install_macos(on_progress=None, on_stage=None, opener=None, target_dir=None, release=None):
+    """Return ``(app_path, installed_now)``."""
+    app = macos_app_path()
+    if app:
+        return app, False
+
+    release = release or {}
+    version = str(release.get("version") or VERSION)
+    url = str(release.get("macos_url") or MAC_URL)
+    expected = str(release.get("sha256") or MAC_SHA256)
+    workroom = tempfile.mkdtemp(prefix="orbit-launcher-")
+    image = os.path.join(workroom, APP_NAME + "-" + version + ".dmg")
+    mount = os.path.join(workroom, "dmg")
+
+    if on_stage:
+        on_stage("download")
+    download(url, image, report_range(on_progress, 6, 74), opener)
+
+    if expected:
+        if on_stage:
+            on_stage("check")
+        if on_progress:
+            on_progress(76.0, os.path.basename(image))
+        if sha256_of(image).lower() != expected.lower():
+            shutil.rmtree(workroom, ignore_errors=True)
+            raise InstallError(T["damaged"])
+
+    os.makedirs(mount, exist_ok=True)
+
+    if on_stage:
+        on_stage("install")
+    if on_progress:
+        on_progress(79.0, os.path.basename(image))
+    attach = subprocess.run(
+        ["hdiutil", "attach", image, "-nobrowse", "-noautoopen", "-quiet", "-mountpoint", mount],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if attach.returncode != 0:
+        shutil.rmtree(workroom, ignore_errors=True)
+        raise InstallError(T["mount"])
+
+    destination = os.path.join(target_dir or macos_target_dir(), MAC_APP_NAME)
+    try:
+        try:
+            copy_app(mount, destination, on_progress, on_stage)
+        except InstallError:
+            # /Applications can pass os.access and still refuse ditto (managed
+            # Macs, MDM, a read-only disk image). A per-user copy always works.
+            if target_dir is not None or not destination.startswith("/Applications/"):
+                raise
+            fallback = os.path.join(os.path.expanduser("~/Applications"), MAC_APP_NAME)
+            os.makedirs(os.path.dirname(fallback), exist_ok=True)
+            copy_app(mount, fallback, on_progress, on_stage)
+            destination = fallback
+    finally:
+        subprocess.run(
+            ["hdiutil", "detach", mount, "-quiet"], check=False, capture_output=True, text=True
+        )
+        shutil.rmtree(workroom, ignore_errors=True)
+    return destination, True
+
+
+def start_app(path):
+    system = platform.system()
+    if system == "Windows":
+        subprocess.Popen([path], close_fds=True)
+    elif system == "Darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen([path])
+
+
+# --------------------------------------------------------------------------
+# Installer window.
+# --------------------------------------------------------------------------
+
+
+def enable_dpi_awareness():
+    """Keep the window sharp on a scaled Windows display."""
+    if platform.system() != "Windows":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+
+
+def run_gui():
+    """Show the installer window. Returns 0 when it closes."""
+    import tkinter as tk
+    from tkinter import font as tkfont
+
+    appearance = detect_appearance()
+    palette = PALETTE[appearance]
+
+    def round_rect(canvas, x1, y1, x2, y2, radius, fill):
+        """Draw a filled rounded rectangle with ovals and a rectangle."""
+        radius = max(1, int(min(radius, (y2 - y1) / 2, (x2 - x1) / 2)))
+        diameter = radius * 2
+        canvas.create_oval(x1, y1, x1 + diameter, y2, fill=fill, outline=fill)
+        canvas.create_oval(x2 - diameter, y1, x2, y2, fill=fill, outline=fill)
+        canvas.create_rectangle(
+            x1 + radius, y1, x2 - radius, y2, fill=fill, outline=fill
+        )
+
+    class ProgressBar(tk.Canvas):
+        """A thin rounded bar, drawn by hand so it looks the same on both systems."""
+
+        def __init__(self, master):
+            super().__init__(
+                master,
+                height=BAR_HEIGHT,
+                bg=palette["bg"],
+                highlightthickness=0,
+                bd=0,
+            )
+            self.value = 0.0
+            self.color = palette["accent"]
+            self.bind("<Configure>", lambda event: self.redraw())
+
+        def set(self, value, color=None):
+            self.value = max(0.0, min(100.0, float(value)))
+            if color:
+                self.color = color
+            self.redraw()
+
+        def redraw(self):
+            self.delete("all")
+            width = max(self.winfo_width(), 2)
+            round_rect(self, 0, 0, width, BAR_HEIGHT, BAR_HEIGHT // 2, palette["track"])
+            if self.value > 0:
+                filled = max(BAR_HEIGHT, width * self.value / 100.0)
+                round_rect(
+                    self, 0, 0, filled, BAR_HEIGHT, BAR_HEIGHT // 2, self.color
+                )
+
+    class Button(tk.Canvas):
+        """One flat rounded button with hover, press and keyboard focus."""
+
+        def __init__(self, master, text, command, kind="primary"):
+            self.font = tkfont.Font(family=family, size=11)
+            width = self.font.measure(text) + 40
+            super().__init__(
+                master,
+                width=width,
+                height=36,
+                bg=palette["bg"],
+                highlightthickness=0,
+                bd=0,
+                takefocus=1,
+                cursor="hand2",
+            )
+            self.text = text
+            self.command = command
+            self.kind = kind
+            self.hovered = False
+            self.pressed = False
+            self.focused = False
+            self.bind("<Enter>", lambda event: self.set_hover(True))
+            self.bind("<Leave>", lambda event: self.set_hover(False))
+            self.bind("<ButtonPress-1>", self.on_press)
+            self.bind("<ButtonRelease-1>", self.on_release)
+            self.bind("<Return>", self.on_key)
+            self.bind("<space>", self.on_key)
+            self.bind("<KP_Enter>", self.on_key)
+            self.bind("<FocusIn>", lambda event: self.set_focus(True))
+            self.bind("<FocusOut>", lambda event: self.set_focus(False))
+            self.draw()
+
+        def set_hover(self, value):
+            self.hovered = value
+            self.draw()
+
+        def set_focus(self, value):
+            self.focused = value
+            self.draw()
+
+        def on_press(self, event=None):
+            self.pressed = True
+            self.focus_set()
+            self.draw()
+
+        def on_release(self, event=None):
+            if not self.pressed:
+                return
+            self.pressed = False
+            self.draw()
+            if self.command:
+                self.command()
+
+        def on_key(self, event=None):
+            if self.command:
+                self.command()
+            return "break"
+
+        def configure_button(self, text=None, kind=None, command=None):
+            if kind:
+                self.kind = kind
+            if command:
+                self.command = command
+            if text and text != self.text:
+                self.text = text
+                self.configure(width=self.font.measure(text) + 40)
+            self.draw()
+
+        def draw(self):
+            self.delete("all")
+            width = int(self["width"])
+            height = int(self["height"])
+            if self.kind == "primary":
+                fill = palette["accent"]
+                if self.pressed or self.hovered:
+                    fill = palette["accent_press"]
+                text_color = palette["accent_text"]
+            else:
+                fill = palette["ghost_hover"] if (self.hovered or self.pressed) else palette["bg"]
+                text_color = palette["ghost_text"]
+                round_rect(self, 0, 0, width, height, 8, palette["ghost_line"])
+                round_rect(self, 1, 1, width - 1, height - 1, 7, fill)
+            if self.kind == "primary":
+                round_rect(self, 0, 0, width, height, 8, fill)
+            if self.focused:
+                round_rect(self, 2, 2, width - 2, height - 2, 7, palette["focus"])
+                round_rect(self, 3, 3, width - 3, height - 3, 6, fill)
+            self.create_text(
+                width / 2,
+                height / 2,
+                text=self.text,
+                fill=text_color,
+                font=self.font,
+            )
+
+    class InstallerWindow:
+        def __init__(self, root):
+            self.root = root
+            self.events = queue.Queue()
+            self.working = False
+            self.root.title(T["title"] + " " + VERSION)
+            self.root.configure(bg=palette["bg"])
+            self.root.resizable(False, False)
+            self.root.protocol("WM_DELETE_WINDOW", self.close)
+            self.root.bind("<Escape>", lambda event: self.close())
+
+            screen_width = self.root.winfo_screenwidth()
+            screen_height = self.root.winfo_screenheight()
+            self.root.geometry(
+                "%dx%d+%d+%d"
+                % (
+                    WINDOW_WIDTH,
+                    WINDOW_HEIGHT,
+                    max(0, (screen_width - WINDOW_WIDTH) // 2),
+                    max(0, (screen_height - WINDOW_HEIGHT) // 3),
+                )
+            )
+
+            self.logo = self.load_logo(tk)
+            if self.logo is not None:
+                try:
+                    self.root.iconphoto(True, self.logo)
+                except tk.TclError:
+                    pass
+
+            body = tk.Frame(root, bg=palette["bg"])
+            body.pack(fill="both", expand=True, padx=PADDING, pady=(PADDING, 20))
+
+            footer = tk.Frame(body, bg=palette["bg"])
+            footer.pack(side="bottom", fill="x")
+            tk.Label(
+                footer,
+                text=T["footnote"],
+                bg=palette["bg"],
+                fg=palette["faint"],
+                font=(family, 9),
+            ).pack(side="left", pady=(10, 0))
+            self.button = Button(footer, T["cancel"], self.close, kind="ghost")
+            self.button.pack(side="right")
+
+            head = tk.Frame(body, bg=palette["bg"])
+            head.pack(fill="x")
+            if self.logo is not None:
+                tk.Label(head, bg=palette["bg"], image=self.logo, bd=0).pack(side="left")
+            names = tk.Frame(head, bg=palette["bg"])
+            names.pack(side="left", padx=(14, 0))
+            tk.Label(
+                names,
+                text=T["title"],
+                bg=palette["bg"],
+                fg=palette["text"],
+                font=(family, 14, "bold"),
+                anchor="w",
+            ).pack(fill="x")
+            tk.Label(
+                names,
+                text=T["version"] + " · " + platform_label(),
+                bg=palette["bg"],
+                fg=palette["muted"],
+                font=(family, 10),
+                anchor="w",
+            ).pack(fill="x", pady=(2, 0))
+
+            self.status = tk.Label(
+                body,
+                text=T["stage_download"],
+                bg=palette["bg"],
+                fg=palette["text"],
+                font=(family, 12, "bold"),
+                anchor="w",
+            )
+            self.status.pack(fill="x", pady=(26, 0))
+            self.detail = tk.Label(
+                body,
+                text=T["detail_download"],
+                bg=palette["bg"],
+                fg=palette["muted"],
+                font=(family, 10),
+                anchor="w",
+                justify="left",
+                wraplength=WINDOW_WIDTH - 2 * PADDING,
+            )
+            self.detail.pack(fill="x", pady=(6, 0))
+
+            self.bar = ProgressBar(body)
+            self.bar.pack(fill="x", pady=(18, 0))
+
+            meta = tk.Frame(body, bg=palette["bg"])
+            meta.pack(fill="x", pady=(8, 0))
+            self.sizes = tk.Label(
+                meta,
+                text="",
+                bg=palette["bg"],
+                fg=palette["muted"],
+                font=(family, 9),
+                anchor="w",
+            )
+            self.sizes.pack(side="left")
+            self.value = tk.Label(
+                meta,
+                text="0 %",
+                bg=palette["bg"],
+                fg=palette["muted"],
+                font=(family, 9),
+                anchor="e",
+                width=5,
+            )
+            self.value.pack(side="right")
+
+        # -- look ---------------------------------------------------------
+
+        def load_logo(self, tk):
+            try:
+                image = tk.PhotoImage(file=asset_path("launcher_logo.png"))
+            except Exception:
+                return None
+            return image.subsample(max(1, image.width() // 56))
+
+        # -- state --------------------------------------------------------
+
+        def set_status(self, status, detail=None, danger=False):
+            self.status.configure(
+                text=status, fg=palette["danger"] if danger else palette["text"]
+            )
+            if detail is not None:
+                self.detail.configure(text=detail)
+
+        def set_progress(self, value, sizes=None, color=None):
+            self.bar.set(value, color)
+            self.value.configure(text="%d %%" % int(value))
+            if sizes is not None:
+                self.sizes.configure(text=sizes)
+
+        # -- work ---------------------------------------------------------
+
+        def start(self):
+            if platform.system() == "Darwin" and not macos_supported():
+                self.show_unsupported()
+                return
+            existing = installed_app()
+            if existing:
+                self.set_status(T["stage_start"], existing)
+                self.set_progress(100, T["installed"])
+                self.launch(existing)
+                return
+            self.begin()
+
+        def show_unsupported(self):
+            """Explain the macOS requirement instead of starting a broken install."""
+            self.working = False
+            version = platform.mac_ver()[0] or "?"
+            self.set_status(
+                T["failed"], T["old_macos"].format(version=version), danger=True
+            )
+            self.set_progress(0, T["stopped"], palette["danger"])
+            self.button.configure_button(T["close"], kind="primary", command=self.close)
+
+        def begin(self):
+            self.working = True
+            self.set_status(T["stage_download"], T["detail_download"])
+            self.sizes.configure(text="")
+            self.set_progress(0, color=palette["accent"])
+            self.button.configure_button(T["cancel"], kind="ghost", command=self.close)
+            threading.Thread(target=self.work, daemon=True).start()
+            self.root.after(80, self.pump)
+
+        def retry(self):
+            self.begin()
+
+        def work(self):
+            def stage(key):
+                self.events.put(("stage", key))
+
+            def progress(value, sizes):
+                self.events.put(("progress", value, sizes))
+
+            release = None
+            try:
+                release = resolve_release()
+            except Exception:
+                # A rate-limited API or a missing manifest must not block the
+                # installer: the pinned build still works.
+                release = None
+            try:
+                if platform.system() == "Darwin":
+                    path, _ = install_macos(progress, stage, release=release)
+                else:
+                    path, _ = install_windows(progress, stage, release=release)
+            except InstallError as error:
+                self.events.put(("error", str(error)))
+            except Exception:
+                self.events.put(("error", T["network"]))
+            else:
+                self.events.put(("launch", path))
+
+        def pump(self):
+            try:
+                while True:
+                    self.apply(self.events.get_nowait())
+            except queue.Empty:
+                pass
+            if self.working:
+                self.root.after(80, self.pump)
+
+        def apply(self, event):
+            kind = event[0]
+            if kind == "stage":
+                key = event[1]
+                self.set_status(T["stage_" + key], T["detail_" + key])
+            elif kind == "progress":
+                self.set_progress(event[1], event[2])
+            elif kind == "launch":
+                self.set_progress(100, T["installed"])
+                self.set_status(T["stage_start"], event[1])
+                self.launch(event[1])
+            elif kind == "error":
+                self.working = False
+                self.set_status(T["failed"], event[1], danger=True)
+                self.set_progress(self.bar.value, T["stopped"], palette["danger"])
+                self.button.configure_button(T["retry"], kind="primary", command=self.retry)
+
+        def launch(self, path):
+            self.working = False
+            self.button.configure_button(T["close"], kind="primary", command=self.close)
+            try:
+                start_app(path)
+            except Exception:
+                self.set_status(T["failed"], T["start"], danger=True)
+                return
+            self.root.after(2000, self.close)
+
+        def close(self):
+            self.working = False
+            try:
+                self.root.destroy()
+            except tk.TclError:
+                pass
+
+    root = tk.Tk()
+    family = pick_family(tkfont)
+    window = InstallerWindow(root)
+    window.start()
+    root.mainloop()
+    return 0
+
+
+def pick_family(tkfont):
+    """The desktop font of the system, or a safe fallback."""
+    available = set(tkfont.families())
+    for name in ("SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "Helvetica Neue", "Arial"):
+        if name in available:
+            return name
+    return "TkDefaultFont"
+
+
+# --------------------------------------------------------------------------
+# Terminal mode and entry point.
+# --------------------------------------------------------------------------
 
 
 def say(text):
@@ -40,111 +1051,74 @@ def fail(text):
     if platform.system() == "Windows":
         try:
             import ctypes
-            ctypes.windll.user32.MessageBoxW(None, text, "OrbitAutoPilot", 0x10)
+
+            ctypes.windll.user32.MessageBoxW(None, text, T["title"], 0x10)
         except Exception:
             pass
 
 
-def base_dir():
-    if getattr(sys, "frozen", False):
-        return os.path.dirname(sys.executable)
+def attach_parent_console():
+    """Let a windowed Windows exe print into the cmd window that started it."""
+    if platform.system() != "Windows" or not getattr(sys, "frozen", False):
+        return False
     try:
-        return os.path.dirname(os.path.abspath(__file__))
-    except NameError:
-        return os.getcwd()
+        import ctypes
+
+        if not ctypes.windll.kernel32.AttachConsole(-1):
+            return False
+        sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+        sys.stderr = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+        return True
+    except Exception:
+        return False
 
 
-def install_dir():
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return os.path.join(base, "OrbitAutoPilot")
+def run_console():
+    attach_parent_console()
 
+    def stage(key):
+        say("[...] " + T["stage_" + key])
 
-def find_exe():
-    for folder in (base_dir(), install_dir()):
-        path = os.path.join(folder, EXE_NAME)
-        if os.path.isfile(path) and os.path.getsize(path) > 1024:
-            return path
-    return None
+    def progress(value, sizes):
+        say("[%3d%%] %s" % (int(value), sizes or ""))
 
+    if platform.system() == "Darwin" and not macos_supported():
+        fail(T["old_macos"].format(version=platform.mac_ver()[0] or "?"))
+        return 1
 
-def sha256_of(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def extract_exe(archive, folder):
-    target = os.path.join(folder, EXE_NAME)
-    with zipfile.ZipFile(archive) as bundle:
-        for name in bundle.namelist():
-            if name.lower().endswith(EXE_NAME.lower()):
-                with bundle.open(name) as src, open(target, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                break
-        else:
-            raise RuntimeError("The download has no OrbitAutoPilot.exe.")
-    return target
-
-
-def download_exe():
-    folder = install_dir()
-    os.makedirs(folder, exist_ok=True)
-    archive = os.path.join(folder, "OrbitAutoPilot-" + VERSION + ".zip")
-    say("Downloading OrbitAutoPilot " + VERSION + " ...")
-    urllib.request.urlretrieve(ZIP_URL, archive)
-    if sha256_of(archive) != ZIP_SHA256:
+    try:
         try:
-            os.remove(archive)
-        except OSError:
-            pass
-        raise RuntimeError("The download is damaged. Try again.")
-    say("Download checked.")
-    exe = extract_exe(archive, folder)
-    try:
-        os.remove(archive)
-    except OSError:
-        pass
-    return exe
-
-
-def start(path):
-    system = platform.system()
-    if system == "Windows":
-        subprocess.Popen([path], close_fds=True)
-    elif system == "Darwin":
-        subprocess.Popen(["open", path])
-    else:
-        subprocess.Popen([path])
-
-
-def start_macos():
-    app = "/Applications/OrbitAutoPilot.app"
-    if os.path.isdir(app):
-        subprocess.Popen(["open", app])
-        return
-    image = os.path.join(tempfile.gettempdir(), "OrbitAutoPilot-" + VERSION + ".dmg")
-    say("Downloading the macOS build ...")
-    urllib.request.urlretrieve(MAC_URL, image)
-    subprocess.Popen(["open", image])
-    say("Move OrbitAutoPilot to Applications, then open it.")
-
-
-def main():
-    if platform.system() == "Darwin":
-        start_macos()
-        return 0
-    exe = find_exe()
-    if not exe:
-        exe = download_exe()
-    start(exe)
+            release = resolve_release()
+        except Exception:
+            release = None
+        if platform.system() == "Darwin":
+            path, _ = install_macos(progress, stage, release=release)
+        else:
+            path, _ = install_windows(progress, stage, release=release)
+        stage("start")
+        start_app(path)
+    except InstallError as error:
+        fail(str(error))
+        return 1
+    except Exception as error:
+        fail(T["network"] + " " + str(error))
+        return 1
     return 0
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if "--console" in args:
+        return run_console()
+    enable_dpi_awareness()
     try:
-        sys.exit(main())
+        return run_gui()
+    except ImportError:
+        return run_console()
     except Exception as error:
         fail(str(error))
-        sys.exit(1)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

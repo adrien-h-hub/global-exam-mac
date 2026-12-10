@@ -271,6 +271,51 @@ def test_card_tokens_are_consistent_in_both_appearances():
     assert ui.muted_text("sepia") == ui.TEXT_COLORS["dark"]["muted"]
 
 
+def _contrast(first, second):
+    def channel(value):
+        value = int(value.lstrip("#"), 16) / 255
+        return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+
+    def luminance(color):
+        return 0.2126 * channel(color[1:3]) + 0.7152 * channel(color[3:5]) + 0.0722 * channel(color[5:7])
+
+    high, low = sorted((luminance(first), luminance(second)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_button_styles_are_readable_in_both_appearances():
+    for appearance in ui.APPEARANCES:
+        for role in ("primary", "success", "danger", "neutral", "secondary", "secondary_danger"):
+            style = ui.button_style(role, appearance)
+            assert set(style) == {"fg_color", "hover_color", "text_color"}
+            assert _contrast(style["fg_color"], style["text_color"]) >= 4.5
+            assert _contrast(style["hover_color"], style["text_color"]) >= 4.5
+
+
+def test_unknown_button_role_falls_back_to_secondary():
+    assert ui.button_style("glow", "light") == ui.button_style("secondary", "light")
+    assert ui.button_style(None, "dark") == ui.button_style("secondary", "dark")
+
+
+def test_action_states_never_enable_both_buttons():
+    assert ui.action_states(False, False) == {"start": "normal", "pause": "disabled"}
+    assert ui.action_states(True, False) == {"start": "disabled", "pause": "normal"}
+    assert ui.action_states(False, True) == {"start": "disabled", "pause": "normal"}
+    assert ui.action_states(True, True) == {"start": "disabled", "pause": "normal"}
+
+
+def test_dashboard_tokens_are_readable_in_both_appearances():
+    for appearance in ui.APPEARANCES:
+        style = ui.dashboard_style(appearance)
+        assert _contrast(style["bg"], style["text"]) >= 7.0
+        assert _contrast(style["surface"], style["muted"]) >= 4.5
+        assert set(style) >= {"bg", "text", "muted", "faint", "line", "track", "accent", "ok", "danger"}
+
+
+def test_unknown_dashboard_appearance_falls_back_to_dark():
+    assert ui.dashboard_style("sepia") == ui.dashboard_style("dark")
+
+
 def test_refresh_description_updates_the_accessible_copy():
     class Widget:
         pass

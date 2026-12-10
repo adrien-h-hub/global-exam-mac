@@ -28,9 +28,18 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install "pyinstaller>=6.10,<7"
+          python -m pip install pillow
+
+      - name: Check the launcher assets
+        run: python scripts/build_launcher_assets.py --check
 
       - name: Build launcher exe
-        run: python -m PyInstaller --noconfirm --clean --onefile --name "OrbitAutoPilotLauncher" launcher.py
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --name "OrbitAutoPilotLauncher"
+          --icon "assets/launcher.ico"
+          --add-data "assets/launcher_logo.png;assets"
+          launcher.py
 
       - name: Upload launcher exe
         uses: actions/upload-artifact@v4
@@ -40,8 +49,16 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    name: Build macOS launcher app
-    runs-on: macos-latest
+    name: Build macOS launcher (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -54,17 +71,71 @@ jobs:
       - name: Install PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "pyinstaller>=6.10,<7"
+          python -m pip install "pyinstaller>=6.10,<7" pillow
+
+      - name: Check the launcher assets
+        run: python scripts/build_launcher_assets.py --check
 
       - name: Build launcher app
-        run: python -m PyInstaller --noconfirm --clean --windowed --name "OrbitAutoPilotLauncher" launcher.py
+        run: >
+          python -m PyInstaller --noconfirm --clean --windowed
+          --osx-bundle-identifier "com.orbitautopilot.launcher"
+          --name "OrbitAutoPilotLauncher"
+          --icon "assets/OrbitAutoPilot.icns"
+          --add-data "assets/launcher_logo.png:assets"
+          launcher.py
+
+      - name: Upload the single-architecture app
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-macos-${{ matrix.arch }}
+          path: dist/OrbitAutoPilotLauncher.app
+          if-no-files-found: error
+
+  package-macos:
+    name: Merge universal2 macOS launcher
+    needs: build-macos
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download both architectures
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Merge arm64 and x86_64 into universal2
+        run: |
+          set -euo pipefail
+          scripts/merge_universal2.sh \
+            "artifacts/launcher-macos-arm64/OrbitAutoPilotLauncher.app" \
+            "artifacts/launcher-macos-x86_64/OrbitAutoPilotLauncher.app" \
+            "dist/OrbitAutoPilotLauncher.app"
+
+      - name: Stamp, sign and verify the launcher bundle
+        run: |
+          set -euo pipefail
+          python scripts/set_bundle_version.py "dist/OrbitAutoPilotLauncher.app" "$(cat client/VERSION)"
+          scripts/sign_app.sh "dist/OrbitAutoPilotLauncher.app" "-" "assets/entitlements.plist"
+          archs="$(lipo -archs "dist/OrbitAutoPilotLauncher.app/Contents/MacOS/OrbitAutoPilotLauncher")"
+          echo "launcher archs: $archs"
+          case " $archs " in
+            *" arm64 "*) ;;
+            *) echo "::error::the launcher has no arm64 slice"; exit 1 ;;
+          esac
+          case " $archs " in
+            *" x86_64 "*) ;;
+            *) echo "::error::the launcher has no x86_64 slice"; exit 1 ;;
+          esac
+          lipo -archs "dist/OrbitAutoPilotLauncher.app/Contents/Frameworks/Python.framework/Versions/3.11/Python" || true
 
       - name: Zip the app bundle
         run: |
           cd dist
           zip -r OrbitAutoPilotLauncher-macos.zip OrbitAutoPilotLauncher.app
 
-      - name: Upload launcher app
+      - name: Upload the universal2 app
         uses: actions/upload-artifact@v4
         with:
           name: launcher-macos
@@ -73,7 +144,7 @@ jobs:
 
   attach:
     name: Attach binaries to release
-    needs: [build-windows, build-macos]
+    needs: [build-windows, package-macos]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
@@ -91,8 +162,8 @@ jobs:
           tag="${RELEASE_TAG:-launcher-mac-windows-v3.5}"
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" \
-              --title "Launcher macOS + Windows v3.5" \
-              --notes "Download OrbitAutoPilotLauncher.exe (Windows) or OrbitAutoPilotLauncher-macos.zip (macOS). Source: launcher.py in this repository."
+              --title "Launcher macOS + Windows" \
+              --notes "Download OrbitAutoPilotLauncher.exe (Windows) or OrbitAutoPilotLauncher-macos.zip (macOS, Apple silicon and Intel). Source: launcher.py in this repository."
           fi
           gh release upload "$tag" \
             artifacts/launcher-windows/OrbitAutoPilotLauncher.exe \

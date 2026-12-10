@@ -1,5 +1,15 @@
 # OrbitAutoPilot release notes
 
+## 3.5.1
+
+- **New dashboard, rebuilt from zero.** One calm surface, one blue accent and one clear hierarchy: brand and four live sensors, a single status line, the automation card, a thin batch bar, large Start/Pause buttons, the activity log and a quiet footer with the licence email and tools. Light and dark follow the system. All commands, shortcuts, presets, history, setup check, support bundle and updater are unchanged.
+- **New installer window.** The launcher is now a small native window with the product mark, the version, a real progress bar and one button per state. The SHA-256 digest is still checked. On macOS the app is copied to Applications; on Windows it is installed in your user folder.
+- **The launcher installs the newest published release.** It reads the release manifest, so a launcher built once keeps installing the current app after an update. A damaged manifest falls back to the last pinned build.
+- **Clear macOS requirement.** The launcher checks the macOS version before it downloads anything. macOS 11 Big Sur or newer is required, because the automated Chromium browser no longer runs on macOS 10.15 and older. The browser engine is pinned to the last Playwright build that supports Big Sur, so the stated minimum is true rather than optimistic.
+- **English and French.** Every new label, state and error message exists in both languages.
+
+Installation on macOS is unchanged: open the DMG, drag the app to Applications, sign in, log in to GlobalExam manually, then click START BOT. On Windows, extract the ZIP to a writable folder, run `OrbitAutoPilot.exe`, then follow the same sign-in and START steps.
+
 ## 3.5.0
 
 - **Setup Check with self-repair.** A guided checklist verifies the browser engine, Playwright driver, data folder, Keychain, free disk and app signature. Repair buttons install Chromium, clear stale browser locks and open the data folder. It opens automatically on first run and is available as `--health-check`.
