@@ -1,8 +1,11 @@
-# Runtime dependencies for the OrbitAutoPilot client (v3.5.0).
+# Runtime dependencies for the OrbitAutoPilot client (v3.5.1).
 # PyInstaller is deliberately not listed here: it is only needed for builds.
 customtkinter>=5.2,<6
 beautifulsoup4>=4.12,<5
-playwright>=1.44,<2
+# Playwright 1.57 switched to Chrome for Testing and 1.59 dropped macOS 11.
+# Keep the last Chromium engine that still starts on Big Sur; the app promises
+# macOS 11 support. Raise this pin only together with MINIMUM_MACOS.
+playwright>=1.44,<1.57
 supabase>=2,<3
 pillow>=10
 

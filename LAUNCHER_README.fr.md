@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/icon_1024.png" width="96" alt="Icône OrbitAutoPilot">
+  <img src="assets/launcher_logo.png" width="112" alt="Logo du lanceur OrbitAutoPilot">
 </p>
 
 <h1 align="center">Lanceur OrbitAutoPilot</h1>
 
 <p align="center">
-  <strong>Un petit lanceur qui ouvre OrbitAutoPilot 3.5.0 sous Windows et macOS.</strong><br>
+  <strong>Un petit lanceur qui ouvre OrbitAutoPilot 3.5.1 sous Windows et macOS.</strong><br>
   Si l’application manque, le lanceur télécharge la version officielle, vérifie son empreinte SHA-256 puis la démarre.
 </p>
 
@@ -15,7 +15,7 @@
   <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/tag/launcher-mac-windows-v3.5">Télécharger</a>
 </p>
 
-> Version 3.5.0 · Windows 10/11 x64 · macOS 11 Big Sur ou plus récent
+> Version 3.5.1 · Windows 10/11 x64 · macOS 11 Big Sur ou plus récent
 
 Le lanceur est facultatif. Vous pouvez toujours télécharger l’application directement depuis la page des versions. Lisez le [README.fr.md](README.fr.md) principal pour l’application elle-même.
 
@@ -39,9 +39,11 @@ Le lanceur est facultatif. Vous pouvez toujours télécharger l’application di
 <a id="ce-que-fait-le-lanceur"></a>
 ## Ce que fait le lanceur
 
+Vous double-cliquez sur le lanceur. Une fenêtre d’installation s’ouvre avec le logo, la version et une barre de progression. Il n’y a ni fenêtre de terminal ni texte à lire. La fenêtre suit le mode clair ou sombre de votre système.
+
 1. Il cherche `OrbitAutoPilot.exe` à côté du lanceur et dans `%LOCALAPPDATA%\OrbitAutoPilot`.
 2. Si l’application est présente, il la démarre. Rien n’est téléchargé.
-3. Si l’application manque, il télécharge le ZIP officiel 3.5.0 depuis la page des versions de ce dépôt.
+3. Si l’application manque, il lit le manifeste de la dernière version et télécharge l’application officielle actuelle depuis la page des versions de ce dépôt.
 4. Il compare l’empreinte SHA-256 du ZIP avec la valeur écrite dans le lanceur.
 5. Si l’empreinte correspond, il extrait `OrbitAutoPilot.exe` et le démarre.
 6. Si l’empreinte ne correspond pas, il supprime le téléchargement et affiche une erreur. Il ne démarre rien.
@@ -77,25 +79,27 @@ Les deux fichiers sont compilés par GitHub Actions à partir de `launcher.py`, 
 2. Placez-le dans un dossier accessible en écriture, par exemple `%LOCALAPPDATA%\OrbitAutoPilot`.
 3. Double-cliquez sur le fichier.
 4. Si SmartScreen apparaît, cliquez sur **Informations complémentaires**, puis **Exécuter quand même**. Le fichier n’est pas signé avec un certificat payant.
-5. Une fenêtre de console affiche la progression. Gardez-la ouverte jusqu’au démarrage de l’application.
+5. La fenêtre d’installation affiche une barre de progression et un pourcentage. Gardez-la ouverte jusqu’à ce que la barre soit pleine. OrbitAutoPilot démarre ensuite tout seul.
 
 Le premier lancement télécharge environ 72 Mo. Les lancements suivants démarrent tout de suite, car l’application est déjà sur l’ordinateur.
 
 <details>
-<summary><strong>Utiliser le lanceur dans un terminal</strong></summary>
+<summary><strong>Utiliser le lanceur depuis un terminal</strong></summary>
+
+La fenêtre s’ouvre par défaut. Ajoutez `--console` pour obtenir un affichage texte à la place :
 
 ```bat
-OrbitAutoPilotLauncher.exe
+OrbitAutoPilotLauncher.exe --console
 ```
-
-La console affiche l’une de ces lignes :
 
 ```text
-Downloading OrbitAutoPilot 3.5.0 ...
-Download checked.
+[...] Téléchargement d’OrbitAutoPilot 3.5.1
+[ 42%] 30.4 MB / 72.0 MB
+[ 84%] OrbitAutoPilot-3.5.1.zip
+[...] Démarrage d’OrbitAutoPilot 3.5.1
 ```
 
-Une erreur apparaît dans une boîte de dialogue et dans la console.
+Une erreur apparaît dans une boîte de dialogue et dans le terminal.
 
 </details>
 
@@ -104,11 +108,13 @@ Une erreur apparaît dans une boîte de dialogue et dans la console.
 <a id="macos"></a>
 ## macOS
 
+Le lanceur vérifie la version de macOS avant tout téléchargement. macOS 11 Big Sur ou plus récent est requis : le navigateur Chromium automatisé ne peut pas fonctionner sous macOS 10.15 ou plus ancien. Sur un Mac plus ancien, la fenêtre explique la condition et s’arrête.
+
 1. Téléchargez `OrbitAutoPilotLauncher-macos.zip`.
 2. Décompressez-le. Vous obtenez `OrbitAutoPilotLauncher.app`.
 3. Faites un clic droit sur l’application, choisissez **Ouvrir**, puis **Ouvrir** de nouveau. La version n’est pas notariée.
 4. Le lanceur ouvre `/Applications/OrbitAutoPilot.app` quand elle existe.
-5. Si l’application manque, le lanceur télécharge le DMG et l’ouvre. Glissez **OrbitAutoPilot** dans **Applications**, puis ouvrez-la.
+5. Si l’application manque, la fenêtre d’installation télécharge le DMG, copie `OrbitAutoPilot.app` dans **Applications** puis la démarre. Si **Applications** n’est pas accessible en écriture, elle utilise `~/Applications`.
 
 Si macOS indique que l’application ne peut pas être vérifiée, ouvrez **Réglages Système → Confidentialité et sécurité**, trouvez le message concernant le lanceur et cliquez sur **Ouvrir quand même**.
 
@@ -120,9 +126,9 @@ Si macOS indique que l’application ne peut pas être vérifiée, ouvrez **Rég
 | Étape | Windows | macOS |
 | --- | --- | --- |
 | Trouver l’application | `OrbitAutoPilot.exe` à côté du lanceur ou dans `%LOCALAPPDATA%\OrbitAutoPilot` | `/Applications/OrbitAutoPilot.app` |
-| Télécharger | `OrbitAutoPilot-3.5.0-windows-x64.zip` | `OrbitAutoPilot-3.5.0-universal2.dmg` |
+| Télécharger | `OrbitAutoPilot-3.5.1-windows-x64.zip` | `OrbitAutoPilot-3.5.1-universal2.dmg` |
 | Vérifier | Empreinte SHA-256 du ZIP | Aucune vérification d’empreinte ; le DMG est ouvert tel que téléchargé |
-| Démarrer | `OrbitAutoPilot.exe` | `open /Applications/OrbitAutoPilot.app` |
+| Démarrer | `OrbitAutoPilot.exe` | `OrbitAutoPilot.app` copiée dans **Applications**, puis ouverte |
 
 Le téléchargement Windows est vérifié avec cette empreinte :
 
@@ -147,7 +153,7 @@ Le lanceur supprime le ZIP après avoir extrait l’exe. L’application garde s
 <a id="lancer-depuis-le-code-source"></a>
 ## Lancer le lanceur depuis le code source
 
-Vous avez besoin de Python 3.8 ou plus récent. Le lanceur n’utilise que la bibliothèque standard.
+Vous avez besoin de Python 3.8 ou plus récent. Le lanceur n’utilise que la bibliothèque standard, avec Tk pour la fenêtre. Sous Linux, installez d’abord `python3-tk`.
 
 ```bash
 git clone https://github.com/adrien-h-hub/global-exam-mac.git
@@ -185,15 +191,25 @@ Pour compiler sur votre ordinateur :
 ```powershell
 # Windows
 python -m pip install "pyinstaller>=6.10,<7"
-python -m PyInstaller --noconfirm --clean --onefile --name "OrbitAutoPilotLauncher" launcher.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed `
+  --name "OrbitAutoPilotLauncher" `
+  --icon "assets/launcher.ico" `
+  --add-data "assets/launcher_logo.png;assets" `
+  launcher.py
 ```
 
 ```bash
 # macOS
 python3 -m pip install "pyinstaller>=6.10,<7"
-python3 -m PyInstaller --noconfirm --clean --windowed --name "OrbitAutoPilotLauncher" launcher.py
+python3 -m PyInstaller --noconfirm --clean --windowed \
+  --name "OrbitAutoPilotLauncher" \
+  --icon "assets/OrbitAutoPilot.icns" \
+  --add-data "assets/launcher_logo.png:assets" \
+  launcher.py
 cd dist && zip -r OrbitAutoPilotLauncher-macos.zip OrbitAutoPilotLauncher.app
 ```
+
+L’icône de la fenêtre et celle de l’exe viennent de `assets/launcher_logo.png` et `assets/launcher.ico`. Lancez `python scripts/build_launcher_assets.py` pour les redessiner. Ce script a besoin de Pillow.
 
 ---
 
@@ -214,17 +230,17 @@ L’empreinte SHA-256 du ZIP ne correspond pas. Le lanceur a supprimé le fichie
 
 1. Vérifiez votre réseau ou votre VPN. Un proxy peut modifier le fichier.
 2. Relancez le lanceur.
-3. Si l’erreur revient, téléchargez `OrbitAutoPilot-3.5.0-windows-x64.zip` depuis la page des versions, décompressez-le et lancez `OrbitAutoPilot.exe` directement.
+3. Si l’erreur revient, téléchargez `OrbitAutoPilot-3.5.1-windows-x64.zip` depuis la page des versions, décompressez-le et lancez `OrbitAutoPilot.exe` directement.
 
 </details>
 
 <details>
 <summary><strong>Le lanceur se ferme tout de suite et rien ne se passe</strong></summary>
 
-Ouvrez un terminal dans le dossier du lanceur et démarrez-le depuis ce terminal. La console affiche l’erreur.
+Ouvrez un terminal dans le dossier du lanceur et démarrez-le en mode console. Le terminal affiche alors le message d’erreur.
 
 ```bat
-OrbitAutoPilotLauncher.exe
+OrbitAutoPilotLauncher.exe --console
 ```
 
 Causes fréquentes : pas d’internet, un pare-feu qui bloque `github.com`, ou un antivirus qui bloque un nouvel exe.
@@ -251,7 +267,7 @@ Faites un clic droit sur `OrbitAutoPilotLauncher.app` et choisissez **Ouvrir**. 
 <details>
 <summary><strong>Quelle version le lanceur installe-t-il ?</strong></summary>
 
-La 3.5.0, la version indiquée dans `launcher.py`. Pour la changer, modifiez `VERSION`, `ZIP_URL` et `ZIP_SHA256` dans ce fichier, puis recompilez les binaires.
+La 3.5.1, la version indiquée dans `launcher.py`. Le lanceur télécharge la dernière version publiée : une mise à jour normale ne demande donc pas un nouveau lanceur. Pour changer l’étiquette de la fenêtre, modifiez `VERSION`, puis recompilez les binaires. Les valeurs `ZIP_URL`/`ZIP_SHA256` ne servent que de secours si le manifeste ne peut pas être lu.
 
 </details>
 

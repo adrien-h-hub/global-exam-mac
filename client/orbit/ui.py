@@ -50,6 +50,82 @@ TEXT_COLORS = {
     },
 }
 
+# Button roles keep the primary action, destructive action and neutral tools
+# consistent in both appearances. Text colours are chosen for 4.5:1 contrast.
+BUTTON_COLORS = {
+    "dark": {
+        "primary": {"fg_color": "#2563EB", "hover_color": "#1D4ED8", "text_color": "#FFFFFF"},
+        "success": {"fg_color": "#10B981", "hover_color": "#34D399", "text_color": "#052E16"},
+        "danger": {"fg_color": "#B91C1C", "hover_color": "#991B1B", "text_color": "#FFFFFF"},
+        "neutral": {"fg_color": "#4B5563", "hover_color": "#374151", "text_color": "#F9FAFB"},
+        "secondary": {"fg_color": "#334155", "hover_color": "#475569", "text_color": "#F8FAFC"},
+        "secondary_danger": {"fg_color": "#7F1D1D", "hover_color": "#991B1B", "text_color": "#FEE2E2"},
+        "accent": {"fg_color": "#4C9AFF", "hover_color": "#2F80ED", "text_color": "#08131F"},
+        "outline": {
+            "fg_color": "transparent",
+            "hover_color": "#16212C",
+            "text_color": "#CBD5E1",
+            "border_color": "#334254",
+            "border_width": 1,
+        },
+        "ghost": {"fg_color": "transparent", "hover_color": "#16212C", "text_color": "#94A3B8"},
+    },
+    "light": {
+        "primary": {"fg_color": "#1D4ED8", "hover_color": "#1E40AF", "text_color": "#FFFFFF"},
+        "success": {"fg_color": "#047857", "hover_color": "#065F46", "text_color": "#FFFFFF"},
+        "danger": {"fg_color": "#B91C1C", "hover_color": "#991B1B", "text_color": "#FFFFFF"},
+        "neutral": {"fg_color": "#E5E7EB", "hover_color": "#D1D5DB", "text_color": "#111827"},
+        "secondary": {"fg_color": "#E2E8F0", "hover_color": "#CBD5E1", "text_color": "#0F172A"},
+        "secondary_danger": {"fg_color": "#FEE2E2", "hover_color": "#FECACA", "text_color": "#7F1D1D"},
+        "accent": {"fg_color": "#1570EF", "hover_color": "#175CD3", "text_color": "#FFFFFF"},
+        "outline": {
+            "fg_color": "transparent",
+            "hover_color": "#F5F7FA",
+            "text_color": "#344054",
+            "border_color": "#D0D5DD",
+            "border_width": 1,
+        },
+        "ghost": {"fg_color": "transparent", "hover_color": "#F5F7FA", "text_color": "#667085"},
+    },
+}
+
+# Dashboard surface tokens. The window is one calm surface; cards sit on it with
+# a hairline border, one blue accent and semantic green/amber/red for state only.
+DASHBOARD_COLORS = {
+    "light": {
+        "bg": "#FFFFFF",
+        "surface": "#FFFFFF",
+        "text": "#101828",
+        "muted": "#667085",
+        "faint": "#98A2B3",
+        "line": "#EAECF0",
+        "track": "#EEF1F5",
+        "accent": "#1570EF",
+        "accent_press": "#175CD3",
+        "accent_text": "#FFFFFF",
+        "ok": "#12B76A",
+        "warn": "#F79009",
+        "danger": "#B42318",
+        "soft": "#F9FAFB",
+    },
+    "dark": {
+        "bg": "#0F1720",
+        "surface": "#0F1720",
+        "text": "#E7EDF3",
+        "muted": "#94A3B8",
+        "faint": "#64748B",
+        "line": "#1E2A36",
+        "track": "#1B2733",
+        "accent": "#4C9AFF",
+        "accent_press": "#2F80ED",
+        "accent_text": "#08131F",
+        "ok": "#3DD68C",
+        "warn": "#F5B544",
+        "danger": "#F97066",
+        "soft": "#131D27",
+    },
+}
+
 # Pill-shaped status badges. Each state carries the dot, text, background and
 # border colours so the whole badge can be restyled from one lookup.
 BADGE_STATES = {
@@ -119,6 +195,11 @@ def card_style(appearance="dark"):
     return dict(CARD_COLORS[normalise_appearance(appearance)])
 
 
+def dashboard_style(appearance="dark"):
+    """Surface, text and state colours for the main dashboard window."""
+    return dict(DASHBOARD_COLORS[normalise_appearance(appearance)])
+
+
 def muted_text(appearance="dark"):
     """Low-emphasis label colour for hints and metadata."""
     return text_color("muted", appearance)
@@ -128,6 +209,18 @@ def badge_palette(state, appearance="dark"):
     """Colour set for a status pill; unknown states degrade to ``idle``."""
     palette = BADGE_STATES[normalise_appearance(appearance)]
     return dict(palette[normalise_state(state)])
+
+
+def button_style(role="secondary", appearance="dark"):
+    """CustomTkinter colours for a button role; unknown roles use secondary."""
+    palette = BUTTON_COLORS[normalise_appearance(appearance)]
+    return dict(palette.get(str(role or "").strip().lower(), palette["secondary"]))
+
+
+def action_states(running, queued=False):
+    """Enable exactly one of Start/Pause for the current queue state."""
+    busy = bool(running or queued)
+    return {"start": "disabled" if busy else "normal", "pause": "normal" if busy else "disabled"}
 
 
 def detect_appearance(runner=subprocess.run, is_mac=None, environ=None, is_windows=None):

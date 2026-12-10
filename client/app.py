@@ -130,35 +130,150 @@ def bind_shortcuts(
     return bindings
 
 
+class BrandMark(tk.Canvas):
+    """The small orbit mark shown at the top left of the dashboard."""
+
+    def __init__(self, parent, size=30, background="#FFFFFF"):
+        super().__init__(
+            parent,
+            width=size,
+            height=size,
+            bg=background,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.size = int(size)
+        self.draw()
+
+    def set_background(self, color):
+        try:
+            self.configure(bg=color)
+        except tk.TclError:
+            pass
+
+    def draw(self):
+        self.delete("all")
+        size = float(self.size)
+        radius = max(4, int(size * 0.27))
+        diameter = radius * 2
+        self.create_oval(0, 0, diameter, size, fill="#0B1524", outline="#0B1524")
+        self.create_oval(size - diameter, 0, size, size, fill="#0B1524", outline="#0B1524")
+        self.create_rectangle(radius, 0, size - radius, size, fill="#0B1524", outline="#0B1524")
+        pad = size * 0.16
+        self.create_oval(
+            pad, size * 0.30, size - pad, size * 0.70, outline="#4C9AFF", width=1.5
+        )
+        self.create_oval(
+            size * 0.37, size * 0.37, size * 0.63, size * 0.63, fill="#12B76A", outline=""
+        )
+        self.create_line(
+            size / 2, size * 0.43, size / 2, size * 0.58, fill="#04231A", width=1.4
+        )
+        self.create_line(
+            size * 0.44,
+            size * 0.48,
+            size / 2,
+            size * 0.42,
+            size * 0.56,
+            size * 0.48,
+            fill="#04231A",
+            width=1.4,
+        )
+
+
+class LanguageSwitch(ctk.CTkFrame):
+    """A compact EN/FR switch: one small bordered control, no chunky segments."""
+
+    def __init__(self, parent, command=None, appearance="dark"):
+        self.appearance = ui.normalise_appearance(appearance)
+        self.command = command
+        self.value = "EN"
+        colors = ui.dashboard_style(self.appearance)
+        super().__init__(
+            parent,
+            corner_radius=6,
+            border_width=1,
+            fg_color=colors["surface"],
+            border_color=colors["line"],
+        )
+        self.buttons = {}
+        for code in ("EN", "FR"):
+            button = ctk.CTkButton(
+                self,
+                text=code,
+                width=29,
+                height=21,
+                corner_radius=0,
+                border_width=0,
+                font=ctk.CTkFont(size=9, weight="bold"),
+                command=lambda value=code: self.select(value),
+            )
+            button.pack(side="left", padx=(1, 0), pady=1)
+            self.buttons[code] = button
+        self.set("EN")
+
+    def select(self, value):
+        self.set(value)
+        if self.command:
+            self.command(value)
+
+    def set(self, value):
+        self.value = "FR" if str(value).upper() == "FR" else "EN"
+        colors = ui.dashboard_style(self.appearance)
+        for code, button in self.buttons.items():
+            if code == self.value:
+                button.configure(
+                    fg_color=colors["text"],
+                    hover_color=colors["text"],
+                    text_color=colors["bg"],
+                )
+            else:
+                button.configure(
+                    fg_color="transparent",
+                    hover_color=colors["soft"],
+                    text_color=colors["muted"],
+                )
+
+    def set_appearance(self, appearance):
+        self.appearance = ui.normalise_appearance(appearance)
+        colors = ui.dashboard_style(self.appearance)
+        self.configure(fg_color=colors["surface"], border_color=colors["line"])
+        self.set(self.value)
+
+
 class StatusBadge:
-    """Pill-shaped telemetry badge with a coloured dot and a live label."""
+    """One live sensor: a coloured dot, its name and its current value."""
 
     def __init__(self, parent, name, appearance="dark"):
         self.name = name
         self.appearance = ui.normalise_appearance(appearance)
+        self.state = "idle"
+        self.detail = None
+        colors = ui.dashboard_style(self.appearance)
         palette = ui.badge_palette("idle", self.appearance)
-        self.frame = ctk.CTkFrame(
-            parent,
-            corner_radius=9,
-            border_width=1,
-            fg_color=palette["background"],
-            border_color=palette["border"],
-        )
+        self.frame = ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0)
         self.dot = ctk.CTkLabel(
             self.frame,
             text="●",
-            width=10,
+            width=8,
             text_color=palette["dot"],
+            font=ctk.CTkFont(size=9),
+        )
+        self.dot.pack(side="left", padx=(0, 4))
+        self.name_lbl = ctk.CTkLabel(
+            self.frame,
+            text=name,
+            text_color=colors["muted"],
             font=ctk.CTkFont(size=10),
         )
-        self.dot.pack(side="left", padx=(8, 3), pady=1)
-        self.label = ctk.CTkLabel(
+        self.name_lbl.pack(side="left", padx=(0, 4))
+        self.value_lbl = ctk.CTkLabel(
             self.frame,
-            text=f"{name}: —",
-            text_color=palette["text"],
-            font=ctk.CTkFont(size=11, weight="bold"),
+            text="—",
+            text_color=colors["text"],
+            font=ctk.CTkFont(size=10, weight="bold"),
         )
-        self.label.pack(side="left", padx=(0, 8), pady=1)
+        self.value_lbl.pack(side="left")
         ui.describe_widget(self.frame, f"{name} status", f"Live telemetry for {name}")
 
     def pack(self, **kwargs):
@@ -168,20 +283,25 @@ class StatusBadge:
         self.state = ui.normalise_state(state)
         self.detail = detail
         palette = ui.badge_palette(self.state, self.appearance)
+        colors = ui.dashboard_style(self.appearance)
         label = detail or self.state.upper()
         try:
-            self.frame.configure(
-                fg_color=palette["background"], border_color=palette["border"]
-            )
             self.dot.configure(text_color=palette["dot"])
-            self.label.configure(text=f"{self.name}: {label}", text_color=palette["text"])
+            self.value_lbl.configure(
+                text=label,
+                text_color=colors["danger"] if self.state == "error" else colors["text"],
+            )
         except tk.TclError:
             pass
 
     def set_appearance(self, appearance):
-        """Re-colour the pill after a live Light/Dark switch."""
+        """Re-colour the sensor after a live light/dark switch."""
         self.appearance = ui.normalise_appearance(appearance)
-        self.set(getattr(self, "state", "idle"), getattr(self, "detail", None))
+        try:
+            self.name_lbl.configure(text_color=ui.dashboard_style(self.appearance)["muted"])
+        except tk.TclError:
+            pass
+        self.set(self.state, self.detail)
 
 
 # =====================================================================
@@ -410,6 +530,12 @@ class GlobalExamDashboard(ctk.CTk):
         super().__init__()
         self.supabase = supabase_client
         self.username = username
+        self.version = version
+        self.platform_name = {"Darwin": "macOS", "Windows": "Windows"}.get(
+            platform.system(), platform.system()
+        )
+        self._status_error = False
+        self._status_tone = "accent"
 
         self.stealth_active = False
         self.db_status = db_connected
@@ -446,8 +572,8 @@ class GlobalExamDashboard(ctk.CTk):
         self._closed = False
         self.appearance = ui.detect_appearance(is_mac=IS_MAC)
         screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
-        self._full_size = fit_window_size(680, 780, screen_width, screen_height)
-        minimum = ui.window_minimums(*self._full_size, min_height=640)
+        self._full_size = fit_window_size(680, 720, screen_width, screen_height)
+        minimum = ui.window_minimums(*self._full_size, min_height=620)
         self._minimum_size = minimum
         self.resizable(True, True)
         self.minsize(*minimum)
@@ -462,7 +588,7 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.geometry(self._normal_geometry)
         # Keep the log readable without pushing the buttons off a 13" MacBook screen.
-        self._log_box_height = min(190, max(90, self._full_size[1] - 640))
+        self._log_box_height = min(170, max(96, self._full_size[1] - 580))
         self._progress_animation = 0
         self._scale_dpi = None
         self._scale_job = None
@@ -508,109 +634,547 @@ class GlobalExamDashboard(ctk.CTk):
         self._themed_buttons.append((button, role))
         return button
 
+    def _short_licence(self):
+        """Keep the licence line readable beside the footer tools."""
+        text = self._tr("app.licence_locked", email=self.bot.authorized_email)
+        return text if len(text) <= 34 else text[:33] + "…"
+
+    def _tool_width(self, text):
+        """A width that fits the current label, without measuring the font."""
+        return max(40, len(str(text)) * 6 + 18)
+
+    def _tool_button(self, parent, key, command):
+        """A quiet text button for the footer and the log header."""
+        button = self._button(
+            parent,
+            role="ghost",
+            text="",
+            width=self._tool_width(self._tr(key)),
+            height=24,
+            corner_radius=5,
+            font=ctk.CTkFont(size=10),
+            command=command,
+        )
+        self._static(button, key)
+        self._tool_buttons.append((button, key))
+        return button
+
+    def _fit_tool_widths(self):
+        for button, key in self._tool_buttons:
+            try:
+                button.configure(width=self._tool_width(self._tr(key)))
+            except tk.TclError:
+                continue
+
     def _build_ui(self):
         self._themed_buttons = []
-        style = ui.card_style(self.appearance)
-        self.header_frame = ctk.CTkFrame(
-            self,
-            corner_radius=16,
-            border_width=1,
-            fg_color=style["surface"],
-            border_color=style["border"],
-        )
-        self.header_frame.pack(fill="x", padx=20, pady=(18, 10))
+        self._tool_buttons = []
+        self._appearance_frames = []
+        self._appearance_labels = []
+        self._appearance_lines = []
+        self._appearance_sliders = []
+        self._appearance_menus = []
+        self._appearance_switches = []
+        self._appearance_bars = []
+        self._appearance_textboxes = []
+        colors = ui.dashboard_style(self.appearance)
+        self.configure(fg_color=colors["bg"])
 
-        top_bar = ctk.CTkFrame(self.header_frame, fg_color="transparent")
-        top_bar.pack(fill="x", padx=18, pady=(14, 0))
+        def section_label(parent, key):
+            label = self._static(
+                ctk.CTkLabel(
+                    parent,
+                    text="",
+                    text_color=colors["faint"],
+                    font=ctk.CTkFont(size=10, weight="bold"),
+                ),
+                key,
+            )
+            self._appearance_labels.append((label, "faint"))
+            return label
 
-        title_block = ctk.CTkFrame(top_bar, fg_color="transparent")
-        title_block.pack(side="left")
+        # -- head: brand, sensors, one status line -----------------------
+        self.header_frame = ctk.CTkFrame(self, fg_color=colors["bg"], corner_radius=0)
+        self.header_frame.pack(fill="x", padx=22, pady=(20, 0))
+        self._appearance_frames.append((self.header_frame, "bg", None))
+
+        head = ctk.CTkFrame(self.header_frame, fg_color="transparent")
+        head.pack(fill="x")
+
+        brand = ctk.CTkFrame(head, fg_color="transparent")
+        brand.pack(side="left")
+        self.brand_mark = BrandMark(brand, 30, colors["bg"])
+        self.brand_mark.pack(side="left", padx=(0, 10))
+        names = ctk.CTkFrame(brand, fg_color="transparent")
+        names.pack(side="left")
         title_lbl = self._static(
             ctk.CTkLabel(
-                title_block, text="", font=ctk.CTkFont(size=20, weight="bold")
+                names,
+                text="",
+                text_color=colors["text"],
+                font=ctk.CTkFont(size=13, weight="bold"),
+                anchor="w",
             ),
             "app.brand",
         )
         title_lbl.pack(anchor="w")
-        subtitle_lbl = self._static(
+        self._appearance_labels.append((title_lbl, "text"))
+        self.subtitle_lbl = self._static(
             ctk.CTkLabel(
-                title_block,
+                names,
                 text="",
-                text_color=ui.muted_text(self.appearance),
-                font=ctk.CTkFont(size=11),
+                text_color=colors["muted"],
+                font=ctk.CTkFont(size=10),
+                anchor="w",
             ),
-            "app.subtitle",
+            "app.tagline",
+            version=self.version,
+            platform=self.platform_name,
         )
-        subtitle_lbl.pack(anchor="w")
+        self.subtitle_lbl.pack(anchor="w", pady=(1, 0))
+        self._appearance_labels.append((self.subtitle_lbl, "muted"))
         ui.describe_widget(title_lbl, "GlobalExam Auto-Pilot", "Application title")
 
-        # Badges are packed right-to-left; ENG ends up rightmost so the reading
-        # order matches the telemetry order DB, LIC, NET, ENG.
+        # Reading order DB, LIC, NET, ENG, like the status cards on the old UI.
+        sensors = ctk.CTkFrame(head, fg_color="transparent")
+        sensors.pack(side="right", pady=(1, 0))
         self.badges = {}
-        for name in ("ENG", "NET", "LIC", "DB"):
-            badge = StatusBadge(top_bar, name, self.appearance)
-            badge.pack(side="right", padx=3)
+        for index, name in enumerate(("DB", "LIC", "NET", "ENG")):
+            badge = StatusBadge(sensors, name, self.appearance)
+            badge.pack(side="left", padx=(0 if index == 0 else 14, 0))
             self.badges[name] = badge
         self.badges["DB"].set("ok" if self.db_status else "error", "OK" if self.db_status else "DOWN")
         self.badges["LIC"].set("ok", "OK")
         self.badges["NET"].set("idle", "—")
         self.badges["ENG"].set("idle", "IDLE")
 
-        tools_row = ctk.CTkFrame(self.header_frame, fg_color="transparent")
-        tools_row.pack(fill="x", padx=18, pady=(10, 0))
-        self.tools_row = tools_row
-        tool_style = {
-            "height": 28,
-            "font": ctk.CTkFont(size=12, weight="bold"),
-        }
-        self.update_btn = self._static(
-            self._button(
-                tools_row, text="", width=96, command=self.check_for_updates, **tool_style
-            ),
-            "tools.updates",
+        self.header_line = ctk.CTkFrame(
+            self.header_frame, height=1, corner_radius=0, fg_color=colors["line"]
         )
-        self.update_btn.pack(side="left")
-        self.support_btn = self._static(
-            self._button(
-                tools_row, text="", width=94, command=self.export_support_bundle, **tool_style
-            ),
-            "tools.support",
-        )
-        self.support_btn.pack(side="left", padx=(8, 0))
-        self.setup_btn = self._static(
-            self._button(
-                tools_row, text="", width=98, command=self.open_setup_check, **tool_style
-            ),
-            "tools.setup",
-        )
-        self.setup_btn.pack(side="left", padx=(8, 0))
-        self.restart_btn = self._static(
-            self._button(
-                tools_row, text="", width=102, command=self.restart_engine, **tool_style
-            ),
-            "tools.restart",
-        )
-        self.restart_btn.pack(side="left", padx=(8, 0))
+        self.header_line.pack(fill="x", pady=(14, 0))
+        self._appearance_lines.append(self.header_line)
 
-        self.prefs_btn = self._button(
-            tools_row,
-            text=i18n.t("tools.preferences_short"),
-            width=38,
-            height=28,
-            font=ctk.CTkFont(size=11, weight="bold"),
-            command=self.open_preferences,
+        self.status_row = ctk.CTkFrame(self.header_frame, fg_color="transparent")
+        self.status_row.pack(fill="x", pady=(12, 14))
+        self.status_dot = ctk.CTkLabel(
+            self.status_row,
+            text="●",
+            width=10,
+            text_color=colors["accent"],
+            font=ctk.CTkFont(size=11),
         )
-        self.prefs_btn.pack(side="right")
-        self.language_switch = ctk.CTkSegmentedButton(
-            tools_row,
-            values=["EN", "FR"],
-            width=82,
-            height=28,
-            font=ctk.CTkFont(size=11, weight="bold"),
-            command=self.on_language_toggle,
+        self.status_dot.pack(side="left", padx=(0, 8), anchor="n")
+        initial_status = browser_status_message(
+            detect_installed_browsers(), playwright_chromium_installed()
         )
-        self.language_switch.pack(side="right", padx=(0, 8))
+        self.status_lbl = ctk.CTkLabel(
+            self.status_row,
+            text=f"{self._tr('status.prefix')} {initial_status}",
+            text_color=colors["text"],
+            font=ctk.CTkFont(size=13, weight="bold"),
+            wraplength=570,
+            justify="left",
+            anchor="w",
+        )
+        self.status_lbl.pack(side="left", fill="x", expand=True)
+        ui.describe_widget(self.status_lbl, self._tr("status.prefix"), initial_status)
+
+        # The updater gets its own quiet progress line, between the status and
+        # the automation card. It stays hidden until a download starts.
+        self.update_panel = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        self.update_note = ctk.CTkLabel(
+            self.update_panel,
+            text="",
+            text_color=colors["accent"],
+            font=ctk.CTkFont(size=10),
+            anchor="w",
+            justify="left",
+        )
+        self.update_note.pack(fill="x")
+        self._appearance_labels.append((self.update_note, "accent"))
+        self.update_bar = ctk.CTkProgressBar(
+            self.update_panel,
+            height=4,
+            corner_radius=2,
+            border_width=0,
+            fg_color=colors["track"],
+            progress_color=colors["accent"],
+        )
+        self.update_bar.set(0.0)
+        self.update_bar.pack(fill="x", pady=(4, 0))
+        self._appearance_bars.append(self.update_bar)
+
+        # -- automation card ---------------------------------------------
+        self.controls_frame = ctk.CTkFrame(
+            self,
+            corner_radius=10,
+            border_width=1,
+            fg_color=colors["surface"],
+            border_color=colors["line"],
+        )
+        self.controls_frame.pack(fill="x", padx=22, pady=0)
+        self._appearance_frames.append((self.controls_frame, "surface", "line"))
+
+        settings_head = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
+        settings_head.pack(fill="x", padx=16, pady=(13, 2))
+        section_label(settings_head, "section.settings").pack(side="left")
+        self.preset_menu = ctk.CTkOptionMenu(
+            settings_head,
+            values=self._preset_menu_values(),
+            width=128,
+            height=26,
+            corner_radius=6,
+            font=ctk.CTkFont(size=10),
+            dropdown_font=ctk.CTkFont(size=11),
+            fg_color=colors["surface"],
+            button_color=colors["surface"],
+            button_hover_color=colors["soft"],
+            text_color=colors["text"],
+            dropdown_fg_color=colors["surface"],
+            dropdown_hover_color=colors["soft"],
+            dropdown_text_color=colors["text"],
+            command=self.on_preset_change,
+        )
+        self.preset_menu.pack(side="right")
+        self.preset_menu.set(self._preset_display(orbit_state.match_preset(self.settings)))
+        self._appearance_menus.append(self.preset_menu)
+        ui.describe_widget(self.preset_menu, self._tr("a11y.preset"), self._tr("a11y.preset"))
+
+        slider_grid = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
+        slider_grid.pack(fill="x", padx=10, pady=(10, 0))
+        for column in range(3):
+            slider_grid.grid_columnconfigure(column, weight=1, uniform="settings")
+
+        def slider_cell(column, label_key):
+            box = ctk.CTkFrame(slider_grid, fg_color="transparent")
+            box.grid(row=0, column=column, sticky="ew", padx=6)
+            top = ctk.CTkFrame(box, fg_color="transparent")
+            top.pack(fill="x")
+            label = self._static(
+                ctk.CTkLabel(
+                    top,
+                    text="",
+                    text_color=colors["muted"],
+                    font=ctk.CTkFont(size=10),
+                    anchor="w",
+                ),
+                label_key,
+            )
+            label.pack(side="left")
+            self._appearance_labels.append((label, "muted"))
+            value = ctk.CTkLabel(
+                top,
+                text="",
+                text_color=colors["text"],
+                font=ctk.CTkFont(size=11, weight="bold"),
+                anchor="e",
+            )
+            value.pack(side="right")
+            self._appearance_labels.append((value, "text"))
+            return box, value
+
+        act_cell, self.act_val_lbl = slider_cell(0, "activities.label")
+        self.act_slider = ctk.CTkSlider(
+            act_cell,
+            from_=1,
+            to=25,
+            number_of_steps=24,
+            height=16,
+            fg_color=colors["track"],
+            progress_color=colors["accent"],
+            button_color=colors["accent"],
+            button_hover_color=colors["accent_press"],
+            command=self.on_settings_change,
+        )
+        self.act_slider.set(self.settings["activities"])
+        self.act_slider.pack(fill="x", pady=(4, 0))
+        self._appearance_sliders.append(self.act_slider)
+        ui.describe_widget(
+            self.act_slider, self._tr("a11y.activities"), self._tr("a11y.activities")
+        )
+
+        time_cell, self.time_val_lbl = slider_cell(1, "minutes.label")
+        self.time_slider = ctk.CTkSlider(
+            time_cell,
+            from_=5,
+            to=60,
+            number_of_steps=55,
+            height=16,
+            fg_color=colors["track"],
+            progress_color=colors["accent"],
+            button_color=colors["accent"],
+            button_hover_color=colors["accent_press"],
+            command=self.on_settings_change,
+        )
+        self.time_slider.set(self.settings["minutes"])
+        self.time_slider.pack(fill="x", pady=(4, 0))
+        self._appearance_sliders.append(self.time_slider)
+        ui.describe_widget(
+            self.time_slider, self._tr("a11y.minutes"), self._tr("a11y.minutes")
+        )
+
+        acc_cell, self.acc_val_lbl = slider_cell(2, "accuracy.label")
+        self.acc_slider = ctk.CTkSlider(
+            acc_cell,
+            from_=75,
+            to=95,
+            number_of_steps=20,
+            height=16,
+            fg_color=colors["track"],
+            progress_color=colors["accent"],
+            button_color=colors["accent"],
+            button_hover_color=colors["accent_press"],
+            command=self.on_settings_change,
+        )
+        self.acc_slider.set(self.settings["accuracy"])
+        self.acc_slider.pack(fill="x", pady=(4, 0))
+        self._appearance_sliders.append(self.acc_slider)
+        ui.describe_widget(
+            self.acc_slider, self._tr("a11y.accuracy"), self._tr("a11y.accuracy")
+        )
+
+        sub_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
+        sub_row.pack(fill="x", padx=16, pady=(12, 14))
+        self.auto_chain_switch = self._static(
+            ctk.CTkSwitch(
+                sub_row,
+                text="",
+                font=ctk.CTkFont(size=10),
+                fg_color=colors["track"],
+                progress_color=colors["accent"],
+                button_color=colors["surface"],
+                button_hover_color=colors["surface"],
+                text_color=colors["muted"],
+                command=self.on_settings_change,
+            ),
+            "auto_chain",
+        )
+        if self.settings["auto_chain"]:
+            self.auto_chain_switch.select()
+        else:
+            self.auto_chain_switch.deselect()
+        self.auto_chain_switch.pack(side="left")
+        self._appearance_switches.append(self.auto_chain_switch)
+        ui.describe_widget(
+            self.auto_chain_switch,
+            self._tr("a11y.auto_chain"),
+            self._tr("a11y.auto_chain"),
+        )
+
+        eta = ctk.CTkFrame(sub_row, fg_color="transparent")
+        eta.pack(side="right")
+        eta_label = self._static(
+            ctk.CTkLabel(
+                eta,
+                text="",
+                text_color=colors["muted"],
+                font=ctk.CTkFont(size=10),
+            ),
+            "eta.label",
+        )
+        eta_label.pack(side="left", padx=(0, 6))
+        self._appearance_labels.append((eta_label, "muted"))
+        self.est_val_lbl = ctk.CTkLabel(
+            eta,
+            text="",
+            text_color=colors["text"],
+            font=ctk.CTkFont(size=11, weight="bold"),
+        )
+        self.est_val_lbl.pack(side="left")
+        self._appearance_labels.append((self.est_val_lbl, "text"))
+
+        # -- thin batch progress ----------------------------------------
+        self.prog_frame = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        self.prog_frame.pack(fill="x", padx=22, pady=(16, 0))
+        batch_top = ctk.CTkFrame(self.prog_frame, fg_color="transparent")
+        batch_top.pack(fill="x")
+        self.prog_lbl = ctk.CTkLabel(
+            batch_top,
+            text="",
+            text_color=colors["muted"],
+            font=ctk.CTkFont(size=10),
+            anchor="w",
+        )
+        self.prog_lbl.pack(side="left", fill="x", expand=True)
+        self._appearance_labels.append((self.prog_lbl, "muted"))
+        self.prog_pct_lbl = ctk.CTkLabel(
+            batch_top,
+            text="0 %",
+            text_color=colors["muted"],
+            font=ctk.CTkFont(size=10, weight="bold"),
+            anchor="e",
+        )
+        self.prog_pct_lbl.pack(side="right")
+        self._appearance_labels.append((self.prog_pct_lbl, "muted"))
+        self.prog_bar = ctk.CTkProgressBar(
+            self.prog_frame,
+            height=6,
+            corner_radius=3,
+            border_width=0,
+            fg_color=colors["track"],
+            progress_color=colors["accent"],
+        )
+        self.prog_bar.set(0.0)
+        self.prog_bar.pack(fill="x", pady=(8, 0))
+        self._appearance_bars.append(self.prog_bar)
+        ui.describe_widget(
+            self.prog_bar, self._tr("a11y.progress"), self._tr("a11y.progress")
+        )
+
+        # -- actions -----------------------------------------------------
+        self.btn_frame = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        self.btn_frame.pack(fill="x", padx=22, pady=(16, 0))
+        self.btn_frame.grid_columnconfigure(0, weight=3)
+        self.btn_frame.grid_columnconfigure(1, weight=2)
+        self.start_btn = self._static(
+            self._button(
+                self.btn_frame,
+                role="accent",
+                text="",
+                height=40,
+                corner_radius=8,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                command=self.start_bot,
+            ),
+            "start",
+        )
+        self.start_btn.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self.stop_btn = self._static(
+            self._button(
+                self.btn_frame,
+                role="outline",
+                text="",
+                height=40,
+                corner_radius=8,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                command=self.stop_bot,
+            ),
+            "pause",
+        )
+        self.stop_btn.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+        self.stealth_btn = self._static(
+            self._button(
+                self.btn_frame,
+                role="outline",
+                text="",
+                width=40,
+                height=40,
+                corner_radius=8,
+                font=ctk.CTkFont(size=14),
+                command=self.toggle_stealth,
+            ),
+            "stealth",
+        )
+        self.stealth_btn.grid(row=0, column=2, sticky="e")
+        ui.describe_widget(self.start_btn, self._tr("a11y.start"), self._tr("a11y.start"))
+        ui.describe_widget(self.stop_btn, self._tr("a11y.pause"), self._tr("a11y.pause"))
+        ui.describe_widget(
+            self.stealth_btn, self._tr("a11y.stealth"), self._tr("a11y.stealth")
+        )
+
+        # -- activity log ------------------------------------------------
+        self.log_frame = ctk.CTkFrame(
+            self,
+            corner_radius=10,
+            border_width=1,
+            fg_color=colors["surface"],
+            border_color=colors["line"],
+        )
+        self.log_frame.pack(fill="both", expand=True, padx=22, pady=(16, 0))
+        self._appearance_frames.append((self.log_frame, "surface", "line"))
+        log_toolbar = ctk.CTkFrame(self.log_frame, fg_color="transparent")
+        log_toolbar.pack(fill="x", padx=14, pady=(10, 0))
+        section_label(log_toolbar, "section.log").pack(side="left")
+        self.history_btn = self._button(
+            log_toolbar,
+            role="outline",
+            text="",
+            width=self._tool_width(self._tr("history.button")),
+            height=24,
+            corner_radius=5,
+            font=ctk.CTkFont(size=10),
+            command=self.open_history,
+        )
+        self._static(self.history_btn, "history.button")
+        self.history_btn.pack(side="right")
+        self._tool_buttons.append((self.history_btn, "history.button"))
+        ui.describe_widget(
+            self.history_btn, self._tr("a11y.history"), self._tr("a11y.history")
+        )
+
+        self.log_box = ctk.CTkTextbox(
+            self.log_frame,
+            height=max(96, self._log_box_height),
+            corner_radius=0,
+            border_width=0,
+            fg_color="transparent",
+            text_color=colors["muted"],
+            font=ctk.CTkFont(family=MONOSPACE_FONT_FAMILY, size=11),
+            scrollbar_button_color=colors["surface"],
+            scrollbar_button_hover_color=colors["surface"],
+        )
+        self.log_box.pack(fill="both", expand=True, padx=10, pady=(6, 8))
+        self.log_box.configure(state="disabled")
+        self._appearance_textboxes.append((self.log_box, "muted"))
+        ui.describe_widget(self.log_box, self._tr("a11y.log"), self._tr("a11y.log"))
+
+        # -- footer: licence and quiet tools -----------------------------
+        self.footer_block = ctk.CTkFrame(self, fg_color=colors["bg"], corner_radius=0)
+        self.footer_block.pack(fill="x", padx=22, pady=(14, 18))
+        self._appearance_frames.append((self.footer_block, "bg", None))
+        footer_line = ctk.CTkFrame(
+            self.footer_block, height=1, corner_radius=0, fg_color=colors["line"]
+        )
+        footer_line.pack(fill="x")
+        self._appearance_lines.append(footer_line)
+        footer_row = ctk.CTkFrame(self.footer_block, fg_color="transparent")
+        footer_row.pack(fill="x", pady=(10, 0))
+        self.email_lbl = ctk.CTkLabel(
+            footer_row,
+            text=self._short_licence(),
+            text_color=colors["faint"],
+            font=ctk.CTkFont(size=10),
+            anchor="w",
+        )
+        self._appearance_labels.append((self.email_lbl, "faint"))
+        self.tools_row = ctk.CTkFrame(footer_row, fg_color="transparent")
+        # Pack the tools first: they keep their width and the licence label
+        # takes what is left, so French never pushes the language switch off.
+        self.tools_row.pack(side="right")
+        self.email_lbl.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.update_btn = self._tool_button(
+            self.tools_row, "tools.updates", self.check_for_updates
+        )
+        self.update_btn.pack(side="left", padx=(0, 4))
+        self.support_btn = self._tool_button(
+            self.tools_row, "tools.support", self.export_support_bundle
+        )
+        self.support_btn.pack(side="left", padx=(0, 4))
+        self.setup_btn = self._tool_button(
+            self.tools_row, "tools.setup", self.open_setup_check
+        )
+        self.setup_btn.pack(side="left", padx=(0, 4))
+        self.restart_btn = self._tool_button(
+            self.tools_row, "tools.restart", self.restart_engine
+        )
+        self.restart_btn.pack(side="left", padx=(0, 4))
+        self.prefs_btn = self._tool_button(
+            self.tools_row, "tools.preferences_short", self.open_preferences
+        )
+        self.prefs_btn.pack(side="left", padx=(0, 4))
+        footer_sep = ctk.CTkFrame(
+            self.tools_row, width=1, height=12, corner_radius=0, fg_color=colors["line"]
+        )
+        footer_sep.pack(side="left", padx=(4, 8))
+        self._appearance_lines.append(footer_sep)
+        self.language_switch = LanguageSwitch(
+            self.tools_row, command=self.on_language_toggle, appearance=self.appearance
+        )
+        self.language_switch.pack(side="left")
         self.language_switch.set("FR" if i18n.get_language() == "fr" else "EN")
+        ui.describe_widget(
+            self.language_switch, self._tr("a11y.language"), self._tr("a11y.language")
+        )
         ui.describe_widget(
             self.update_btn, self._tr("a11y.updates"), self._tr("a11y.updates")
         )
@@ -625,290 +1189,6 @@ class GlobalExamDashboard(ctk.CTk):
         )
         ui.describe_widget(
             self.prefs_btn, self._tr("a11y.preferences"), self._tr("a11y.preferences")
-        )
-        ui.describe_widget(
-            self.language_switch, self._tr("a11y.language"), self._tr("a11y.language")
-        )
-
-        self.email_lbl = ctk.CTkLabel(
-            self.header_frame,
-            text=self._tr("app.licence_locked", email=self.bot.authorized_email),
-            text_color=ui.text_color("success", self.appearance),
-            font=ctk.CTkFont(size=12),
-        )
-        self.email_lbl.pack(anchor="w", padx=18, pady=(8, 2))
-
-        # Tell the user straight away which browser will be driven, or that Chromium
-        # is about to be bootstrapped, instead of failing with a cryptic engine error.
-        initial_status = browser_status_message(
-            detect_installed_browsers(), playwright_chromium_installed()
-        )
-        self.status_lbl = ctk.CTkLabel(
-            self.header_frame,
-            text=f"{self._tr('status.prefix')} {initial_status}",
-            text_color=ui.text_color("info", self.appearance),
-            font=ctk.CTkFont(size=13, weight="bold"),
-            wraplength=560,
-            justify="left",
-        )
-        self.status_lbl.pack(anchor="w", padx=18, pady=(0, 14))
-        ui.describe_widget(self.status_lbl, self._tr("status.prefix"), initial_status)
-
-        # A dedicated updater row: download progress must not overwrite the
-        # batch progress bar, which shows how far the activity queue has got.
-        self.update_panel = ctk.CTkFrame(self.header_frame, fg_color="transparent")
-        self.update_note = ctk.CTkLabel(
-            self.update_panel,
-            text="",
-            text_color=ui.text_color("info", self.appearance),
-            font=ctk.CTkFont(size=11),
-        )
-        self.update_note.pack(anchor="w", padx=18)
-        self.update_bar = ctk.CTkProgressBar(self.update_panel, height=6)
-        self.update_bar.set(0.0)
-        self.update_bar.pack(fill="x", padx=18, pady=(2, 8))
-        self.update_panel.pack_forget()
-
-        self.controls_frame = ctk.CTkFrame(
-            self,
-            corner_radius=16,
-            border_width=1,
-            fg_color=style["surface"],
-            border_color=style["border"],
-        )
-        self.controls_frame.pack(fill="x", padx=20, pady=8)
-
-        settings_head = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
-        settings_head.pack(fill="x", padx=18, pady=(12, 2))
-        self._static(
-            ctk.CTkLabel(
-                settings_head, text="", font=ctk.CTkFont(size=13, weight="bold")
-            ),
-            "section.settings",
-        ).pack(side="left")
-        self.preset_menu = ctk.CTkOptionMenu(
-            settings_head,
-            values=self._preset_menu_values(),
-            width=136,
-            height=26,
-            font=ctk.CTkFont(size=11, weight="bold"),
-            dropdown_font=ctk.CTkFont(size=11),
-            command=self.on_preset_change,
-        )
-        self.preset_menu.pack(side="right")
-        self.preset_menu.set(
-            self._preset_display(orbit_state.match_preset(self.settings))
-        )
-        ui.describe_widget(
-            self.preset_menu,
-            self._tr("a11y.preset"),
-            self._tr("a11y.preset"),
-        )
-
-        slider_grid = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
-        slider_grid.pack(fill="x", padx=18, pady=(4, 8))
-        slider_grid.grid_columnconfigure(0, weight=1, uniform="settings")
-        slider_grid.grid_columnconfigure(1, weight=1, uniform="settings")
-
-        def cell(row, column, label_key, value_widget_color):
-            frame = ctk.CTkFrame(slider_grid, fg_color="transparent")
-            frame.grid(row=row, column=column, sticky="ew", padx=6, pady=4)
-            label_row = ctk.CTkFrame(frame, fg_color="transparent")
-            label_row.pack(fill="x")
-            label = self._static(
-                ctk.CTkLabel(
-                    label_row, text="", font=ctk.CTkFont(size=12, weight="bold")
-                ),
-                label_key,
-            )
-            label.pack(side="left")
-            value = ctk.CTkLabel(
-                label_row,
-                text="",
-                text_color=ui.text_color(value_widget_color, self.appearance),
-                font=ctk.CTkFont(size=12, weight="bold"),
-            )
-            value.pack(side="right")
-            return frame, value
-
-        act_cell, self.act_val_lbl = cell(0, 0, "activities.label", "success")
-        self.act_slider = ctk.CTkSlider(
-            act_cell, from_=1, to=25, number_of_steps=24, command=self.on_settings_change
-        )
-        self.act_slider.set(self.settings["activities"])
-        self.act_slider.pack(fill="x", pady=(2, 4))
-        ui.describe_widget(
-            self.act_slider, self._tr("a11y.activities"), self._tr("a11y.activities")
-        )
-
-        time_cell, self.time_val_lbl = cell(0, 1, "minutes.label", "info")
-        self.time_slider = ctk.CTkSlider(
-            time_cell, from_=5, to=60, number_of_steps=55, command=self.on_settings_change
-        )
-        self.time_slider.set(self.settings["minutes"])
-        self.time_slider.pack(fill="x", pady=(2, 4))
-        ui.describe_widget(
-            self.time_slider, self._tr("a11y.minutes"), self._tr("a11y.minutes")
-        )
-
-        acc_cell, self.acc_val_lbl = cell(1, 0, "accuracy.label", "info")
-        self.acc_slider = ctk.CTkSlider(
-            acc_cell, from_=75, to=95, number_of_steps=20, command=self.on_settings_change
-        )
-        self.acc_slider.set(self.settings["accuracy"])
-        self.acc_slider.pack(fill="x", pady=(2, 4))
-        ui.describe_widget(
-            self.acc_slider, self._tr("a11y.accuracy"), self._tr("a11y.accuracy")
-        )
-
-        switch_cell = ctk.CTkFrame(slider_grid, fg_color="transparent")
-        switch_cell.grid(row=1, column=1, sticky="ew", padx=6, pady=4)
-        self.auto_chain_switch = self._static(
-            ctk.CTkSwitch(
-                switch_cell,
-                text="",
-                font=ctk.CTkFont(size=12, weight="bold"),
-                command=self.on_settings_change,
-            ),
-            "auto_chain",
-        )
-        if self.settings["auto_chain"]:
-            self.auto_chain_switch.select()
-        else:
-            self.auto_chain_switch.deselect()
-        self.auto_chain_switch.pack(anchor="w", pady=(18, 4))
-        ui.describe_widget(
-            self.auto_chain_switch,
-            self._tr("a11y.auto_chain"),
-            self._tr("a11y.auto_chain"),
-        )
-
-        est_row = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
-        est_row.pack(fill="x", padx=18, pady=(0, 12))
-        self._static(
-            ctk.CTkLabel(
-                est_row, text="", text_color=ui.muted_text(self.appearance), font=ctk.CTkFont(size=11)
-            ),
-            "eta.label",
-        ).pack(side="left")
-        self.est_val_lbl = ctk.CTkLabel(
-            est_row,
-            text="",
-            text_color=ui.text_color("info", self.appearance),
-            font=ctk.CTkFont(size=13, weight="bold"),
-        )
-        self.est_val_lbl.pack(side="right")
-
-        self.prog_frame = ctk.CTkFrame(
-            self,
-            corner_radius=16,
-            border_width=1,
-            fg_color=style["surface"],
-            border_color=style["border"],
-        )
-        self.prog_frame.pack(fill="x", padx=20, pady=8)
-        self.prog_lbl = ctk.CTkLabel(
-            self.prog_frame, text="", font=ctk.CTkFont(size=12, weight="bold")
-        )
-        self.prog_lbl.pack(anchor="w", padx=18, pady=(10, 4))
-        self.prog_bar = ctk.CTkProgressBar(self.prog_frame, height=8)
-        self.prog_bar.set(0.0)
-        self.prog_bar.pack(fill="x", padx=18, pady=(0, 12))
-        ui.describe_widget(
-            self.prog_bar, self._tr("a11y.progress"), self._tr("a11y.progress")
-        )
-
-        self.btn_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.btn_frame.pack(fill="x", padx=20, pady=8)
-
-        self.start_btn = self._static(
-            self._button(
-                self.btn_frame,
-                role="success",
-                text="",
-                height=44,
-                corner_radius=12,
-                font=ctk.CTkFont(size=14, weight="bold"),
-                command=self.start_bot,
-            ),
-            "start",
-        )
-        self.start_btn.pack(side="left", expand=True, fill="x", padx=(0, 8))
-        self.stop_btn = self._static(
-            self._button(
-                self.btn_frame,
-                role="danger",
-                text="",
-                height=44,
-                corner_radius=12,
-                font=ctk.CTkFont(size=14, weight="bold"),
-                command=self.stop_bot,
-            ),
-            "pause",
-        )
-        self.stop_btn.pack(side="left", expand=True, fill="x", padx=(8, 8))
-        self.stealth_btn = self._static(
-            self._button(
-                self.btn_frame,
-                role="neutral",
-                text="",
-                height=44,
-                corner_radius=12,
-                font=ctk.CTkFont(size=14, weight="bold"),
-                command=self.toggle_stealth,
-            ),
-            "stealth",
-        )
-        self.stealth_btn.pack(side="right", expand=True, fill="x", padx=(8, 0))
-        ui.describe_widget(self.start_btn, self._tr("a11y.start"), self._tr("a11y.start"))
-        ui.describe_widget(self.stop_btn, self._tr("a11y.pause"), self._tr("a11y.pause"))
-        ui.describe_widget(
-            self.stealth_btn, self._tr("a11y.stealth"), self._tr("a11y.stealth")
-        )
-
-        self.log_frame = ctk.CTkFrame(
-            self,
-            corner_radius=16,
-            border_width=1,
-            fg_color=style["surface"],
-            border_color=style["border"],
-        )
-        self.log_frame.pack(fill="both", expand=True, padx=20, pady=(6, 18))
-        log_toolbar = ctk.CTkFrame(self.log_frame, fg_color="transparent")
-        log_toolbar.pack(fill="x", padx=14, pady=(8, 0))
-        self._static(
-            ctk.CTkLabel(
-                log_toolbar, text="", font=ctk.CTkFont(size=11, weight="bold"), text_color=ui.muted_text(self.appearance)
-            ),
-            "section.log",
-        ).pack(side="left")
-        self.history_btn = self._static(
-            self._button(
-                log_toolbar,
-                text="",
-                width=92,
-                height=24,
-                font=ctk.CTkFont(size=11, weight="bold"),
-                command=self.open_history,
-            ),
-            "history.button",
-        )
-        self.history_btn.pack(side="right")
-        ui.describe_widget(
-            self.history_btn, self._tr("a11y.history"), self._tr("a11y.history")
-        )
-
-        self.log_box = ctk.CTkTextbox(
-            self.log_frame,
-            height=max(70, self._log_box_height - 34),
-            corner_radius=10,
-            border_width=0,
-            font=ctk.CTkFont(family=MONOSPACE_FONT_FAMILY, size=12),
-        )
-        self.log_box.pack(fill="both", expand=True, padx=10, pady=(4, 10))
-        self.log_box.configure(state="disabled")
-        ui.describe_widget(
-            self.log_box, self._tr("a11y.log"), self._tr("a11y.log")
         )
 
         self.on_settings_change()
@@ -977,12 +1257,11 @@ class GlobalExamDashboard(ctk.CTk):
             alive.append((widget, option, key, kwargs))
         self._static_texts = alive
         try:
-            self.email_lbl.configure(
-                text=self._tr("app.licence_locked", email=self.bot.authorized_email)
-            )
+            self.email_lbl.configure(text=self._short_licence())
             self.language_switch.set("FR" if i18n.get_language() == "fr" else "EN")
             self.preset_menu.configure(values=self._preset_menu_values())
             self._sync_preset()
+            self._fit_tool_widths()
         except (tk.TclError, AttributeError):
             pass
 
@@ -995,14 +1274,20 @@ class GlobalExamDashboard(ctk.CTk):
         else:
             status = self._tr("common.idle")
         self._last_status = status
+        self._status_error = bool(self.bot.engine_error)
+        if self._status_error:
+            self._status_tone = "danger"
+        elif self.bot.running or self.bot.browser_ready:
+            self._status_tone = "ok"
+        else:
+            self._status_tone = "accent"
         try:
-            self.status_lbl.configure(
-                text=f"{self._tr('status.prefix')} {status}",
-                text_color=ui.text_color("info", self.appearance),
-            )
+            self.status_lbl.configure(text=f"{self._tr('status.prefix')} {status}")
+            self._paint_status()
             ui.refresh_description(self.status_lbl, status)
-            if self.stealth_active:
-                self.stealth_btn.configure(text="🔍 " + self._tr("expand"))
+            self.stealth_btn.configure(
+                text=self._tr("expand") if self.stealth_active else self._tr("stealth")
+            )
             self._reset_update_button()
         except (tk.TclError, AttributeError):
             pass
@@ -1720,19 +2005,21 @@ class GlobalExamDashboard(ctk.CTk):
             self.controls_frame.pack_forget()
             self.prog_frame.pack_forget()
             self.log_frame.pack_forget()
-            self.tools_row.pack_forget()
+            self.footer_block.pack_forget()
             self.update_panel.pack_forget()
-            self.minsize(560, 220)
+            self.minsize(520, 200)
             self.geometry("580x230")
             self.attributes("-topmost", True)
-            self.stealth_btn.configure(text="🔍 " + self._tr("expand"))
+            self.stealth_btn.configure(text=self._tr("expand"))
         else:
-            self.tools_row.pack(fill="x", padx=18, pady=(10, 0), before=self.email_lbl)
-            self.controls_frame.pack(fill="x", padx=20, pady=8, before=self.btn_frame)
-            self.prog_frame.pack(fill="x", padx=20, pady=8, before=self.btn_frame)
-            self.log_frame.pack(
-                fill="both", expand=True, padx=20, pady=(6, 18), after=self.btn_frame
+            self.prog_frame.pack(
+                fill="x", padx=22, pady=(16, 0), before=self.btn_frame
             )
+            self.controls_frame.pack(fill="x", padx=22, pady=0, before=self.prog_frame)
+            self.log_frame.pack(
+                fill="both", expand=True, padx=22, pady=(16, 0), after=self.btn_frame
+            )
+            self.footer_block.pack(fill="x", padx=22, pady=(14, 18))
             self.minsize(*self._minimum_size)
             self.geometry(self._normal_geometry)
             self.attributes("-topmost", False)
@@ -1857,7 +2144,11 @@ class GlobalExamDashboard(ctk.CTk):
             self.append_log(self._tr("update.checking"))
         self.set_badge("NET", "busy", "CHECK")
         try:
-            self.update_btn.configure(state="disabled", text=self._tr("tools.checking"))
+            self.update_btn.configure(
+                state="disabled",
+                text=self._tr("tools.checking"),
+                width=self._tool_width(self._tr("tools.checking")),
+            )
         except tk.TclError:
             pass
 
@@ -1877,7 +2168,11 @@ class GlobalExamDashboard(ctk.CTk):
 
     def _reset_update_button(self):
         try:
-            self.update_btn.configure(state="normal", text=self._tr("tools.updates"))
+            self.update_btn.configure(
+                state="normal",
+                text=self._tr("tools.updates"),
+                width=self._tool_width(self._tr("tools.updates")),
+            )
         except (tk.TclError, AttributeError):
             pass
 
@@ -1886,7 +2181,9 @@ class GlobalExamDashboard(ctk.CTk):
             self.update_note.configure(text=text)
             self.update_bar.set(max(0.0, min(1.0, float(ratio))))
             if not self.update_panel.winfo_manager():
-                self.update_panel.pack(fill="x", padx=18, pady=(0, 10))
+                self.update_panel.pack(
+                    fill="x", padx=22, pady=(12, 0), before=self.btn_frame
+                )
         except (tk.TclError, AttributeError):
             pass
 
@@ -2014,19 +2311,97 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.after(300, self.on_close)
 
+    def _paint_status(self):
+        """Apply the current state colour to the status dot and text."""
+        style = ui.dashboard_style(self.appearance)
+        try:
+            self.status_dot.configure(
+                text_color=style.get(self._status_tone, style["accent"])
+            )
+            self.status_lbl.configure(
+                text_color=style["danger"] if self._status_error else style["text"]
+            )
+        except (tk.TclError, AttributeError):
+            pass
+
     def _apply_appearance(self):
         """Re-colour the main window after a light/dark switch."""
-        style = ui.card_style(self.appearance)
-        for frame in (
-            self.header_frame,
-            self.controls_frame,
-            self.prog_frame,
-            self.log_frame,
-        ):
+        style = ui.dashboard_style(self.appearance)
+        try:
+            self.configure(fg_color=style["bg"])
+        except tk.TclError:
+            pass
+        for frame, fill_role, border_role in self._appearance_frames:
+            options = {"fg_color": style[fill_role]}
+            if border_role:
+                options["border_color"] = style[border_role]
             try:
-                frame.configure(fg_color=style["surface"], border_color=style["border"])
+                frame.configure(**options)
             except tk.TclError:
                 pass
+        for line in self._appearance_lines:
+            try:
+                line.configure(fg_color=style["line"])
+            except tk.TclError:
+                pass
+        for label, role in self._appearance_labels:
+            try:
+                label.configure(text_color=style[role])
+            except tk.TclError:
+                pass
+        for widget, role in self._appearance_textboxes:
+            try:
+                widget.configure(
+                    text_color=style[role],
+                    scrollbar_button_color=style["surface"],
+                    scrollbar_button_hover_color=style["surface"],
+                )
+            except tk.TclError:
+                pass
+        for slider in self._appearance_sliders:
+            try:
+                slider.configure(
+                    fg_color=style["track"],
+                    progress_color=style["accent"],
+                    button_color=style["accent"],
+                    button_hover_color=style["accent_press"],
+                )
+            except tk.TclError:
+                pass
+        for menu in self._appearance_menus:
+            try:
+                menu.configure(
+                    fg_color=style["surface"],
+                    button_color=style["surface"],
+                    button_hover_color=style["soft"],
+                    text_color=style["text"],
+                    dropdown_fg_color=style["surface"],
+                    dropdown_hover_color=style["soft"],
+                    dropdown_text_color=style["text"],
+                )
+            except tk.TclError:
+                pass
+        for switch in self._appearance_switches:
+            try:
+                switch.configure(
+                    fg_color=style["track"],
+                    progress_color=style["accent"],
+                    button_color=style["surface"],
+                    button_hover_color=style["surface"],
+                    text_color=style["muted"],
+                )
+            except tk.TclError:
+                pass
+        for bar in self._appearance_bars:
+            try:
+                bar.configure(fg_color=style["track"], progress_color=style["accent"])
+            except tk.TclError:
+                pass
+        self.brand_mark.set_background(style["bg"])
+        for badge in self.badges.values():
+            badge.set_appearance(self.appearance)
+        self.language_switch.set_appearance(self.appearance)
+        self._paint_status()
         alive = []
         for button, role in self._themed_buttons:
             try:
@@ -2035,16 +2410,7 @@ class GlobalExamDashboard(ctk.CTk):
                 continue
             alive.append((button, role))
         self._themed_buttons = alive
-        for label, role in (
-            (self.email_lbl, "success"),
-            (self.status_lbl, "info"),
-            (self.est_val_lbl, "info"),
-            (self.update_note, "info"),
-        ):
-            try:
-                label.configure(text_color=ui.text_color(role, self.appearance))
-            except tk.TclError:
-                pass
+        self._fit_tool_widths()
 
     def _watch_scaling(self):
         """Re-pin Tk scaling and re-colour badges after a display/theme change."""
@@ -2121,6 +2487,9 @@ class GlobalExamDashboard(ctk.CTk):
                     )
                 )
                 self.prog_bar.set(saved["completed"] / acts)
+                self.prog_pct_lbl.configure(
+                    text="%d %%" % int(round(100 * saved["completed"] / max(1, acts)))
+                )
                 self.start_btn.configure(text=self._tr("resume"))
                 remaining = max(0, (acts - saved["completed"]) * mins * 60)
             else:
@@ -2131,6 +2500,7 @@ class GlobalExamDashboard(ctk.CTk):
                     )
                 )
                 self.prog_bar.set(0.0)
+                self.prog_pct_lbl.configure(text="0 %")
                 self.start_btn.configure(text=self._tr("start"))
                 remaining = acts * mins * 60
             self.remaining_seconds = remaining
@@ -2328,24 +2698,24 @@ class GlobalExamDashboard(ctk.CTk):
 
         def _apply():
             failed = lower.startswith(("error", "erreur"))
+            self._status_error = failed
             if failed:
-                color = ui.text_color("danger", self.appearance)
+                self._status_tone = "danger"
                 self.set_badge("ENG", "error", "STOP")
             elif self.bot.running:
-                color = ui.text_color("success", self.appearance)
+                self._status_tone = "ok"
                 self.set_badge("ENG", "ok", "RUN")
             elif "restart" in lower or "redémar" in lower:
-                color = ui.text_color("info", self.appearance)
+                self._status_tone = "accent"
                 self.set_badge("ENG", "busy", "RESTART")
             elif self.bot.browser_ready:
-                color = ui.text_color("success", self.appearance)
+                self._status_tone = "ok"
                 self.set_badge("ENG", "ok", "READY")
             else:
-                color = ui.text_color("info", self.appearance)
+                self._status_tone = "accent"
                 self.set_badge("ENG", "idle", "IDLE")
-            self.status_lbl.configure(
-                text=f"{self._tr('status.prefix')} {text}", text_color=color
-            )
+            self.status_lbl.configure(text=f"{self._tr('status.prefix')} {text}")
+            self._paint_status()
             ui.refresh_description(self.status_lbl, text)
 
         schedule_ui(self, _apply)
@@ -2375,6 +2745,14 @@ class GlobalExamDashboard(ctk.CTk):
                     self.after(16, lambda: advance(index + 1))
 
             advance()
+            style = ui.dashboard_style(self.appearance)
+            try:
+                self.prog_bar.configure(
+                    progress_color=style["ok"] if target >= 1.0 else style["accent"]
+                )
+                self.prog_pct_lbl.configure(text="%d %%" % int(round(target * 100)))
+            except tk.TclError:
+                pass
             self.prog_lbl.configure(
                 text=self._tr("progress.label", label=label_text)
             )
