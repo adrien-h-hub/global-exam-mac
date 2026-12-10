@@ -85,11 +85,17 @@ jobs:
           --add-data "assets/launcher_logo.png:assets"
           launcher.py
 
+      - name: Zip the single-architecture app
+        run: |
+          set -euo pipefail
+          ditto -c -k --sequesterRsrc --keepParent \
+            "dist/OrbitAutoPilotLauncher.app" "OrbitAutoPilotLauncher-${{ matrix.arch }}.zip"
+
       - name: Upload the single-architecture app
         uses: actions/upload-artifact@v4
         with:
           name: launcher-macos-${{ matrix.arch }}
-          path: dist/OrbitAutoPilotLauncher.app
+          path: OrbitAutoPilotLauncher-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   package-macos:
@@ -105,12 +111,22 @@ jobs:
         with:
           path: artifacts
 
+      # upload-artifact strips a lone .app folder down to its contents. Zip the
+      # bundle so the download keeps OrbitAutoPilotLauncher.app intact.
+      - name: Extract both architectures
+        run: |
+          set -euo pipefail
+          ditto -x -k "artifacts/launcher-macos-arm64/OrbitAutoPilotLauncher-arm64.zip" work-arm64
+          ditto -x -k "artifacts/launcher-macos-x86_64/OrbitAutoPilotLauncher-x86_64.zip" work-x86_64
+          test -d "work-arm64/OrbitAutoPilotLauncher.app"
+          test -d "work-x86_64/OrbitAutoPilotLauncher.app"
+
       - name: Merge arm64 and x86_64 into universal2
         run: |
           set -euo pipefail
           scripts/merge_universal2.sh \
-            "artifacts/launcher-macos-arm64/OrbitAutoPilotLauncher.app" \
-            "artifacts/launcher-macos-x86_64/OrbitAutoPilotLauncher.app" \
+            "work-arm64/OrbitAutoPilotLauncher.app" \
+            "work-x86_64/OrbitAutoPilotLauncher.app" \
             "dist/OrbitAutoPilotLauncher.app"
 
       - name: Stamp, sign and verify the launcher bundle
