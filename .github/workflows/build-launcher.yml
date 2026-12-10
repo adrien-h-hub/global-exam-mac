@@ -181,6 +181,7 @@ jobs:
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" \
               --title "Launcher macOS + Windows" \
+              --latest=false \
               --notes "Download OrbitAutoPilotLauncher.exe (Windows) or OrbitAutoPilotLauncher-macos.zip (macOS, Apple silicon and Intel). Source: launcher.py in this repository."
           fi
           gh release upload "$tag" \

@@ -31,7 +31,7 @@ QUARANTINE_ATTR = "com.apple.quarantine"
 PREVIOUS_SUFFIX = ".previous"
 CHANNELS = ("stable", "beta")
 DEFAULT_MANIFEST_URL = (
-    "https://gist.githubusercontent.com/adrien-h-hub/c0333051233f4eb61308631ab2efce0c/raw/manifest.json"
+    "https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json"
 )
 MANIFEST_URL = os.environ.get("ORBIT_MANIFEST_URL", DEFAULT_MANIFEST_URL)
 
@@ -43,9 +43,10 @@ def is_windows_platform():
 def default_manifest_url(is_windows=None, override=""):
     """Manifest to read for this platform, with the user's source first.
 
-    Windows users can keep a separate manifest (for example a GitHub Gist) in
-    ``ORBIT_WINDOWS_MANIFEST_URL`` or in Preferences; macOS keeps the release
-    manifest unless the user sets another source.
+    macOS reads the newest app release manifest by default. Windows users can
+    keep a separate manifest (for example a GitHub Gist) in
+    ``ORBIT_WINDOWS_MANIFEST_URL`` or in Preferences; any platform can override
+    the default with ``ORBIT_MANIFEST_URL`` or the Preferences source.
     """
     override = str(override or "").strip()
     if override:
