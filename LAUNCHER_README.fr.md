@@ -5,7 +5,7 @@
 <h1 align="center">Lanceur OrbitAutoPilot</h1>
 
 <p align="center">
-  <strong>Un petit lanceur qui ouvre OrbitAutoPilot 3.5.1 sous Windows et macOS.</strong><br>
+  <strong>Un petit lanceur qui installe et ouvre la dernière version d’OrbitAutoPilot sous Windows et macOS.</strong><br>
   Si l’application manque, le lanceur télécharge la version officielle, vérifie son empreinte SHA-256 puis la démarre.
 </p>
 
@@ -15,7 +15,7 @@
   <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/tag/launcher-mac-windows-v3.5">Télécharger</a>
 </p>
 
-> Version 3.5.1 · Windows 10/11 x64 · macOS 11 Big Sur ou plus récent
+> Lanceur 3.5.1 · installe la dernière version de l’application · Windows 10/11 x64 · macOS 11 Big Sur ou plus récent
 
 Le lanceur est facultatif. Vous pouvez toujours télécharger l’application directement depuis la page des versions. Lisez le [README.fr.md](README.fr.md) principal pour l’application elle-même.
 
@@ -44,7 +44,7 @@ Vous double-cliquez sur le lanceur. Une fenêtre d’installation s’ouvre avec
 1. Il cherche `OrbitAutoPilot.exe` à côté du lanceur et dans `%LOCALAPPDATA%\OrbitAutoPilot`.
 2. Si l’application est présente, il la démarre. Rien n’est téléchargé.
 3. Si l’application manque, il lit le manifeste de la dernière version et télécharge l’application officielle actuelle depuis la page des versions de ce dépôt.
-4. Il compare l’empreinte SHA-256 du ZIP avec la valeur écrite dans le lanceur.
+4. Il compare l’empreinte SHA-256 du téléchargement avec la valeur du manifeste de version.
 5. Si l’empreinte correspond, il extrait `OrbitAutoPilot.exe` et le démarre.
 6. Si l’empreinte ne correspond pas, il supprime le téléchargement et affiche une erreur. Il ne démarre rien.
 
@@ -81,7 +81,7 @@ Les deux fichiers sont compilés par GitHub Actions à partir de `launcher.py`, 
 4. Si SmartScreen apparaît, cliquez sur **Informations complémentaires**, puis **Exécuter quand même**. Le fichier n’est pas signé avec un certificat payant.
 5. La fenêtre d’installation affiche une barre de progression et un pourcentage. Gardez-la ouverte jusqu’à ce que la barre soit pleine. OrbitAutoPilot démarre ensuite tout seul.
 
-Le premier lancement télécharge environ 72 Mo. Les lancements suivants démarrent tout de suite, car l’application est déjà sur l’ordinateur.
+Le premier lancement télécharge environ 64 Mo. Les lancements suivants démarrent tout de suite, car l’application est déjà sur l’ordinateur.
 
 <details>
 <summary><strong>Utiliser le lanceur depuis un terminal</strong></summary>
@@ -93,10 +93,10 @@ OrbitAutoPilotLauncher.exe --console
 ```
 
 ```text
-[...] Téléchargement d’OrbitAutoPilot 3.5.1
-[ 42%] 30.4 MB / 72.0 MB
-[ 84%] OrbitAutoPilot-3.5.1.zip
-[...] Démarrage d’OrbitAutoPilot 3.5.1
+[...] Téléchargement d’OrbitAutoPilot 3.5.2
+[ 42%] 26.9 MB / 64.0 MB
+[ 84%] OrbitAutoPilot-3.5.2.zip
+[...] Démarrage d’OrbitAutoPilot 3.5.2
 ```
 
 Une erreur apparaît dans une boîte de dialogue et dans le terminal.
@@ -126,15 +126,11 @@ Si macOS indique que l’application ne peut pas être vérifiée, ouvrez **Rég
 | Étape | Windows | macOS |
 | --- | --- | --- |
 | Trouver l’application | `OrbitAutoPilot.exe` à côté du lanceur ou dans `%LOCALAPPDATA%\OrbitAutoPilot` | `/Applications/OrbitAutoPilot.app` |
-| Télécharger | `OrbitAutoPilot-3.5.1-windows-x64.zip` | `OrbitAutoPilot-3.5.1-universal2.dmg` |
-| Vérifier | Empreinte SHA-256 du ZIP | Aucune vérification d’empreinte ; le DMG est ouvert tel que téléchargé |
+| Télécharger | `OrbitAutoPilot-3.5.2-windows-x64.zip` | `OrbitAutoPilot-3.5.2-universal2.dmg` |
+| Vérifier | Empreinte SHA-256 du ZIP | Empreinte SHA-256 du DMG |
 | Démarrer | `OrbitAutoPilot.exe` | `OrbitAutoPilot.app` copiée dans **Applications**, puis ouverte |
 
-Le téléchargement Windows est vérifié avec cette empreinte :
-
-```text
-2a59ed86bf55c258952693dc2cdf759b8018da222c7c3ce28971101d98e30775
-```
+Le lanceur vérifie l’empreinte indiquée dans le manifeste de version. Sa valeur de secours `ZIP_SHA256` ne sert que si le manifeste ne peut pas être lu.
 
 ---
 
@@ -230,7 +226,7 @@ L’empreinte SHA-256 du ZIP ne correspond pas. Le lanceur a supprimé le fichie
 
 1. Vérifiez votre réseau ou votre VPN. Un proxy peut modifier le fichier.
 2. Relancez le lanceur.
-3. Si l’erreur revient, téléchargez `OrbitAutoPilot-3.5.1-windows-x64.zip` depuis la page des versions, décompressez-le et lancez `OrbitAutoPilot.exe` directement.
+3. Si l’erreur revient, téléchargez `OrbitAutoPilot-3.5.2-windows-x64.zip` depuis la page des versions, décompressez-le et lancez `OrbitAutoPilot.exe` directement.
 
 </details>
 
@@ -267,7 +263,7 @@ Faites un clic droit sur `OrbitAutoPilotLauncher.app` et choisissez **Ouvrir**. 
 <details>
 <summary><strong>Quelle version le lanceur installe-t-il ?</strong></summary>
 
-La 3.5.1, la version indiquée dans `launcher.py`. Le lanceur télécharge la dernière version publiée : une mise à jour normale ne demande donc pas un nouveau lanceur. Pour changer l’étiquette de la fenêtre, modifiez `VERSION`, puis recompilez les binaires. Les valeurs `ZIP_URL`/`ZIP_SHA256` ne servent que de secours si le manifeste ne peut pas être lu.
+La 3.5.2, la dernière version publiée. Le lanceur lui-même est en 3.5.1, la version indiquée dans `launcher.py`. Il télécharge la dernière version publiée : une mise à jour normale ne demande donc pas un nouveau lanceur. Pour changer l’étiquette de la fenêtre, modifiez `VERSION`, puis recompilez les binaires. Les valeurs `ZIP_URL`/`ZIP_SHA256` ne servent que de secours si le manifeste ne peut pas être lu ; elles seront mises à jour lors de la prochaine compilation du lanceur.
 
 </details>
 

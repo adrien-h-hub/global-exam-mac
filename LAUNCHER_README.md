@@ -5,7 +5,7 @@
 <h1 align="center">OrbitAutoPilot Launcher</h1>
 
 <p align="center">
-  <strong>A small starter that opens OrbitAutoPilot 3.5.1 on Windows and macOS.</strong><br>
+  <strong>A small starter that installs and opens the newest OrbitAutoPilot release on Windows and macOS.</strong><br>
   If the app is missing, the launcher downloads the official build, checks its SHA-256 and starts it.
 </p>
 
@@ -15,7 +15,7 @@
   <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/tag/launcher-mac-windows-v3.5">Download</a>
 </p>
 
-> Version 3.5.1 · Windows 10/11 x64 · macOS 11 Big Sur or newer
+> Launcher 3.5.1 · installs the newest app release · Windows 10/11 x64 · macOS 11 Big Sur or newer
 
 The launcher is optional. You can always download the app directly from the release page. Read the main [README.md](README.md) for the app itself.
 
@@ -43,7 +43,7 @@ You double-click the launcher. An installer window opens with the logo, the vers
 1. Looks for `OrbitAutoPilot.exe` next to the launcher and in `%LOCALAPPDATA%\OrbitAutoPilot`.
 2. If the app is there, it starts the app. Nothing is downloaded.
 3. If the app is missing, it reads the newest release manifest and downloads the current official app from this repository's release page.
-4. It compares the SHA-256 digest of the ZIP with the value written in the launcher.
+4. It compares the SHA-256 digest of the download with the value in the release manifest.
 5. If the digest matches, it extracts `OrbitAutoPilot.exe` and starts it.
 6. If the digest does not match, it deletes the download and shows an error. It does not start anything.
 
@@ -78,7 +78,7 @@ Both files are built by GitHub Actions from `launcher.py` at the root of this re
 4. If Windows SmartScreen appears, click **More info**, then **Run anyway**. The file is not signed with a paid certificate.
 5. The installer window shows a progress bar and a percentage. Keep it open until the bar is full. OrbitAutoPilot then starts on its own.
 
-The first run downloads about 72 MB. Later runs start at once because the app is already on the computer.
+The first run downloads about 64 MB. Later runs start at once because the app is already on the computer.
 
 <details>
 <summary><strong>Use the launcher from a terminal</strong></summary>
@@ -90,10 +90,10 @@ OrbitAutoPilotLauncher.exe --console
 ```
 
 ```text
-[...] Downloading OrbitAutoPilot 3.5.1
-[ 42%] 30.4 MB / 72.0 MB
-[ 84%] OrbitAutoPilot-3.5.1.zip
-[...] Starting OrbitAutoPilot 3.5.1
+[...] Downloading OrbitAutoPilot 3.5.2
+[ 42%] 26.9 MB / 64.0 MB
+[ 84%] OrbitAutoPilot-3.5.2.zip
+[...] Starting OrbitAutoPilot 3.5.2
 ```
 
 An error appears in a message box and in the terminal.
@@ -121,15 +121,11 @@ If macOS says the app cannot be checked, open **System Settings → Privacy & Se
 | Step | Windows | macOS |
 | --- | --- | --- |
 | Find the app | `OrbitAutoPilot.exe` next to the launcher or in `%LOCALAPPDATA%\OrbitAutoPilot` | `/Applications/OrbitAutoPilot.app` |
-| Download | `OrbitAutoPilot-3.5.1-windows-x64.zip` | `OrbitAutoPilot-3.5.1-universal2.dmg` |
-| Check | SHA-256 of the ZIP | No digest check; the DMG is opened as downloaded |
+| Download | `OrbitAutoPilot-3.5.2-windows-x64.zip` | `OrbitAutoPilot-3.5.2-universal2.dmg` |
+| Check | SHA-256 of the ZIP | SHA-256 of the DMG |
 | Start | `OrbitAutoPilot.exe` | `OrbitAutoPilot.app` copied to **Applications**, then opened |
 
-The Windows download is checked against this digest:
-
-```text
-2a59ed86bf55c258952693dc2cdf759b8018da222c7c3ce28971101d98e30775
-```
+The launcher checks the digest from the release manifest. Its pinned `ZIP_SHA256` value is only used when the manifest cannot be read.
 
 ---
 
@@ -221,7 +217,7 @@ The SHA-256 digest of the ZIP did not match. The launcher deleted the bad file a
 
 1. Check your network or VPN. A proxy can change the file.
 2. Run the launcher again.
-3. If it fails again, download `OrbitAutoPilot-3.5.1-windows-x64.zip` from the release page, unzip it and run `OrbitAutoPilot.exe` directly.
+3. If it fails again, download `OrbitAutoPilot-3.5.2-windows-x64.zip` from the release page, unzip it and run `OrbitAutoPilot.exe` directly.
 
 </details>
 
@@ -258,7 +254,7 @@ Right-click `OrbitAutoPilotLauncher.app` and choose **Open**. If the message sta
 <details>
 <summary><strong>Which version does the launcher install?</strong></summary>
 
-3.5.1, the version named in `launcher.py`. The launcher downloads the newest published release, so a normal update needs no new launcher. To relabel the window, edit `VERSION` and rebuild the binaries. The pinned `ZIP_URL`/`ZIP_SHA256` values are only a fallback when the release manifest cannot be read.
+3.5.2, the newest published app. The launcher downloads the newest published release, so a normal update needs no new launcher. The launcher itself is version 3.5.1, the label in `launcher.py`. To change that label, edit `VERSION` and rebuild the binaries. The pinned `ZIP_URL`/`ZIP_SHA256` values are only a fallback when the release manifest cannot be read; they are refreshed in the next launcher build.
 
 </details>
 

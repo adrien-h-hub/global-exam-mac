@@ -5,9 +5,11 @@
 This release fixes where the app looks for updates.
 
 - **New installs use the GitHub release manifest.** The default update source is now `https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json`, not the old Gist.
-- **The old Gist still serves 3.5.1 installations.** Existing 3.5.0 and 3.5.1 users can click **Check for Updates** and install 3.5.2. After that, they use the release manifest too.
+- **The old Gist now points 3.5.0 and 3.5.1 installations to 3.5.2.** Existing users can click **Check for Updates** and install 3.5.2. After that, they use the release manifest too.
 - **The SHA-256 check is unchanged.** The app verifies the download before it installs anything.
 - **No dashboard or engine changes.** macOS 11 Big Sur or newer is required.
+
+**Install on macOS:** download `OrbitAutoPilot-3.5.2-universal2.dmg` below, open it, drag `OrbitAutoPilot.app` to Applications, then open the app. **Install on Windows:** download `OrbitAutoPilot-3.5.2-windows-x64.zip` below, extract it to a writable folder, then run `OrbitAutoPilot.exe`.
 
 **macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `OrbitAutoPilot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
 
