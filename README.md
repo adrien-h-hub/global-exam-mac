@@ -17,7 +17,7 @@
   <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/latest">Download</a>
 </p>
 
-> **Version 3.5.1** · macOS 11 Big Sur or newer (Universal2) · Windows 10/11 (x64) · [Release notes](RELEASE_NOTES.md)
+> **Version 3.5.2** · macOS 11 Big Sur or newer (Universal2) · Windows 10/11 (x64) · [Release notes](RELEASE_NOTES.md)
 
 > OrbitAutoPilot is an independent utility. It is not affiliated with GlobalExam. Use it only with an account and licence you are allowed to use.
 
@@ -47,7 +47,7 @@ This guide is interactive: open the collapsible blocks, follow the decision tree
 <a id="quick-start"></a>
 ## Quick start
 
-1. Open the [latest release](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) and download `OrbitAutoPilot-3.5.1-universal2.dmg` (macOS) or `OrbitAutoPilot-3.5.1-windows-x64.zip` (Windows).
+1. Open the [latest release](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) and download `OrbitAutoPilot-3.5.2-universal2.dmg` (macOS) or `OrbitAutoPilot-3.5.2-windows-x64.zip` (Windows).
 2. macOS: open the DMG and drag **OrbitAutoPilot** to **Applications**.
    Windows: unzip the file in a folder you can write to, then run `OrbitAutoPilot.exe`.
 3. Open the app. If macOS blocks it, right-click the app and choose **Open**. If Windows SmartScreen appears, click **More info** then **Run anyway**.
@@ -112,13 +112,13 @@ Download these two files:
 
 | File | Why |
 | --- | --- |
-| `OrbitAutoPilot-3.5.1-universal2.dmg` | The application. One DMG runs on Apple silicon and Intel. |
+| `OrbitAutoPilot-3.5.2-universal2.dmg` | The application. One DMG runs on Apple silicon and Intel. |
 | `manifest.json` | The version, download URL and SHA-256 digest used by the updater and by the optional check below. |
 
 The direct download link is:
 
 ```text
-https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.1/OrbitAutoPilot-3.5.1-universal2.dmg
+https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.2/OrbitAutoPilot-3.5.2-universal2.dmg
 ```
 
 <details>
@@ -154,7 +154,7 @@ If the result is `MISMATCH`, delete the DMG and download it again. Do not open i
 ### Step 2 — Install the application
 
 ```bash
-open ~/Downloads/OrbitAutoPilot-3.5.1-universal2.dmg
+open ~/Downloads/OrbitAutoPilot-3.5.2-universal2.dmg
 ```
 
 Drag **OrbitAutoPilot** onto the **Applications** shortcut in the DMG window.
@@ -197,7 +197,7 @@ See [CONTRACTS.md](CONTRACTS.md) and [.github/workflows/build-releases.yml](.git
 
 ### Windows installation
 
-1. Download `OrbitAutoPilot-3.5.1-windows-x64.zip` from the release page.
+1. Download `OrbitAutoPilot-3.5.2-windows-x64.zip` from the release page.
 2. Right-click the ZIP and choose **Extract All**. Do not run the exe from inside the ZIP.
 3. Keep the extracted `OrbitAutoPilot.exe` in a folder you can write to, for example `%LOCALAPPDATA%\OrbitAutoPilot`. Do not put it in `Program Files`; the updater must replace the exe.
 4. Run `OrbitAutoPilot.exe`. If SmartScreen appears, click **More info** then **Run anyway**.
@@ -334,11 +334,11 @@ The manifest contains:
 
 ```json
 {
-  "version": "3.5.1",
-  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.1/OrbitAutoPilot-3.5.1-universal2.dmg",
+  "version": "3.5.2",
+  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.2/OrbitAutoPilot-3.5.2-universal2.dmg",
   "sha256": "<64 hex characters>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.1/OrbitAutoPilot-3.5.1-windows-x64.zip",
+  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.2/OrbitAutoPilot-3.5.2-windows-x64.zip",
   "windows_sha256": "<64 hex characters>",
   "min_windows": "10",
   "signed": false,
@@ -852,7 +852,7 @@ The install path is deliberately small: `python main.py` or the app in `/Applica
 
 The current install and build paths are stable. Keep them stable when you add a feature:
 
-- `main` holds release-ready code and tags such as `v3.5.1`.
+- `main` holds release-ready code and tags such as `v3.5.2`.
 - Create one branch per change: `feature/3.5-<name>`, `fix/<name>` or `docs/<name>`.
 - Keep `main.py`, `requirements.txt` and the `client/` package at the same paths.
 - Do not put `ge_secrets.json` in a branch.

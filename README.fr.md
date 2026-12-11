@@ -17,7 +17,7 @@
   <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/latest">Télécharger</a>
 </p>
 
-> **Version 3.5.1** · macOS 11 Big Sur ou plus récent (Universal2) · Windows 10/11 (x64) · [Notes de version](RELEASE_NOTES.md)
+> **Version 3.5.2** · macOS 11 Big Sur ou plus récent (Universal2) · Windows 10/11 (x64) · [Notes de version](RELEASE_NOTES.md)
 
 > OrbitAutoPilot est un outil indépendant. Il n’est pas affilié à GlobalExam. Utilisez-le uniquement avec un compte et une licence que vous êtes autorisé à utiliser.
 
@@ -47,7 +47,7 @@ Ce guide est interactif : ouvrez les blocs repliables, suivez l’arbre de déci
 <a id="demarrage-rapide"></a>
 ## Démarrage rapide
 
-1. Ouvrez la [dernière version publiée](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) et téléchargez `OrbitAutoPilot-3.5.1-universal2.dmg` (macOS) ou `OrbitAutoPilot-3.5.1-windows-x64.zip` (Windows).
+1. Ouvrez la [dernière version publiée](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) et téléchargez `OrbitAutoPilot-3.5.2-universal2.dmg` (macOS) ou `OrbitAutoPilot-3.5.2-windows-x64.zip` (Windows).
 2. macOS : ouvrez le DMG et glissez **OrbitAutoPilot** dans **Applications**.
    Windows : décompressez le fichier dans un dossier accessible en écriture, puis lancez `OrbitAutoPilot.exe`.
 3. Ouvrez l’application. Si macOS la bloque, faites un clic droit sur l’application puis choisissez **Ouvrir**. Si SmartScreen apparaît sous Windows, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
@@ -110,13 +110,13 @@ Téléchargez ces deux fichiers :
 
 | Fichier | Rôle |
 | --- | --- |
-| `OrbitAutoPilot-3.5.1-universal2.dmg` | L’application. Un seul DMG fonctionne sur Apple silicon et sur Intel. |
+| `OrbitAutoPilot-3.5.2-universal2.dmg` | L’application. Un seul DMG fonctionne sur Apple silicon et sur Intel. |
 | `manifest.json` | La version, l’URL de téléchargement et l’empreinte SHA-256 utilisées par le programme de mise à jour et par la vérification facultative ci-dessous. |
 
 Lien de téléchargement direct :
 
 ```text
-https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.1/OrbitAutoPilot-3.5.1-universal2.dmg
+https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.2/OrbitAutoPilot-3.5.2-universal2.dmg
 ```
 
 <details>
@@ -152,7 +152,7 @@ Si le résultat est `MISMATCH` (empreinte différente), supprimez le DMG et tél
 ### Étape 2 — Installer l’application
 
 ```bash
-open ~/Downloads/OrbitAutoPilot-3.5.1-universal2.dmg
+open ~/Downloads/OrbitAutoPilot-3.5.2-universal2.dmg
 ```
 
 Glissez **OrbitAutoPilot** sur le raccourci **Applications** dans la fenêtre du DMG.
@@ -195,7 +195,7 @@ Voir [CONTRACTS.md](CONTRACTS.md) et [.github/workflows/build-releases.yml](.git
 
 ### Installation sous Windows
 
-1. Téléchargez `OrbitAutoPilot-3.5.1-windows-x64.zip` depuis la page des versions.
+1. Téléchargez `OrbitAutoPilot-3.5.2-windows-x64.zip` depuis la page des versions.
 2. Faites un clic droit sur le ZIP et choisissez **Extraire tout**. Ne lancez pas l’exe depuis le ZIP.
 3. Gardez `OrbitAutoPilot.exe` dans un dossier accessible en écriture, par exemple `%LOCALAPPDATA%\OrbitAutoPilot`. Ne le placez pas dans `Program Files` : le programme de mise à jour doit remplacer l’exe.
 4. Lancez `OrbitAutoPilot.exe`. Si SmartScreen apparaît, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
@@ -326,11 +326,11 @@ Le manifeste contient :
 
 ```json
 {
-  "version": "3.5.1",
-  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.1/OrbitAutoPilot-3.5.1-universal2.dmg",
+  "version": "3.5.2",
+  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.2/OrbitAutoPilot-3.5.2-universal2.dmg",
   "sha256": "<64 caractères hexadécimaux>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.1/OrbitAutoPilot-3.5.1-windows-x64.zip",
+  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.5.2/OrbitAutoPilot-3.5.2-windows-x64.zip",
   "windows_sha256": "<64 caractères hexadécimaux>",
   "min_windows": "10",
   "signed": false,
@@ -826,7 +826,7 @@ Le parcours d’installation est volontairement simple : `python main.py` ou l�
 
 Les chemins d’installation et de compilation actuels sont stables. Gardez-les stables quand vous ajoutez une fonctionnalité :
 
-- `main` contient le code prêt à publier et les étiquettes comme `v3.5.1`.
+- `main` contient le code prêt à publier et les étiquettes comme `v3.5.2`.
 - Créez une branche par changement : `feature/3.5-<nom>`, `fix/<nom>` ou `docs/<nom>`.
 - Gardez `main.py`, `requirements.txt` et le paquet `client/` aux mêmes chemins.
 - Ne mettez pas `ge_secrets.json` dans une branche.

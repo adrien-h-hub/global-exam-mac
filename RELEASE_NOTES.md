@@ -1,5 +1,16 @@
 # OrbitAutoPilot release notes
 
+## 3.5.2
+
+This release fixes where the app looks for updates.
+
+- **New installs use the GitHub release manifest.** The default update source is now `https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json`, not the old Gist.
+- **The old Gist still serves 3.5.1 installations.** Existing 3.5.0 and 3.5.1 users can click **Check for Updates** and install 3.5.2. After that, they use the release manifest too.
+- **The SHA-256 check is unchanged.** The app verifies the download before it installs anything.
+- **No dashboard or engine changes.** macOS 11 Big Sur or newer is required.
+
+**macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `OrbitAutoPilot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
+
 ## 3.5.1
 
 - **New dashboard, rebuilt from zero.** One calm surface, one blue accent and one clear hierarchy: brand and four live sensors, a single status line, the automation card, a thin batch bar, large Start/Pause buttons, the activity log and a quiet footer with the licence email and tools. Light and dark follow the system. All commands, shortcuts, presets, history, setup check, support bundle and updater are unchanged.
