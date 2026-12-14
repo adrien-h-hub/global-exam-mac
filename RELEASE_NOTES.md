@@ -1,5 +1,22 @@
 # OrbitAutoPilot release notes
 
+## 3.5.5
+
+This release fixes the validation stall that remained in 3.5.3 and 3.5.4.
+
+- **The answer is selected before validation.** After each answer click, the engine checks the real radio or checkbox. If the text click did not select it, the engine clicks the input itself. This is the "no enabled validation button found" case: **Valider** was present but disabled because the answer was not registered.
+- **3.5.4 did not change the engine.** That release only fixed the licence check. This release adds the missing validation fix.
+- **More validation controls are accepted.** The engine also accepts **Validez**, input submit/button controls, and styled div/span buttons.
+- **The next step is found under its "Passage" label.** The engine accepts **Passage**, **Question suivante** and **Suiv.** in addition to **Suivant** and the other next labels.
+- **Clear failure evidence.** If **Valider** is present but disabled, the log says that the answer may not be registered and shows how many answer inputs are selected. It also lists the visible controls with their tag and disabled state, so the support bundle shows the exact control.
+- **The licence fix from 3.5.4 is included.** The tolerant hardware-ID check and the clear machine code are unchanged.
+- **Updating from 3.4.8.** The 3.4.8 app has no update button. Quit it, then install the 3.5.5 DMG, or run this command in Terminal and open the app again: `/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --update`. macOS 11 or newer is required.
+- **The dashboard and pacing are unchanged.** The wait between slides still follows the minutes-per-activity setting.
+
+**Install on macOS:** download `OrbitAutoPilot-3.5.5-universal2.dmg` below, open it, drag `OrbitAutoPilot.app` to Applications, then open the app. **Install on Windows:** download `OrbitAutoPilot-3.5.5-windows-x64.zip` below, extract it to a writable folder, then run `OrbitAutoPilot.exe`.
+
+**macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `OrbitAutoPilot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
+
 ## 3.5.4
 
 This release fixes false "locked to another computer" licence errors.

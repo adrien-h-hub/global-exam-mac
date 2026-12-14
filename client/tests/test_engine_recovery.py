@@ -547,17 +547,27 @@ def test_validate_and_advance_never_advances_without_a_validation_click():
     async def fake_sleep(delay):
         pass
 
+    async def disabled_status():
+        return {"text": "Valider", "tag": "button", "disabled": True}
+
+    async def no_selected_answers():
+        return 0
+
     controller.click_validation_control = no_validation
     controller.real_click_button_or_link = fake_next
     controller.wait_for_slide_change = would_move
     controller._sleep = fake_sleep
     controller._persist_position = lambda: persisted.append(True)
+    controller.validation_control_status = disabled_status
+    controller.selected_answer_count = no_selected_answers
 
     assert asyncio.run(controller.validate_and_advance(42, 3)) is False
     assert len(attempts) == engine.VALIDATION_MAX_ATTEMPTS
     assert next_calls == []
     assert persisted == []
     assert any("No enabled validation button found" in line for line in logs)
+    assert any("present but disabled" in line for line in logs)
+    assert any("Selected answer inputs: 0" in line for line in logs)
 
 
 def test_validate_and_advance_advances_a_correction_page_without_valider():
@@ -606,6 +616,177 @@ def test_visible_button_texts_shortens_and_deduplicates():
 
     controller.page = BrokenPage()
     assert asyncio.run(controller.visible_button_texts()) == []
+
+
+def test_ensure_answer_selected_clicks_the_input_first():
+    logs = []
+    controller = make_controller(logs=logs)
+    calls = []
+    states = iter([False, True])
+
+    async def fake_state(ans):
+        return next(states)
+
+    async def fake_option(ans, total, q_idx):
+        calls.append("option")
+        return True
+
+    async def fake_input(ans):
+        calls.append("input")
+        return True
+
+    controller.answer_selected_state = fake_state
+    controller.click_image_or_indexed_option = fake_option
+    controller.click_answer_input = fake_input
+
+    assert asyncio.run(
+        controller.ensure_answer_selected({"text": "B", "id": 2, "index": 1}, 4)
+    ) is True
+    assert calls == ["input"]
+    assert any("not selected yet" in line for line in logs)
+
+
+def test_ensure_answer_selected_falls_back_to_the_option_control():
+    controller = make_controller()
+    calls = []
+    states = iter([False, True])
+
+    async def fake_state(ans):
+        return next(states)
+
+    async def fake_input(ans):
+        calls.append("input")
+        return False
+
+    async def fake_option(ans, total, q_idx):
+        calls.append("option")
+        return True
+
+    controller.answer_selected_state = fake_state
+    controller.click_answer_input = fake_input
+    controller.click_image_or_indexed_option = fake_option
+
+    assert asyncio.run(
+        controller.ensure_answer_selected({"text": "B", "id": 2, "index": 1}, 4)
+    ) is True
+    assert calls == ["input", "option"]
+
+
+def test_ensure_answer_selected_skips_an_answer_that_is_already_checked():
+    controller = make_controller()
+    calls = []
+
+    async def already_selected(ans):
+        return True
+
+    async def should_not_click(*args):
+        calls.append(True)
+        return True
+
+    controller.answer_selected_state = already_selected
+    controller.click_image_or_indexed_option = should_not_click
+    controller.click_answer_input = should_not_click
+
+    assert asyncio.run(
+        controller.ensure_answer_selected({"text": "B", "id": 2, "index": 1}, 4)
+    ) is True
+    assert calls == []
+
+
+def test_ensure_answer_selected_does_not_block_an_unknown_control():
+    controller = make_controller()
+    calls = []
+
+    async def unknown(ans):
+        return None
+
+    async def should_not_click(*args):
+        calls.append(True)
+        return True
+
+    controller.answer_selected_state = unknown
+    controller.click_image_or_indexed_option = should_not_click
+    controller.click_answer_input = should_not_click
+
+    assert asyncio.run(
+        controller.ensure_answer_selected({"text": "B", "id": None, "index": 1}, 4)
+    ) is True
+    assert calls == []
+
+
+def test_solve_question_rechecks_that_the_text_click_selected_the_input():
+    controller = make_controller()
+    ensured = []
+
+    class EmptyLocator:
+        async def count(self):
+            return 0
+
+    class FakePage:
+        def locator(self, selector):
+            return EmptyLocator()
+
+    async def fake_text_click(text):
+        return True
+
+    async def fake_ensure(ans, total, q_idx):
+        ensured.append(ans["text"])
+        return True
+
+    controller.page = FakePage()
+    controller.extract_answer_objects = lambda q, sabotage=False: [
+        {"text": "B", "id": 2, "index": 1, "img_slug": None}
+    ]
+    controller.real_click_word_on_screen = fake_text_click
+    controller.ensure_answer_selected = fake_ensure
+    question = {
+        "exam_answers": [{"id": 2, "name": "B", "is_right_answer": True}],
+        "exam_question_type_code": "SINGLE_CHOICE",
+    }
+
+    assert asyncio.run(controller.solve_question(question)) is True
+    assert ensured == ["B"]
+
+
+def test_validation_control_status_reports_a_disabled_valider():
+    controller = make_controller()
+
+    class FakePage:
+        async def evaluate(self, script, payload):
+            assert payload["labels"] == list(engine.VALIDATION_BUTTON_LABELS)
+            return {"text": "Valider", "tag": "button", "disabled": True}
+
+    controller.page = FakePage()
+    status = asyncio.run(controller.validation_control_status())
+    assert status == {"text": "Valider", "tag": "button", "disabled": True}
+
+
+def test_selected_answer_count_reads_the_page_inputs():
+    controller = make_controller()
+
+    class FakePage:
+        async def evaluate(self, script):
+            assert "input[type=\"radio\"]:checked" in script
+            return 2
+
+    controller.page = FakePage()
+    assert asyncio.run(controller.selected_answer_count()) == 2
+
+
+def test_visible_controls_details_marks_disabled_controls():
+    controller = make_controller()
+
+    class FakePage:
+        async def evaluate(self, script, limit):
+            return [
+                {"tag": "button", "text": "Valider", "disabled": True},
+                {"tag": "a", "text": "Suivant", "disabled": False},
+                {"tag": "div", "text": "", "disabled": False},
+            ]
+
+    controller.page = FakePage()
+    details = asyncio.run(controller.visible_controls_details())
+    assert details == ['button "Valider" [disabled]', 'a "Suivant"']
 
 
 def test_the_engine_validates_even_when_an_answer_did_not_register(monkeypatch):

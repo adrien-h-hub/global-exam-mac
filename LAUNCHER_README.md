@@ -90,10 +90,10 @@ OrbitAutoPilotLauncher.exe --console
 ```
 
 ```text
-[...] Downloading OrbitAutoPilot 3.5.4
+[...] Downloading OrbitAutoPilot 3.5.5
 [ 42%] 26.9 MB / 64.0 MB
-[ 84%] OrbitAutoPilot-3.5.4.zip
-[...] Starting OrbitAutoPilot 3.5.4
+[ 84%] OrbitAutoPilot-3.5.5.zip
+[...] Starting OrbitAutoPilot 3.5.5
 ```
 
 An error appears in a message box and in the terminal.
@@ -121,7 +121,7 @@ If macOS says the app cannot be checked, open **System Settings → Privacy & Se
 | Step | Windows | macOS |
 | --- | --- | --- |
 | Find the app | `OrbitAutoPilot.exe` next to the launcher or in `%LOCALAPPDATA%\OrbitAutoPilot` | `/Applications/OrbitAutoPilot.app` |
-| Download | `OrbitAutoPilot-3.5.4-windows-x64.zip` | `OrbitAutoPilot-3.5.4-universal2.dmg` |
+| Download | `OrbitAutoPilot-3.5.5-windows-x64.zip` | `OrbitAutoPilot-3.5.5-universal2.dmg` |
 | Check | SHA-256 of the ZIP | SHA-256 of the DMG |
 | Start | `OrbitAutoPilot.exe` | `OrbitAutoPilot.app` copied to **Applications**, then opened |
 
@@ -217,7 +217,7 @@ The SHA-256 digest of the ZIP did not match. The launcher deleted the bad file a
 
 1. Check your network or VPN. A proxy can change the file.
 2. Run the launcher again.
-3. If it fails again, download `OrbitAutoPilot-3.5.4-windows-x64.zip` from the release page, unzip it and run `OrbitAutoPilot.exe` directly.
+3. If it fails again, download `OrbitAutoPilot-3.5.5-windows-x64.zip` from the release page, unzip it and run `OrbitAutoPilot.exe` directly.
 
 </details>
 
@@ -254,7 +254,7 @@ Right-click `OrbitAutoPilotLauncher.app` and choose **Open**. If the message sta
 <details>
 <summary><strong>Which version does the launcher install?</strong></summary>
 
-3.5.4, the newest published app. The launcher downloads the newest published release, so a normal update needs no new launcher. The launcher itself is version 3.5.1, the label in `launcher.py`. To change that label, edit `VERSION` and rebuild the binaries. The pinned `ZIP_URL`/`ZIP_SHA256` values are only a fallback when the release manifest cannot be read; they are refreshed in the next launcher build.
+3.5.5, the newest published app. The launcher downloads the newest published release, so a normal update needs no new launcher. The launcher itself is version 3.5.1, the label in `launcher.py`. To change that label, edit `VERSION` and rebuild the binaries. The pinned `ZIP_URL`/`ZIP_SHA256` values are only a fallback when the release manifest cannot be read; they are refreshed in the next launcher build.
 
 </details>
 

@@ -55,19 +55,216 @@ CHROMIUM_BUNDLE_PREFIXES = ("chromium-", "chromium_headless_shell-")
 # =====================================================================
 # SLIDE VALIDATION
 # =====================================================================
-# The account language can change the labels, and GlobalExam has rendered the
-# validation control as a <button>, a link and a role=button. Accept all three:
+# The account language can change the labels. GlobalExam has rendered the
+# validation control as a <button>, a link, a role=button and an input submit;
 # a <button>-only lookup made the engine wait, then silently never validate.
-VALIDATION_BUTTON_LABELS = ("Valider", "Vérifier", "Submit", "Validate")
+VALIDATION_BUTTON_LABELS = ("Valider", "Vérifier", "Validez", "Submit", "Validate")
 NEXT_BUTTON_LABELS = (
     "Suivant",
+    "Passage",
+    "Question suivante",
+    "Suiv.",
     "Terminer",
     "Voir mes résultats",
     "Continuer",
+    "Next question",
     "Next",
     "Finish",
 )
 VALIDATION_MAX_ATTEMPTS = 3
+
+# Last-resort lookup for a control rendered as a styled div/span. It must have
+# a real control ancestor or a pointer cursor; plain question text is skipped.
+_TEXT_CONTROL_SCRIPT = r"""
+({ labels, allowLinks }) => {
+    const norm = (value) => String(value || '')
+        .replace(/[’‘]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const wanted = (labels || []).map((label) => norm(label).toLowerCase()).filter(Boolean);
+    if (!wanted.length) return null;
+    const nodes = Array.from(document.querySelectorAll(
+        '#app *, button, a, [role="button"], input[type="submit"], input[type="button"]'
+    ));
+    const matches = [];
+    for (const el of nodes) {
+        if (['SCRIPT', 'STYLE', 'SVG', 'PATH'].includes(el.tagName)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 8 || rect.height < 8) continue;
+        const style = window.getComputedStyle(el);
+        if (style.visibility === 'hidden' || style.display === 'none' || parseFloat(style.opacity) < 0.2) continue;
+        const text = norm(el.innerText || el.value || el.getAttribute('aria-label') || '');
+        if (!text || text.length > 80) continue;
+        const lower = text.toLowerCase();
+        if (!wanted.some((label) => lower.includes(label))) continue;
+        const clickable = el.closest('button, a, [role="button"], label, [onclick]')
+            || (style.cursor === 'pointer' ? el : null);
+        if (!clickable) continue;
+        if (!allowLinks && clickable.tagName === 'A') continue;
+        const className = String(clickable.className || '');
+        const disabled = !!(clickable.disabled
+            || clickable.getAttribute('aria-disabled') === 'true'
+            || /(^|\s)(disabled|opacity-50|pointer-events-none)(\s|$)/.test(className));
+        if (disabled) continue;
+        const clickRect = clickable.getBoundingClientRect();
+        if (clickRect.width < 8 || clickRect.height < 8) continue;
+        matches.push({ el: clickable, text, area: clickRect.width * clickRect.height });
+    }
+    if (!matches.length) return null;
+    matches.sort((a, b) => a.area - b.area);
+    const best = matches[0];
+    best.el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    const finalRect = best.el.getBoundingClientRect();
+    if (finalRect.width < 8 || finalRect.height < 8) return null;
+    return {
+        x: finalRect.left + finalRect.width / 2,
+        y: finalRect.top + finalRect.height / 2,
+        text: best.text,
+    };
+}"""
+
+# Report the matching validation control even when it is disabled. A disabled
+# Valider is the signature of an answer click that did not register.
+_VALIDATION_STATUS_SCRIPT = r"""
+({ labels }) => {
+    const norm = (value) => String(value || '')
+        .replace(/[’‘]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const wanted = (labels || []).map((label) => norm(label).toLowerCase()).filter(Boolean);
+    if (!wanted.length) return null;
+    const nodes = Array.from(document.querySelectorAll(
+        '#app *, button, a, [role="button"], input[type="submit"], input[type="button"]'
+    ));
+    const matches = [];
+    for (const el of nodes) {
+        if (['SCRIPT', 'STYLE', 'SVG', 'PATH'].includes(el.tagName)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 8 || rect.height < 8) continue;
+        const style = window.getComputedStyle(el);
+        if (style.visibility === 'hidden' || style.display === 'none' || parseFloat(style.opacity) < 0.2) continue;
+        const text = norm(el.innerText || el.value || el.getAttribute('aria-label') || '');
+        if (!text || text.length > 80) continue;
+        const lower = text.toLowerCase();
+        if (!wanted.some((label) => lower.includes(label))) continue;
+        const clickable = el.closest('button, a, [role="button"], input[type="submit"], input[type="button"], [onclick]')
+            || (style.cursor === 'pointer' ? el : null);
+        if (!clickable) continue;
+        const className = String(clickable.className || '');
+        const disabled = !!(clickable.disabled
+            || clickable.getAttribute('aria-disabled') === 'true'
+            || /(^|\s)(disabled|opacity-50|pointer-events-none)(\s|$)/.test(className));
+        const clickRect = clickable.getBoundingClientRect();
+        matches.push({
+            text,
+            tag: clickable.tagName.toLowerCase(),
+            disabled,
+            area: clickRect.width * clickRect.height,
+        });
+    }
+    if (!matches.length) return null;
+    matches.sort((a, b) => a.area - b.area);
+    return { text: matches[0].text, tag: matches[0].tag, disabled: matches[0].disabled };
+}"""
+
+_VISIBLE_DETAILS_SCRIPT = r"""
+(limit) => Array.from(document.querySelectorAll(
+    "button, a, [role='button'], input[type='submit'], input[type='button'], [onclick]"
+))
+    .filter((el) => {
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 8 && rect.height >= 8
+            && style.visibility !== 'hidden' && style.display !== 'none';
+    })
+    .map((el) => {
+        const className = String(el.className || '');
+        const disabled = !!(el.disabled
+            || el.getAttribute('aria-disabled') === 'true'
+            || /(^|\s)(disabled|opacity-50|pointer-events-none)(\s|$)/.test(className));
+        return {
+            tag: el.tagName.toLowerCase(),
+            text: (el.innerText || el.value || el.getAttribute('aria-label') || '').trim(),
+            disabled,
+        };
+    })
+    .filter((item) => item.text)
+    .slice(0, limit)
+"""
+
+# Read the real radio/checkbox state after a text click. A text click can land
+# on a label or a card without selecting the input, leaving Valider disabled.
+_ANSWER_STATE_SCRIPT = r"""
+({ id, text }) => {
+    const norm = (value) => String(value || '')
+        .replace(/[’‘]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const idStr = (id === null || id === undefined) ? '' : String(id);
+    const target = norm(text).toLowerCase();
+    const inputs = Array.from(document.querySelectorAll('input[type="radio"], input[type="checkbox"]'));
+    let input = idStr ? inputs.find((item) => String(item.value) === idStr) : null;
+    if (!input && target) {
+        const cards = Array.from(document.querySelectorAll(
+            '#app label, #app [role="radio"], #app [role="checkbox"], #app button'
+        )).filter((card) => {
+            const label = norm(card.innerText || '').toLowerCase();
+            return label && (label === target || label.includes(target) || target.includes(label));
+        });
+        cards.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+        const match = cards[0];
+        if (match) {
+            const aria = match.getAttribute('aria-checked') || match.getAttribute('aria-selected');
+            if (aria === 'true') return true;
+            if (aria === 'false') return false;
+            const cls = String(match.className || '').toLowerCase();
+            if (/(^|\s)(selected|checked)(\s|$)/.test(cls)) return true;
+            input = match.querySelector('input[type="radio"], input[type="checkbox"]');
+            if (!input) return null;
+        }
+    }
+    if (!input) return null;
+    if (input.checked) return true;
+    const holder = input.closest('label, [role="radio"], [role="checkbox"]');
+    if (holder) {
+        const aria = holder.getAttribute('aria-checked') || holder.getAttribute('aria-selected');
+        if (aria === 'true') return true;
+        if (aria === 'false') return false;
+        const cls = String(holder.className || '').toLowerCase();
+        if (/(^|\s)(selected|checked|active)(\s|$)/.test(cls)) return true;
+    }
+    return false;
+}"""
+
+_CLICK_ANSWER_INPUT_SCRIPT = r"""
+({ id, text }) => {
+    const norm = (value) => String(value || '')
+        .replace(/[’‘]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const idStr = (id === null || id === undefined) ? '' : String(id);
+    const target = norm(text).toLowerCase();
+    const inputs = Array.from(document.querySelectorAll('input[type="radio"], input[type="checkbox"]'));
+    let input = idStr ? inputs.find((item) => String(item.value) === idStr) : null;
+    if (!input && target) {
+        const cards = Array.from(document.querySelectorAll(
+            '#app label, #app [role="radio"], #app [role="checkbox"], #app button'
+        )).filter((card) => {
+            const label = norm(card.innerText || '').toLowerCase();
+            return label && (label === target || label.includes(target) || target.includes(label));
+        });
+        cards.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+        const match = cards[0];
+        if (match) input = match.querySelector('input[type="radio"], input[type="checkbox"]');
+    }
+    if (!input || input.disabled) return false;
+    if (!input.checked) input.click();
+    return true;
+}"""
 
 
 class BrowserCandidate:
@@ -793,27 +990,64 @@ class BotController:
         )
         await asyncio.sleep(0.2)
 
+    async def _click_control(self, element, label):
+        """Click a located control with a real mouse click when possible."""
+        await element.evaluate(
+            "node => node.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' })"
+        )
+        await asyncio.sleep(0.2)
+        box = await element.bounding_box()
+        if box and 0 <= box["y"] <= 800:
+            await self.page.mouse.click(
+                box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            )
+        else:
+            await element.click(force=True)
+        return label
+
     async def real_click_button_or_link(self, text_list, allow_links=False):
-        selector_prefix = "button, a, [role='button']" if allow_links else "button"
+        tags = ["button"]
+        if allow_links:
+            tags.extend(["a", "[role='button']"])
         for attempt in range(2):
             for text in text_list:
-                for tag in selector_prefix.split(", "):
+                for tag in tags:
                     loc = self.page.locator(f"{tag}:has-text('{text}')")
                     count = await loc.count()
                     for i in range(count):
                         el = loc.nth(i)
                         if await el.is_visible() and await el.is_enabled():
-                            await el.evaluate("node => node.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' })")
-                            await asyncio.sleep(0.2)
-                            box = await el.bounding_box()
                             self.log(f"   [CLICK] '{text}'")
-                            if box and 0 <= box["y"] <= 800:
-                                await self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-                            else:
-                                await el.click(force=True)
-                            return text
+                            return await self._click_control(el, text)
+                # <input type=submit> and <input type=button> keep their label
+                # in the value attribute, which :has-text cannot match.
+                for tag in ("input[type='submit']", "input[type='button']"):
+                    loc = self.page.locator(tag)
+                    count = await loc.count()
+                    for i in range(count):
+                        el = loc.nth(i)
+                        if not await el.is_visible() or not await el.is_enabled():
+                            continue
+                        value = (await el.get_attribute("value")) or ""
+                        if text.lower() in value.lower():
+                            self.log(f"   [CLICK] '{value.strip() or text}'")
+                            return await self._click_control(el, text)
             if attempt == 0:
                 await self.scroll_page_down()
+
+        # A styled div can be the real button. Only use this fallback after the
+        # normal controls were absent, and require a clickable ancestor or a
+        # pointer cursor so question text is never clicked.
+        coords = await self.page.evaluate(
+            _TEXT_CONTROL_SCRIPT,
+            {"labels": list(text_list), "allowLinks": bool(allow_links)},
+        )
+        if isinstance(coords, dict) and isinstance(coords.get("x"), (int, float)) and isinstance(coords.get("y"), (int, float)):
+            await asyncio.sleep(0.15)
+            label = str(coords.get("text") or text_list[0])[:40]
+            self.log(f"   [CLICK TEXT] '{label}'")
+            await self.page.mouse.click(coords["x"], coords["y"])
+            return text_list[0]
         return None
 
     async def wait_for_slide_change(self, old_part_id, timeout=6.5, old_question=None):
@@ -851,7 +1085,7 @@ class BotController:
         try:
             texts = await self.page.evaluate(
                 """(limit) => Array.from(
-                        document.querySelectorAll("button, [role='button'], input[type='submit']")
+                        document.querySelectorAll("button, [role='button'], input[type='submit'], input[type='button']")
                     ).concat(Array.from(document.querySelectorAll("a")))
                     .filter((el) => {
                         const rect = el.getBoundingClientRect();
@@ -876,6 +1110,51 @@ class BotController:
             if short and short not in cleaned:
                 cleaned.append(short)
         return cleaned
+
+    async def visible_controls_details(self, limit=12):
+        """Tag and disabled state for visible controls, for support logs."""
+        try:
+            items = await self.page.evaluate(_VISIBLE_DETAILS_SCRIPT, limit)
+        except Exception:
+            return []
+        if not isinstance(items, list):
+            return []
+        details = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "").strip()
+            if not text:
+                continue
+            text = text.splitlines()[0].strip()[:40]
+            if not text:
+                continue
+            detail = f'{item.get("tag") or "control"} "{text}"'
+            if item.get("disabled"):
+                detail += " [disabled]"
+            if detail not in details:
+                details.append(detail)
+        return details
+
+    async def validation_control_status(self):
+        """Return the matching validation control and whether it is disabled."""
+        try:
+            status = await self.page.evaluate(
+                _VALIDATION_STATUS_SCRIPT, {"labels": list(VALIDATION_BUTTON_LABELS)}
+            )
+        except Exception:
+            return None
+        return status if isinstance(status, dict) else None
+
+    async def selected_answer_count(self):
+        """How many radio or checkbox answers are selected on the page."""
+        try:
+            count = await self.page.evaluate(
+                "() => document.querySelectorAll('input[type=\"radio\"]:checked, input[type=\"checkbox\"]:checked').length"
+            )
+        except Exception:
+            return None
+        return count if isinstance(count, int) else None
 
     async def click_validation_control(self):
         """Click the slide's validation control, allowing links and role buttons."""
@@ -962,11 +1241,30 @@ class BotController:
             if attempt < VALIDATION_MAX_ATTEMPTS:
                 await self._sleep(1.2)
 
+        status = await self.validation_control_status()
+        if status:
+            text = str(status.get("text") or "Valider")[:40]
+            if status.get("disabled"):
+                selected = await self.selected_answer_count()
+                extra = (
+                    f" Selected answer inputs: {selected}."
+                    if selected is not None
+                    else ""
+                )
+                self.log(
+                    f"[VALIDATE] '{text}' is present but disabled. "
+                    f"The answer may not be registered.{extra}"
+                )
+            else:
+                self.log(f"[VALIDATE] '{text}' is present but could not be clicked.")
         buttons = await self.visible_button_texts()
         if buttons:
             self.log("[VALIDATE] Visible controls: " + " | ".join(buttons))
         else:
             self.log("[VALIDATE] No visible controls found on the page.")
+        details = await self.visible_controls_details()
+        if details:
+            self.log("[VALIDATE] Control details: " + " | ".join(details))
         return False
 
     @staticmethod
@@ -1174,6 +1472,7 @@ class BotController:
                 if (!targetEl) return null;
                 targetEl.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
                 const rect = targetEl.getBoundingClientRect();
+                if (rect.width < 2 || rect.height < 2) return null;
                 return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
             }""",
             {"ansId": ans_obj.get("id"), "imgSlug": ans_obj.get("img_slug"), "optionIndex": ans_obj.get("index"), "totalOptions": total_options, "qIdx": q_idx}
@@ -1264,6 +1563,53 @@ class BotController:
         except Exception:
             return False
 
+    async def answer_selected_state(self, ans_obj):
+        """True/False when the answer is a radio or checkbox, None when unknown."""
+        try:
+            state = await self.page.evaluate(
+                _ANSWER_STATE_SCRIPT,
+                {"id": ans_obj.get("id"), "text": ans_obj.get("text") or ""},
+            )
+        except Exception:
+            return None
+        return state if state in (True, False) else None
+
+    async def click_answer_input(self, ans_obj):
+        """Click the real radio/checkbox so the site enables its Valider button."""
+        try:
+            clicked = await self.page.evaluate(
+                _CLICK_ANSWER_INPUT_SCRIPT,
+                {"id": ans_obj.get("id"), "text": ans_obj.get("text") or ""},
+            )
+        except Exception:
+            return False
+        return bool(clicked)
+
+    async def ensure_answer_selected(self, ans_obj, total_options, q_idx=0):
+        """A text click can miss the radio; make the input itself selected."""
+        await asyncio.sleep(0.15)
+        if await self.answer_selected_state(ans_obj) is not False:
+            return True
+        index = ans_obj.get("index")
+        fallback = f"Image#{(index + 1) if isinstance(index, int) else 1}"
+        label = (ans_obj.get("text") or fallback)[:50]
+        self.log(f"   [ANSWER] '{label}' is not selected yet; selecting its control.")
+        if await self.click_answer_input(ans_obj):
+            await asyncio.sleep(0.2)
+            if await self.answer_selected_state(ans_obj) is True:
+                return True
+        if await self.click_image_or_indexed_option(ans_obj, total_options, q_idx):
+            await asyncio.sleep(0.2)
+            if await self.answer_selected_state(ans_obj) is True:
+                return True
+        final = await self.answer_selected_state(ans_obj)
+        if final is False:
+            self.log(
+                f"   [ANSWER] Could not select '{label}'. Validation may stay disabled."
+            )
+            return False
+        return True
+
     async def solve_question(self, q, q_idx=0, sabotage=False):
         q_type = (q.get("exam_question_type_code") or "").upper()
         total_options = len(q.get("exam_answers", []))
@@ -1312,6 +1658,8 @@ class BotController:
                     ok = split_ok
             if not ok:
                 ok = await self.click_image_or_indexed_option(ans, total_options, q_idx)
+            if ok:
+                ok = await self.ensure_answer_selected(ans, total_options, q_idx)
             if not ok:
                 clicked_all = False
         return clicked_all
@@ -1709,6 +2057,7 @@ class BotController:
                             "Exercice suivant",
                             "Prochaine activité",
                             "Suivant",
+                            "Passage",
                             "Continuer",
                             "Next activity",
                             "Next"
@@ -1755,7 +2104,7 @@ class BotController:
 
                     if not is_scorable and len(questions) == 0:
                         self.log(f"[INTRO SLIDE] Advancing past intro ({part_id})...")
-                        clicked = await self.real_click_button_or_link(["Suivant", "Continuer", "Commencer", "Démarrer"])
+                        clicked = await self.real_click_button_or_link(["Suivant", "Passage", "Continuer", "Commencer", "Démarrer"])
                         if clicked:
                             await self.wait_for_slide_change(part_id, timeout=6.0)
                         continue
@@ -1781,7 +2130,7 @@ class BotController:
                             self.resume_slide_attempts += 1
                             self.log(i18n.t("engine.fast_forward", slide=self.resume_question))
                             skipped = await self.real_click_button_or_link(
-                                ["Suivant", "Continuer", "Next"]
+                                ["Suivant", "Passage", "Continuer", "Next"]
                             )
                             if skipped:
                                 # Re-read the page on the next loop instead of
