@@ -1,5 +1,20 @@
 # OrbitAutoPilot release notes
 
+## 3.5.6
+
+This release makes the validation button easier to reach when GlobalExam hides it.
+
+- **The cookie popup is closed first.** If a consent banner is visible, the engine accepts it, closes it, or hides its overlay. The banner can no longer cover **Valider** or stop answer clicks.
+- **The page scrolls to find the button.** If **Valider** is not on the first screen, the engine scrolls down through the page and its inner panels. It looks again at each step.
+- **The answer-input check from 3.5.5 is unchanged.** The engine still selects the real radio or checkbox before validation.
+- **Clear logs.** The support log shows `[COOKIE]` when a banner was closed and `[SCROLL]` when the engine had to scroll.
+- **Updating from 3.4.8.** The 3.4.8 app has no update button. Quit it, then install the 3.5.6 DMG, or run this command in Terminal and open the app again: `/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --update`. macOS 11 or newer is required.
+- **The dashboard and pacing are unchanged.** The wait between slides still follows the minutes-per-activity setting.
+
+**Install on macOS:** download `OrbitAutoPilot-3.5.6-universal2.dmg` below, open it, drag `OrbitAutoPilot.app` to Applications, then open the app. **Install on Windows:** download `OrbitAutoPilot-3.5.6-windows-x64.zip` below, extract it to a writable folder, then run `OrbitAutoPilot.exe`.
+
+**macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `OrbitAutoPilot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
+
 ## 3.5.5
 
 This release fixes the validation stall that remained in 3.5.3 and 3.5.4.

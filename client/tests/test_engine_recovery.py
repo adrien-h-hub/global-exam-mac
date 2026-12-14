@@ -1,6 +1,8 @@
 """The engine must survive a dead Playwright driver instead of staying stopped."""
 
 import asyncio
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -411,8 +413,8 @@ def test_click_validation_control_allows_links_and_retries_a_disabled_control():
     controller = make_controller()
     calls = []
 
-    async def fake_click(labels, allow_links=False):
-        calls.append((labels, allow_links))
+    async def fake_click(labels, allow_links=False, scroll=False):
+        calls.append((labels, allow_links, scroll))
         return None
 
     async def fake_sleep(delay):
@@ -423,8 +425,313 @@ def test_click_validation_control_allows_links_and_retries_a_disabled_control():
 
     assert asyncio.run(controller.click_validation_control()) is None
     assert len(calls) == 2
-    assert all(allow_links is True for _, allow_links in calls)
+    assert all(allow_links is True for _, allow_links, _ in calls)
+    assert all(scroll is True for _, _, scroll in calls)
     assert calls[0][0] == engine.VALIDATION_BUTTON_LABELS
+
+
+def test_click_validation_control_closes_the_cookie_popup_first():
+    controller = make_controller()
+    calls = []
+
+    async def fake_dismiss():
+        calls.append("cookie")
+
+    async def fake_click(labels, allow_links=False, scroll=False):
+        calls.append((allow_links, scroll))
+        return "Valider"
+
+    controller.dismiss_cookie_popup = fake_dismiss
+    controller.real_click_button_or_link = fake_click
+
+    assert asyncio.run(controller.click_validation_control()) == "Valider"
+    assert calls == ["cookie", (True, True)]
+
+
+def test_dismiss_cookie_popup_accepts_a_visible_banner():
+    logs = []
+    controller = make_controller(logs=logs)
+    clicks = []
+
+    class FakeMouse:
+        async def click(self, x, y):
+            clicks.append((x, y))
+
+    class FakePage:
+        mouse = FakeMouse()
+
+        async def evaluate(self, script, payload):
+            assert payload["acceptLabels"]
+            assert payload["strongAcceptLabels"]
+            assert payload["knownBannerSelectors"]
+            assert payload["bannerSelectors"]
+            return {"text": "Tout accepter", "action": "accept", "x": 12.5, "y": 34.5}
+
+    controller.page = FakePage()
+
+    async def fake_sleep(delay):
+        pass
+
+    async def already_closed():
+        return False
+
+    controller._sleep = fake_sleep
+    controller._cookie_target_is_visible = already_closed
+
+    assert asyncio.run(controller.dismiss_cookie_popup()) == "Tout accepter"
+    assert clicks == [(12.5, 34.5)]
+    assert any("[COOKIE] Accepted" in line for line in logs)
+
+
+def test_dismiss_cookie_popup_hides_the_banner_when_the_click_fails():
+    controller = make_controller()
+    actions = []
+
+    class FakeMouse:
+        async def click(self, x, y):
+            actions.append("click")
+
+    class FakePage:
+        mouse = FakeMouse()
+
+        async def evaluate(self, script, payload):
+            return {"text": "Tout accepter", "action": "accept", "x": 12.5, "y": 34.5}
+
+    async def still_visible():
+        return True
+
+    async def fake_hide():
+        actions.append("hide")
+        return True
+
+    async def fake_sleep(delay):
+        pass
+
+    controller.page = FakePage()
+    controller._cookie_target_is_visible = still_visible
+    controller.hide_cookie_popup = fake_hide
+    controller._sleep = fake_sleep
+
+    assert asyncio.run(controller.dismiss_cookie_popup()) == "Tout accepter"
+    assert actions == ["click", "hide"]
+
+
+def test_dismiss_cookie_popup_reports_a_banner_that_stays_visible():
+    logs = []
+    controller = make_controller(logs=logs)
+
+    class FakeMouse:
+        async def click(self, x, y):
+            pass
+
+    class FakePage:
+        mouse = FakeMouse()
+
+        async def evaluate(self, script, payload):
+            return {"text": "Accepter", "action": "accept", "x": 12.5, "y": 34.5}
+
+    async def still_visible():
+        return True
+
+    async def cannot_hide():
+        return False
+
+    async def fake_sleep(delay):
+        pass
+
+    controller.page = FakePage()
+    controller._cookie_target_is_visible = still_visible
+    controller.hide_cookie_popup = cannot_hide
+    controller._sleep = fake_sleep
+
+    assert asyncio.run(controller.dismiss_cookie_popup()) is None
+    assert any("still visible after the click" in line for line in logs)
+
+
+def test_hide_cookie_popup_logs_only_when_a_known_banner_is_hidden():
+    logs = []
+    controller = make_controller(logs=logs)
+
+    class FakePage:
+        def __init__(self, count):
+            self.count = count
+
+        async def evaluate(self, script, selectors):
+            assert selectors == list(engine.COOKIE_BANNER_ROOTS)
+            return self.count
+
+    async def fake_sleep(delay):
+        pass
+
+    controller._sleep = fake_sleep
+    controller.page = FakePage(1)
+    assert asyncio.run(controller.hide_cookie_popup()) is True
+    assert any("Hid the cookie popup because" in line for line in logs)
+
+    controller.page = FakePage(0)
+    assert asyncio.run(controller.hide_cookie_popup()) is False
+
+
+def test_dismiss_cookie_popup_hides_a_banner_without_a_button():
+    logs = []
+    controller = make_controller(logs=logs)
+
+    class FakePage:
+        async def evaluate(self, script, payload):
+            return {"text": "cookie banner", "action": "hidden"}
+
+    controller.page = FakePage()
+
+    async def fake_sleep(delay):
+        pass
+
+    controller._sleep = fake_sleep
+
+    assert asyncio.run(controller.dismiss_cookie_popup()) == "cookie banner"
+    assert any("Hid the cookie popup" in line for line in logs)
+
+
+def test_dismiss_cookie_popup_does_nothing_without_a_banner():
+    logs = []
+    controller = make_controller(logs=logs)
+
+    class FakePage:
+        async def evaluate(self, script, payload):
+            return None
+
+    controller.page = FakePage()
+    assert asyncio.run(controller.dismiss_cookie_popup()) is None
+    assert logs == []
+
+
+def test_dismiss_cookie_popup_survives_a_dead_page():
+    controller = make_controller()
+
+    class BrokenPage:
+        async def evaluate(self, script, payload):
+            raise RuntimeError("page gone")
+
+    controller.page = BrokenPage()
+    assert asyncio.run(controller.dismiss_cookie_popup()) is None
+
+
+def test_real_click_button_or_link_scrolls_down_until_it_finds_the_control():
+    controller = make_controller()
+    calls = []
+
+    async def fake_find(labels, allow_links=False):
+        calls.append("find")
+        return "Valider" if calls.count("find") >= 3 else None
+
+    async def fake_top():
+        calls.append("top")
+
+    async def fake_down():
+        calls.append("down")
+
+    controller._find_and_click_control = fake_find
+    controller.scroll_page_to_top = fake_top
+    controller.scroll_page_down = fake_down
+
+    assert asyncio.run(
+        controller.real_click_button_or_link(
+            ["Valider"], allow_links=True, scroll=True
+        )
+    ) == "Valider"
+    assert calls == ["find", "top", "find", "down", "find"]
+
+
+def test_real_click_button_or_link_stops_when_the_page_cannot_scroll():
+    controller = make_controller()
+    calls = []
+
+    class FakePage:
+        async def evaluate(self, script, payload=None):
+            return None
+
+    async def no_find(labels, allow_links=False):
+        calls.append("find")
+        return None
+
+    async def fake_top():
+        calls.append("top")
+
+    async def no_move():
+        calls.append("down")
+        return False
+
+    controller.page = FakePage()
+    controller._find_and_click_control = no_find
+    controller.scroll_page_to_top = fake_top
+    controller.scroll_page_down = no_move
+
+    assert asyncio.run(
+        controller.real_click_button_or_link("Valider", scroll=True)
+    ) is None
+    assert calls == ["find", "top", "find", "down", "find"]
+
+
+def test_real_click_button_or_link_does_not_scroll_unless_asked():
+    controller = make_controller()
+    scrolls = []
+
+    class FakePage:
+        async def evaluate(self, script, payload):
+            return None
+
+    async def no_find(labels, allow_links=False):
+        return None
+
+    async def fake_top():
+        scrolls.append("top")
+
+    async def fake_down():
+        scrolls.append("down")
+
+    controller.page = FakePage()
+    controller._find_and_click_control = no_find
+    controller.scroll_page_to_top = fake_top
+    controller.scroll_page_down = fake_down
+
+    assert asyncio.run(controller.real_click_button_or_link(["Plus tard"])) is None
+    assert scrolls == []
+
+
+def test_scroll_page_down_sends_the_configured_step():
+    controller = make_controller()
+    steps = []
+
+    class FakePage:
+        async def evaluate(self, script, step):
+            steps.append(step)
+
+    controller.page = FakePage()
+
+    async def fake_sleep(delay):
+        pass
+
+    controller._sleep = fake_sleep
+    asyncio.run(controller.scroll_page_down())
+    assert steps == [engine.SCROLL_STEP_PX]
+
+
+def test_embedded_page_scripts_parse_as_javascript(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+
+    names = sorted(
+        name for name in dir(engine)
+        if name.startswith("_") and name.endswith("_SCRIPT")
+    )
+    assert names
+    for name in names:
+        path = tmp_path / f"{name}.js"
+        path.write_text(getattr(engine, name), encoding="utf-8")
+        result = subprocess.run(
+            [node, "--check", str(path)], capture_output=True, text=True
+        )
+        assert result.returncode == 0, f"{name}: {result.stderr[:500]}"
 
 
 def test_validate_and_advance_returns_true_when_the_next_control_appears():

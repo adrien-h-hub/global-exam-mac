@@ -73,6 +73,55 @@ NEXT_BUTTON_LABELS = (
 )
 VALIDATION_MAX_ATTEMPTS = 3
 
+# A consent banner can cover the validation footer, and a page can render its
+# validation button below the fold. The engine closes the banner and makes a
+# short top-to-bottom pass before it reports that no button was found.
+SCROLL_STEPS = 8
+SCROLL_STEP_PX = 520
+COOKIE_BANNER_ROOTS = (
+    "#didomi-host",
+    "#didomi-notice",
+    "#onetrust-consent-sdk",
+    "#CybotCookiebotDialog",
+    "#tarteaucitronRoot",
+    "#axeptio_overlay",
+    ".cky-consent-container",
+    "#cookie-banner",
+)
+COOKIE_BANNER_SELECTORS = COOKIE_BANNER_ROOTS + (
+    "[id*='cookie' i]",
+    "[class*='cookie' i]",
+    "[id*='consent' i]",
+    "[class*='consent' i]",
+    "[aria-label*='cookie' i]",
+    "[aria-label*='consent' i]",
+)
+COOKIE_ACCEPT_SELECTORS = (
+    "#didomi-notice-agree-button",
+    "#onetrust-accept-btn-handler",
+    "#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll",
+    "#tarteaucitronAllAllowed",
+    "#axeptio_btn_acceptAll",
+    ".cky-btn-accept",
+)
+COOKIE_ACCEPT_ALL_LABELS = (
+    "Tout accepter",
+    "Accepter tout",
+    "Accepter et fermer",
+    "Accepter & fermer",
+    "Accept all",
+    "Allow all",
+)
+COOKIE_ACCEPT_LABELS = COOKIE_ACCEPT_ALL_LABELS + (
+    "J'accepte",
+    "Accepter",
+    "Accept",
+    "I agree",
+    "OK",
+    "D'accord",
+)
+COOKIE_CLOSE_LABELS = ("Fermer", "Close", "×", "✕", "X")
+
 # Last-resort lookup for a control rendered as a styled div/span. It must have
 # a real control ancestor or a pointer cursor; plain question text is skipped.
 _TEXT_CONTROL_SCRIPT = r"""
@@ -192,6 +241,208 @@ _VISIBLE_DETAILS_SCRIPT = r"""
     })
     .filter((item) => item.text)
     .slice(0, limit)
+"""
+
+_COOKIE_POPUP_SCRIPT = r"""
+({ bannerSelectors, knownBannerSelectors, acceptSelectors, acceptLabels, strongAcceptLabels, closeLabels }) => {
+    const norm = (value) => String(value || '')
+        .replace(/[’‘]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const wanted = (labels) => (labels || [])
+        .map((label) => norm(label).toLowerCase())
+        .filter(Boolean);
+    const accept = wanted(acceptLabels);
+    const strongAccept = wanted(strongAcceptLabels);
+    const close = wanted(closeLabels);
+    const visible = (el) => {
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 8 && rect.height >= 8
+            && style.display !== 'none'
+            && style.visibility !== 'hidden'
+            && parseFloat(style.opacity || '1') >= 0.2;
+    };
+    const usable = (el) => {
+        if (!el || !visible(el)) return false;
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+        if (window.getComputedStyle(el).pointerEvents === 'none') return false;
+        const className = String(el.className || '');
+        return !/(^|\s)(disabled|opacity-50|pointer-events-none)(\s|$)/.test(className);
+    };
+    const click = (el, label, action) => {
+        const text = norm(label || el.innerText || el.value || el.getAttribute('aria-label'));
+        el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+        document.querySelectorAll('[data-orbit-cookie-target="1"]')
+            .forEach((node) => node.removeAttribute('data-orbit-cookie-target'));
+        el.setAttribute('data-orbit-cookie-target', '1');
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 8 || rect.height < 8) return null;
+        return {
+            text,
+            action,
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+        };
+    };
+    const isOverlay = (el) => {
+        if (el.getAttribute('role') === 'dialog' || el.getAttribute('aria-modal') === 'true') return true;
+        const style = window.getComputedStyle(el);
+        return style.position === 'fixed' || style.position === 'sticky';
+    };
+    const looksConsent = (el) => /(cookie|consent|t[ée]moin|traceur|privacy|confidentialit|donn[ée]es personnelles|personal data)/i
+        .test(norm(el.innerText || '').slice(0, 1200));
+
+    // Known consent-manager accept buttons are the most reliable.
+    for (const selector of acceptSelectors || []) {
+        let el = null;
+        try { el = document.querySelector(selector); } catch (error) { continue; }
+        if (usable(el)) return click(el, '', 'accept');
+    }
+
+    const containers = new Map();
+    for (const selector of bannerSelectors || []) {
+        const known = (knownBannerSelectors || []).includes(selector);
+        let nodes = [];
+        try { nodes = Array.from(document.querySelectorAll(selector)); } catch (error) { continue; }
+        for (const el of nodes) {
+            if (!visible(el)) continue;
+            if (!containers.has(el)) containers.set(el, known);
+            else if (known) containers.set(el, true);
+        }
+    }
+
+    // Prefer an accept control inside a visible consent banner, then a close
+    // control. A bare "Accepter" is only used inside a known consent manager;
+    // a generic container must be an overlay that talks about consent.
+    let best = null;
+    for (const [container, known] of containers) {
+        if (!known && (!isOverlay(container) || !looksConsent(container))) continue;
+        const labels = known ? accept : strongAccept;
+        const controls = Array.from(container.querySelectorAll(
+            'button, a, [role="button"], input[type="button"], input[type="submit"]'
+        ));
+        for (const el of controls) {
+            if (!usable(el)) continue;
+            const label = norm(el.innerText || el.value || el.getAttribute('aria-label'));
+            if (!label || label.length > 60) continue;
+            const lower = label.toLowerCase();
+            let score = 0;
+            let action = '';
+            if (labels.some((text) => lower === text)) { score = 4; action = 'accept'; }
+            else if (labels.some((text) => text.length > 2 && lower.includes(text))) { score = 3; action = 'accept'; }
+            else if (close.some((text) => lower === text)) { score = 2; action = 'close'; }
+            else if (close.some((text) => text.length > 2 && lower.includes(text))) { score = 1; action = 'close'; }
+            if (!score) continue;
+            const rect = el.getBoundingClientRect();
+            const area = rect.width * rect.height;
+            if (!best || score > best.score || (score === best.score && area < best.area)) {
+                best = { el, label, score, action, area };
+            }
+        }
+    }
+    if (best) return click(best.el, best.label, best.action);
+
+    // Last resort: a close icon inside a known consent container.
+    for (const [container, known] of containers) {
+        if (!known && (!isOverlay(container) || !looksConsent(container))) continue;
+        const controls = Array.from(container.querySelectorAll(
+            'button, a, [role="button"], [aria-label], [title]'
+        ));
+        for (const el of controls) {
+            if (!usable(el)) continue;
+            const label = norm(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title'));
+            const lower = label.toLowerCase();
+            const isClose = close.some((text) => lower === text)
+                || /(fermer|close|dismiss)/.test(lower)
+                || ['×', '✕', 'x'].includes(lower);
+            if (isClose) return click(el, label, 'close');
+        }
+    }
+
+    // A consent manager can leave a full-page overlay with no button. Hide
+    // only the known banner roots, never generic page content.
+    let hidden = 0;
+    for (const selector of knownBannerSelectors || []) {
+        for (const el of document.querySelectorAll(selector)) {
+            if (!visible(el)) continue;
+            el.style.setProperty('display', 'none', 'important');
+            hidden += 1;
+        }
+    }
+    if (hidden) {
+        document.body.style.removeProperty('overflow');
+        document.documentElement.style.removeProperty('overflow');
+        return { text: 'cookie banner', action: 'hidden' };
+    }
+    return null;
+}"""
+
+_COOKIE_HIDE_SCRIPT = r"""
+(selectors) => {
+    const visible = (el) => {
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 8 && rect.height >= 8
+            && style.display !== 'none'
+            && style.visibility !== 'hidden';
+    };
+    let count = 0;
+    for (const selector of selectors || []) {
+        for (const el of document.querySelectorAll(selector)) {
+            if (!visible(el)) continue;
+            el.style.setProperty('display', 'none', 'important');
+            count += 1;
+        }
+    }
+    if (count) {
+        document.body.style.removeProperty('overflow');
+        document.documentElement.style.removeProperty('overflow');
+    }
+    return count;
+}"""
+
+_SCROLL_DOWN_SCRIPT = r"""
+(step) => {
+    const amount = Math.max(200, Number(step) || 520);
+    const rootTop = () => window.scrollY
+        || document.documentElement.scrollTop
+        || document.body.scrollTop
+        || 0;
+    const before = rootTop();
+    const inner = [];
+    const nodes = Array.from(document.querySelectorAll('#app, #app div, #app main, #app section'));
+    for (const el of nodes) {
+        const style = window.getComputedStyle(el);
+        if ((style.overflowY === 'auto' || style.overflowY === 'scroll')
+                && el.scrollHeight > el.clientHeight + 10) {
+            inner.push([el, el.scrollTop]);
+            el.scrollBy({ top: amount, behavior: 'instant' });
+        }
+    }
+    window.scrollBy({ top: amount, behavior: 'instant' });
+    let moved = Math.abs(rootTop() - before) > 0.5;
+    for (const [el, top] of inner) {
+        if (Math.abs(el.scrollTop - top) > 0.5) moved = true;
+    }
+    return moved;
+}
+"""
+
+_SCROLL_TOP_SCRIPT = r"""
+() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    const root = document.scrollingElement || document.documentElement;
+    if (root) root.scrollTop = 0;
+    if (document.body) document.body.scrollTop = 0;
+    for (const el of document.querySelectorAll('#app, #app div, #app main, #app section')) {
+        const style = window.getComputedStyle(el);
+        if (style.overflowY === 'auto' || style.overflowY === 'scroll') el.scrollTop = 0;
+    }
+}
 """
 
 # Read the real radio/checkbox state after a text click. A text click can land
@@ -975,20 +1226,108 @@ class BotController:
             pass
         return None
 
-    async def scroll_page_down(self):
-        await self.page.evaluate(
-            """() => {
-                window.scrollBy({ top: 550, behavior: 'instant' });
-                const scrollables = Array.from(document.querySelectorAll('#app div, #app main, #app section')).filter(el => {
+    async def dismiss_cookie_popup(self):
+        """Accept or close a visible cookie banner before it blocks a click."""
+        if self.page is None:
+            return None
+        payload = {
+            "bannerSelectors": list(COOKIE_BANNER_SELECTORS),
+            "knownBannerSelectors": list(COOKIE_BANNER_ROOTS),
+            "acceptSelectors": list(COOKIE_ACCEPT_SELECTORS),
+            "acceptLabels": list(COOKIE_ACCEPT_LABELS),
+            "strongAcceptLabels": list(COOKIE_ACCEPT_ALL_LABELS),
+            "closeLabels": list(COOKIE_CLOSE_LABELS),
+        }
+        try:
+            result = await self.page.evaluate(_COOKIE_POPUP_SCRIPT, payload)
+        except Exception:
+            return None
+        if not isinstance(result, dict):
+            return None
+        label = str(result.get("text") or "cookie banner").strip()[:40] or "cookie banner"
+        action = result.get("action")
+        if action == "hidden":
+            self.log("[COOKIE] Hid the cookie popup so it cannot block the page.")
+            await self._sleep(0.3)
+            return label
+        x = result.get("x")
+        y = result.get("y")
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            return None
+        try:
+            await self.page.mouse.click(x, y)
+        except Exception:
+            return None
+        await self._sleep(0.45)
+        if await self._cookie_target_is_visible():
+            if await self.hide_cookie_popup():
+                return label
+            self.log("[COOKIE] The cookie popup is still visible after the click.")
+            return None
+        if action == "close":
+            self.log(f"[COOKIE] Closed the cookie popup: '{label}'.")
+        else:
+            self.log(f"[COOKIE] Accepted the cookie popup: '{label}'.")
+        await self._sleep(0.25)
+        return label
+
+    async def _cookie_target_is_visible(self):
+        """True while the consent control clicked last is still on screen."""
+        if self.page is None:
+            return False
+        try:
+            visible = await self.page.evaluate(
+                """() => {
+                    const el = document.querySelector('[data-orbit-cookie-target="1"]');
+                    if (!el) return false;
+                    const rect = el.getBoundingClientRect();
                     const style = window.getComputedStyle(el);
-                    return (style.overflowY === 'auto' || style.overflowY === 'scroll') && el.scrollHeight > el.clientHeight;
-                });
-                for (const el of scrollables) {
-                    el.scrollTop = el.scrollHeight;
-                }
-            }"""
-        )
-        await asyncio.sleep(0.2)
+                    const shown = rect.width >= 8 && rect.height >= 8
+                        && style.display !== 'none' && style.visibility !== 'hidden';
+                    el.removeAttribute('data-orbit-cookie-target');
+                    return shown;
+                }"""
+            )
+        except Exception:
+            return False
+        return bool(visible)
+
+    async def hide_cookie_popup(self):
+        """Hide a known consent-manager root when its button did not close it."""
+        if self.page is None:
+            return False
+        try:
+            count = await self.page.evaluate(
+                _COOKIE_HIDE_SCRIPT, list(COOKIE_BANNER_ROOTS)
+            )
+        except Exception:
+            return False
+        if not isinstance(count, int) or count < 1:
+            return False
+        self.log("[COOKIE] Hid the cookie popup because the click did not close it.")
+        await self._sleep(0.2)
+        return True
+
+    async def scroll_page_to_top(self):
+        """Return to the top before a full-page search."""
+        if self.page is None:
+            return
+        try:
+            await self.page.evaluate(_SCROLL_TOP_SCRIPT)
+        except Exception:
+            return
+        await self._sleep(0.1)
+
+    async def scroll_page_down(self, step=SCROLL_STEP_PX):
+        """Move the page and its inner panels down; False when nothing moved."""
+        if self.page is None:
+            return False
+        try:
+            moved = await self.page.evaluate(_SCROLL_DOWN_SCRIPT, step)
+        except Exception:
+            return False
+        await self._sleep(0.2)
+        return moved if isinstance(moved, bool) else True
 
     async def _click_control(self, element, label):
         """Click a located control with a real mouse click when possible."""
@@ -1005,35 +1344,59 @@ class BotController:
             await element.click(force=True)
         return label
 
-    async def real_click_button_or_link(self, text_list, allow_links=False):
+    async def _find_and_click_control(self, text_list, allow_links=False):
+        """Try the visible form controls at the current scroll position."""
         tags = ["button"]
         if allow_links:
             tags.extend(["a", "[role='button']"])
-        for attempt in range(2):
-            for text in text_list:
-                for tag in tags:
-                    loc = self.page.locator(f"{tag}:has-text('{text}')")
-                    count = await loc.count()
-                    for i in range(count):
-                        el = loc.nth(i)
-                        if await el.is_visible() and await el.is_enabled():
-                            self.log(f"   [CLICK] '{text}'")
-                            return await self._click_control(el, text)
-                # <input type=submit> and <input type=button> keep their label
-                # in the value attribute, which :has-text cannot match.
-                for tag in ("input[type='submit']", "input[type='button']"):
-                    loc = self.page.locator(tag)
-                    count = await loc.count()
-                    for i in range(count):
-                        el = loc.nth(i)
-                        if not await el.is_visible() or not await el.is_enabled():
-                            continue
-                        value = (await el.get_attribute("value")) or ""
-                        if text.lower() in value.lower():
-                            self.log(f"   [CLICK] '{value.strip() or text}'")
-                            return await self._click_control(el, text)
-            if attempt == 0:
-                await self.scroll_page_down()
+        for text in text_list:
+            for tag in tags:
+                loc = self.page.locator(f"{tag}:has-text('{text}')")
+                count = await loc.count()
+                for i in range(count):
+                    el = loc.nth(i)
+                    if await el.is_visible() and await el.is_enabled():
+                        self.log(f"   [CLICK] '{text}'")
+                        return await self._click_control(el, text)
+            # <input type=submit> and <input type=button> keep their label
+            # in the value attribute, which :has-text cannot match.
+            for tag in ("input[type='submit']", "input[type='button']"):
+                loc = self.page.locator(tag)
+                count = await loc.count()
+                for i in range(count):
+                    el = loc.nth(i)
+                    if not await el.is_visible() or not await el.is_enabled():
+                        continue
+                    value = (await el.get_attribute("value")) or ""
+                    if text.lower() in value.lower():
+                        self.log(f"   [CLICK] '{value.strip() or text}'")
+                        return await self._click_control(el, text)
+        return None
+
+    async def real_click_button_or_link(self, text_list, allow_links=False, scroll=False):
+        clicked = await self._find_and_click_control(
+            text_list, allow_links=allow_links
+        )
+        if clicked:
+            return clicked
+
+        if scroll:
+            self.log("[SCROLL] Control not found; scrolling down to look for it.")
+            await self.scroll_page_to_top()
+            clicked = await self._find_and_click_control(
+                text_list, allow_links=allow_links
+            )
+            if clicked:
+                return clicked
+            for _ in range(SCROLL_STEPS):
+                moved = await self.scroll_page_down()
+                clicked = await self._find_and_click_control(
+                    text_list, allow_links=allow_links
+                )
+                if clicked:
+                    return clicked
+                if moved is False:
+                    break
 
         # A styled div can be the real button. Only use this fallback after the
         # normal controls were absent, and require a clickable ancestor or a
@@ -1157,10 +1520,11 @@ class BotController:
         return count if isinstance(count, int) else None
 
     async def click_validation_control(self):
-        """Click the slide's validation control, allowing links and role buttons."""
+        """Close a consent banner, then click Valider, scrolling if needed."""
+        await self.dismiss_cookie_popup()
         for attempt in range(2):
             clicked = await self.real_click_button_or_link(
-                VALIDATION_BUTTON_LABELS, allow_links=True
+                VALIDATION_BUTTON_LABELS, allow_links=True, scroll=True
             )
             if clicked:
                 return clicked
@@ -1611,6 +1975,7 @@ class BotController:
         return True
 
     async def solve_question(self, q, q_idx=0, sabotage=False):
+        await self.dismiss_cookie_popup()
         q_type = (q.get("exam_question_type_code") or "").upper()
         total_options = len(q.get("exam_answers", []))
         ans_objects = self.extract_answer_objects(q, sabotage=sabotage)
@@ -1893,6 +2258,7 @@ class BotController:
                 await self.page.goto(target_url, wait_until="domcontentloaded", timeout=20000)
             except Exception as nav_err:
                 self.log(f"[WARNING] Initial page load slow, continuing anyway: {nav_err}")
+            await self.dismiss_cookie_popup()
 
             self.browser_ready = True
             self.engine_error = None
@@ -1911,9 +2277,13 @@ class BotController:
             self.log("\n" + i18n.t("engine.manual_login", email=self.authorized_email))
             self.log(i18n.t("engine.manual_login_hint") + "\n")
 
+            last_cookie_check = 0.0
             while not self.shutdown_requested:
                 self._check_restart()
                 if not self.running:
+                    if time.monotonic() - last_cookie_check >= 2.0:
+                        await self.dismiss_cookie_popup()
+                        last_cookie_check = time.monotonic()
                     await asyncio.sleep(0.4)
                     continue
 
@@ -1960,6 +2330,7 @@ class BotController:
                     except Exception:
                         pass
                     await asyncio.sleep(2.0)
+                    await self.dismiss_cookie_popup()
                     self.current_props = await self.extract_initial_props()
 
                 last_solved_part_id = None
@@ -1973,6 +2344,7 @@ class BotController:
                 while self.running and completed_activities < target_total:
                     self._check_restart()
                     await asyncio.sleep(1.3)
+                    await self.dismiss_cookie_popup()
 
                     current_url = self.page.url
                     if "/result" not in current_url:
