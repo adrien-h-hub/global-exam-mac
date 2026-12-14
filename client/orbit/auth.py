@@ -3,12 +3,16 @@
 import json
 from datetime import datetime, timezone
 
-from . import i18n
+from . import config, i18n
 from .config import resolve_resource_path
 
 
 class AuthError(Exception):
     """Licence verification failure; the message is shown to the user as-is."""
+
+
+class MachineMismatchError(AuthError):
+    """The licence is bound to a different hardware fingerprint."""
 
 
 def parse_expiry(value):
@@ -27,6 +31,62 @@ def parse_expiry(value):
     return parsed
 
 
+def _text(value):
+    """Normalise a database value for comparison; never crash on a number."""
+    return "" if value is None else str(value).strip()
+
+
+def _same(value, other):
+    """Case-insensitive comparison, so text and numeric rows both match."""
+    return bool(_text(value)) and _text(value).lower() == _text(other).lower()
+
+
+def _matches(value, candidates):
+    return any(_same(value, candidate) for candidate in candidates)
+
+
+def _legacy_binding(value):
+    """True for a bare MAC/node value.
+
+    Before 3.4.8 the licence stored the MAC address as digits. A fallback probe
+    can also store such a node. Both are unstable: a private Wi-Fi address or a
+    random fallback node changes without the customer touching the app. Once the
+    username, password and key are verified, moving this weak binding to the
+    strong fingerprint is safe and stops a false "other computer" lockout.
+    """
+    text = _text(value)
+    return bool(text) and text.isdigit()
+
+
+def _short_hwid(value):
+    """A short, non-sensitive form for the support log."""
+    text = _text(value)
+    if len(text) <= 12:
+        return text or "?"
+    return f"{text[:8]}…{text[-4:]}"
+
+
+def _save_binding(client, license_key, hwid):
+    """Write the machine binding; return False when the service refuses it.
+
+    The caller decides whether a failed write can be ignored. A key with no
+    binding, or one that must move from an unstable legacy value, is rejected.
+    A failed migration from a binding that already matched this computer does
+    not weaken that binding and may continue.
+    """
+    try:
+        (
+            client.table("licenses")
+            .update({"hwid": hwid})
+            .eq("license_key", license_key)
+            .execute()
+        )
+    except Exception as exc:  # network, permissions or a database error
+        config.emit(f"[WARNING] Could not save the machine binding: {str(exc)[:160]}")
+        return False
+    return True
+
+
 def authenticate_license(client, username, password, license_key, hwids):
     """Validate credentials; raise AuthError on failure.
 
@@ -34,7 +94,7 @@ def authenticate_license(client, username, password, license_key, hwids):
     fingerprint from an older release is migrated to the primary one on login so
     existing users are not locked out.
     """
-    candidates = [value for value in hwids if value]
+    candidates = [value for value in (_text(item) for item in hwids) if value]
     if not candidates:
         raise AuthError(i18n.t("auth.no_hwid"))
     primary = candidates[0]
@@ -64,14 +124,53 @@ def authenticate_license(client, username, password, license_key, hwids):
         raise AuthError(i18n.t("auth.expired"))
 
     db_hwid = license_data.get("hwid")
-    if not db_hwid:
-        client.table("licenses").update({"hwid": primary}).eq("license_key", license_key).execute()
-    elif db_hwid not in candidates:
-        raise AuthError(i18n.t("auth.other_machine"))
-    elif db_hwid != primary:
-        client.table("licenses").update({"hwid": primary}).eq("license_key", license_key).execute()
+    if not _text(db_hwid):
+        # A key with no binding must be locked to this computer before it can
+        # be used. Fail closed: swallowing this error would make the key work on
+        # every Mac while the write keeps failing.
+        if not _save_binding(client, license_key, primary):
+            raise AuthError(i18n.t("auth.binding_failed"))
+    elif not _matches(db_hwid, candidates):
+        if _legacy_binding(db_hwid):
+            config.emit(
+                "[AUTH] Moving a legacy machine binding "
+                f"({_short_hwid(db_hwid)}) to this computer ({_short_hwid(primary)})."
+            )
+            if not _save_binding(client, license_key, primary):
+                raise AuthError(i18n.t("auth.binding_failed"))
+        else:
+            config.emit(
+                "[AUTH] Machine mismatch: this computer "
+                f"{_short_hwid(primary)}, licence bound to {_short_hwid(db_hwid)}."
+            )
+            raise MachineMismatchError(
+                i18n.t("auth.other_machine", code=_short_hwid(primary))
+            )
+    elif not _same(db_hwid, primary):
+        # The key already matched this computer (for example through its MAC
+        # address). A failed move to the strong fingerprint does not weaken
+        # that binding, so the login can continue.
+        _save_binding(client, license_key, primary)
 
     return license_data
+
+
+def authenticate_with_refresh(client, username, password, license_key, hwids, refresh):
+    """Verify once, then retry with a deeper probe when the machine differs.
+
+    ``refresh`` is a zero-argument callable that returns fresh candidates. It is
+    only called on a machine mismatch, because the deep probe is slow. Returns
+    ``(license_data, candidates_used)``.
+    """
+    current = list(hwids)
+    try:
+        return authenticate_license(client, username, password, license_key, current), current
+    except MachineMismatchError:
+        refreshed = list(refresh() or []) if refresh else []
+        if not refreshed or refreshed == current:
+            raise
+    data = authenticate_license(client, username, password, license_key, refreshed)
+    return data, refreshed
 
 
 def load_secrets(filename="ge_secrets.json"):

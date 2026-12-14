@@ -41,7 +41,7 @@ from .orbit import (
     support,
     ui,
 )
-from .orbit.auth import AuthError, authenticate_license, load_secrets
+from .orbit.auth import AuthError, authenticate_with_refresh, load_secrets
 from .orbit.config import (
     APP_NAME,
     CURRENT_VERSION,
@@ -479,8 +479,18 @@ class LoginWindow(ctk.CTk):
             # Network calls run off the Tk thread; on macOS a blocking call here
             # freezes the window into the spinning-beachball state.
             try:
-                license_data = authenticate_license(
-                    self.supabase, username, password, license_key, self.hwids
+                # Probe again for this attempt: a busy Mac can miss the strongest
+                # source once, and the list captured when the window opened would
+                # then look like a different machine. A mismatch gets one deeper
+                # probe with every source and both UUID letter cases.
+                hwids = candidate_hwids()
+                license_data, used_hwids = authenticate_with_refresh(
+                    self.supabase,
+                    username,
+                    password,
+                    license_key,
+                    hwids,
+                    lambda: candidate_hwids(deep=True),
                 )
             except AuthError as exc:
                 schedule_ui(self, self._finish_error, str(exc))
@@ -488,7 +498,16 @@ class LoginWindow(ctk.CTk):
                 config.emit(f"[!] Licence check failed: {exc}")
                 schedule_ui(self, self._finish_error, i18n.t("login.network_error"))
             else:
-                schedule_ui(self, self._finish_success, license_data, username, license_key)
+                # Apply the matched fingerprint on the Tk thread with the rest
+                # of the login state.
+                schedule_ui(
+                    self,
+                    self._finish_success,
+                    license_data,
+                    username,
+                    license_key,
+                    used_hwids,
+                )
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -497,10 +516,15 @@ class LoginWindow(ctk.CTk):
         self._show_error(message)
         self.login_btn.configure(state="normal", text=i18n.t("login.authenticate"))
 
-    def _finish_success(self, license_data, username, license_key):
+    def _finish_success(self, license_data, username, license_key, used_hwids=None):
         self.authenticated = True
         self.authorized_email = license_data.get("ge_email") or ""
         self.logged_username = username
+        if used_hwids:
+            # Encrypt the saved session with the fingerprint that matched, not
+            # the one from when the login window opened.
+            self.hwids = list(used_hwids)
+            self.session.hwid = self.hwids[0]
         if self.session.save({"username": username, "license_key": license_key}):
             self.destroy()
             return

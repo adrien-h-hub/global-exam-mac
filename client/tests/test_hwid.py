@@ -162,6 +162,59 @@ def test_candidate_hwids_deduplicates():
     assert candidates == ["123456"]
 
 
+def test_deep_candidates_include_the_other_platform_uuid_source(completed):
+    def runner(argv):
+        if argv[0] == "ioreg":
+            return completed(stdout=IOREG_OUTPUT)
+        return completed(stdout=PROFILER_OUTPUT)
+
+    values = hwid.candidate_hwids(
+        is_mac=True,
+        getnode=lambda: 123456,
+        uuid_reader=lambda is_mac=True: ("6F1C0B2A-9A2E-4C7B-9D3F-1B2C3D4E5F60", "ioreg"),
+        deep=True,
+        uuid_runner=runner,
+    )
+    assert values[0] == hwid.fingerprint("6F1C0B2A-9A2E-4C7B-9D3F-1B2C3D4E5F60")
+    assert hwid.fingerprint("0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9") in values
+
+
+def test_deep_probe_prefers_a_strong_fingerprint_over_a_weak_fallback(completed):
+    def runner(argv):
+        if argv[0] == "ioreg":
+            return completed(stdout=IOREG_OUTPUT)
+        return completed(returncode=1)
+
+    values = hwid.candidate_hwids(
+        is_mac=True,
+        getnode=lambda: 123456,
+        uuid_reader=lambda is_mac=True: (None, None),
+        deep=True,
+        uuid_runner=runner,
+    )
+    assert values[0] == hwid.fingerprint("6F1C0B2A-9A2E-4C7B-9D3F-1B2C3D4E5F60")
+    assert "123456" in values
+
+
+def test_deep_candidates_cover_uuid_letter_case(completed):
+    lower = "6f1c0b2a-9a2e-4c7b-9d3f-1b2c3d4e5f60"
+
+    def runner(argv):
+        if argv[0] == "ioreg":
+            return completed(stdout=f'\n  "IOPlatformUUID" = "{lower}"\n')
+        return completed(returncode=1)
+
+    values = hwid.candidate_hwids(
+        is_mac=True,
+        getnode=lambda: 123456,
+        uuid_reader=lambda is_mac=True: (lower, "ioreg"),
+        deep=True,
+        uuid_runner=runner,
+    )
+    assert hwid.fingerprint(lower) in values
+    assert hwid.fingerprint(lower.upper()) in values
+
+
 def test_windows_hwid_uses_the_machine_guid():
     value = hwid.compute_hwid(
         is_mac=False,

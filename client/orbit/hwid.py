@@ -47,6 +47,23 @@ def parse_system_profiler_uuid(text):
     return match.group(1).strip() if match else None
 
 
+PLATFORM_UUID_SOURCES = (
+    ("ioreg", IOREG_COMMAND, parse_ioreg_uuid),
+    ("system_profiler", SYSTEM_PROFILER_COMMAND, parse_system_profiler_uuid),
+)
+
+
+def _read_uuid(runner, argv, parser):
+    """One source's UUID, or ``None`` when it is missing or broken."""
+    try:
+        completed = runner(argv)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if getattr(completed, "returncode", 1) != 0:
+        return None
+    return parser(getattr(completed, "stdout", "") or "")
+
+
 def read_platform_uuid(runner=_run, is_mac=None):
     """Return ``(uuid, source)`` from the strongest available macOS source."""
     if is_mac is None:
@@ -54,20 +71,31 @@ def read_platform_uuid(runner=_run, is_mac=None):
     if not is_mac:
         return None, None
 
-    for source, argv, parser in (
-        ("ioreg", IOREG_COMMAND, parse_ioreg_uuid),
-        ("system_profiler", SYSTEM_PROFILER_COMMAND, parse_system_profiler_uuid),
-    ):
-        try:
-            completed = runner(argv)
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if getattr(completed, "returncode", 1) != 0:
-            continue
-        value = parser(getattr(completed, "stdout", "") or "")
+    for source, argv, parser in PLATFORM_UUID_SOURCES:
+        value = _read_uuid(runner, argv, parser)
         if value:
             return value, source
     return None, None
+
+
+def read_all_platform_uuids(runner=_run, is_mac=None):
+    """Every UUID the macOS sources can supply, strongest source first.
+
+    ``read_platform_uuid`` stops at the first working source for speed. The
+    licence check uses this deeper probe only after a machine mismatch, so an
+    older binding made with the other source still matches.
+    """
+    if is_mac is None:
+        is_mac = platform.system() == "Darwin"
+    if not is_mac:
+        return []
+
+    values = []
+    for _source, argv, parser in PLATFORM_UUID_SOURCES:
+        value = _read_uuid(runner, argv, parser)
+        if value and value not in values:
+            values.append(value)
+    return values
 
 
 def hardware_address(getnode=uuid.getnode):
@@ -137,14 +165,41 @@ def legacy_hwid(getnode=uuid.getnode):
     return str(int(getnode()))
 
 
+def is_strong_hwid(value):
+    """True for a hash of a platform UUID or Windows MachineGuid."""
+    return str(value or "").startswith((PLATFORM_PREFIX, WINDOWS_PREFIX))
+
+
+def uuid_fingerprints(values):
+    """Fingerprints for each UUID, including case variants.
+
+    The UUID is hashed verbatim, so a source that changes the letter case would
+    otherwise look like a different Mac. Both spellings stay valid candidates;
+    new bindings always use the first fingerprint.
+    """
+    digests = []
+    for value in values:
+        for variant in (value, value.lower(), value.upper()):
+            digest = fingerprint(variant)
+            if digest not in digests:
+                digests.append(digest)
+    return digests
+
+
 def candidate_hwids(
     is_mac=None,
     getnode=uuid.getnode,
     uuid_reader=read_platform_uuid,
     is_windows=None,
     windows_guid_reader=read_windows_machine_guid,
+    deep=False,
+    uuid_runner=_run,
 ):
-    """Fingerprints to accept, most authoritative first."""
+    """Fingerprints to accept, most authoritative first.
+
+    ``deep`` also probes every macOS UUID source and both letter cases. It is
+    used only after a licence mismatch, because ``system_profiler`` is slow.
+    """
     primary = compute_hwid(
         is_mac=is_mac,
         getnode=getnode,
@@ -152,5 +207,19 @@ def candidate_hwids(
         is_windows=is_windows,
         windows_guid_reader=windows_guid_reader,
     )
+    values = [primary]
+
+    resolved_mac = platform.system() == "Darwin" if is_mac is None else bool(is_mac)
+    if deep and resolved_mac:
+        all_uuids = read_all_platform_uuids(runner=uuid_runner, is_mac=True)
+        for digest in uuid_fingerprints(all_uuids):
+            if digest not in values:
+                values.append(digest)
+        # A fallback node must never become the binding target when the deeper
+        # probe found a real platform fingerprint.
+        values.sort(key=lambda value: 0 if is_strong_hwid(value) else 1)
+
     legacy = legacy_hwid(getnode)
-    return [primary] if legacy == primary else [primary, legacy]
+    if legacy and legacy not in values:
+        values.append(legacy)
+    return values

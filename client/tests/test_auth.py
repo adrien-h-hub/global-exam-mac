@@ -4,7 +4,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from client.orbit import auth
-from client.orbit.auth import AuthError, authenticate_license, parse_expiry
+from client.orbit.auth import (
+    AuthError,
+    MachineMismatchError,
+    authenticate_license,
+    authenticate_with_refresh,
+    parse_expiry,
+)
 
 
 class Result:
@@ -34,6 +40,8 @@ class FakeTable:
         rows = self.client.blacklist if self.name == "hwid_blacklist" else self.client.licenses
         matched = [row for row in rows if all(row.get(k) == v for k, v in self.filters.items())]
         if self.payload is not None:
+            if self.client.fail_updates:
+                raise RuntimeError("row level security")
             self.client.updates.append((self.name, dict(self.payload), dict(self.filters)))
             for row in matched:
                 row.update(self.payload)
@@ -41,9 +49,10 @@ class FakeTable:
 
 
 class FakeClient:
-    def __init__(self, licenses=None, blacklist=None):
+    def __init__(self, licenses=None, blacklist=None, fail_updates=False):
         self.licenses = licenses if licenses is not None else []
         self.blacklist = blacklist if blacklist is not None else []
+        self.fail_updates = fail_updates
         self.updates = []
 
     def table(self, name):
@@ -117,8 +126,91 @@ def test_legacy_binding_is_migrated_to_the_platform_uuid():
 
 
 def test_licence_bound_to_another_machine_is_rejected():
-    with pytest.raises(AuthError, match="another computer"):
+    with pytest.raises(MachineMismatchError, match="another computer"):
         login(FakeClient([licence(hwid="mac-ffffffffffffffff")]))
+
+
+def test_numeric_legacy_hwid_matches_the_text_candidate():
+    client = FakeClient([licence(hwid=int(LEGACY))])
+    login(client)
+    assert client.licenses[0]["hwid"] == PRIMARY
+    assert client.updates == [("licenses", {"hwid": PRIMARY}, {"license_key": KEY})]
+
+
+def test_hwid_comparison_ignores_case_and_surrounding_spaces():
+    client = FakeClient([licence(hwid=f"  {PRIMARY.upper()}  ")])
+    login(client)
+    assert client.updates == []
+
+
+def test_changed_legacy_binding_moves_to_the_current_machine():
+    # The stored MAC node is not one of this run's candidates: private Wi-Fi
+    # addressing or a fallback probe changed it. The three credentials are
+    # correct, so the weak binding moves instead of locking the customer out.
+    client = FakeClient([licence(hwid="111111")])
+    login(client, hwids=(PRIMARY, "222222"))
+    assert client.licenses[0]["hwid"] == PRIMARY
+    assert client.updates == [("licenses", {"hwid": PRIMARY}, {"license_key": KEY})]
+
+
+def test_mismatch_is_logged_with_short_ids_only(monkeypatch):
+    messages = []
+    monkeypatch.setattr(auth.config, "emit", messages.append)
+    with pytest.raises(MachineMismatchError) as error:
+        login(FakeClient([licence(hwid="mac-ffffffffffffffff")]))
+    report = "\n".join(messages)
+    assert "[AUTH] Machine mismatch" in report
+    assert "mac-ffff" in report
+    assert PRIMARY not in report
+    assert "mac-ffffffffffffffff" not in report
+    assert "mac-0123…cdef" in str(error.value)
+    assert PRIMARY not in str(error.value)
+
+
+def test_migration_update_failure_does_not_block_the_matching_login(monkeypatch):
+    messages = []
+    monkeypatch.setattr(auth.config, "emit", messages.append)
+    client = FakeClient([licence(hwid=LEGACY)], fail_updates=True)
+    assert login(client)["ge_email"] == "student@example.com"
+    assert any("Could not save the machine binding" in line for line in messages)
+
+
+def test_unbound_licence_is_rejected_when_the_binding_cannot_be_saved(monkeypatch):
+    monkeypatch.setattr(auth.config, "emit", lambda line: None)
+    client = FakeClient([licence(hwid=None)], fail_updates=True)
+    with pytest.raises(AuthError, match="could not be registered"):
+        login(client)
+
+
+def test_changed_legacy_binding_is_rejected_when_it_cannot_be_moved(monkeypatch):
+    monkeypatch.setattr(auth.config, "emit", lambda line: None)
+    client = FakeClient([licence(hwid="111111")], fail_updates=True)
+    with pytest.raises(AuthError, match="could not be registered"):
+        login(client, hwids=(PRIMARY, "222222"))
+
+
+def test_refresh_retries_with_the_deep_probe():
+    client = FakeClient([licence(hwid="mac-bbbbbbbbbbbbbbbb")])
+    refreshed = [PRIMARY, "mac-bbbbbbbbbbbbbbbb", LEGACY]
+    data, used = authenticate_with_refresh(
+        client, "student", PASSWORD, KEY, [PRIMARY, LEGACY], lambda: refreshed
+    )
+    assert data["ge_email"] == "student@example.com"
+    assert used == refreshed
+    assert client.licenses[0]["hwid"] == PRIMARY
+
+
+def test_refresh_raises_when_the_deep_probe_adds_nothing_new():
+    client = FakeClient([licence(hwid="mac-ffffffffffffffff")])
+    with pytest.raises(MachineMismatchError):
+        authenticate_with_refresh(
+            client,
+            "student",
+            PASSWORD,
+            KEY,
+            [PRIMARY, LEGACY],
+            lambda: [PRIMARY, LEGACY],
+        )
 
 
 def test_no_hwid_candidates_is_rejected():
