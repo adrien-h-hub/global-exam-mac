@@ -8,7 +8,7 @@ This release fixes false "locked to another computer" licence errors.
 - **A real mismatch shows a machine code.** If the key is bound to a different Mac, the login screen shows a short code for this Mac. The customer sends it to the app owner, who compares it with the key's `hwid` in Supabase.
 - **No silent second machine.** A new key must be bound to this Mac before it can enter the app. If the database refuses the binding, the customer sees a clear error instead of using the key on any Mac.
 - **Owner steps in the README.** Clear `hwid` on the existing key. Do not duplicate a row: the copy keeps the old hardware ID.
-- **Updating from 3.4.8.** The Gist and the release manifest both point to 3.5.4. Use **Check for Updates** in the app.
+- **Updating from 3.4.8.** The 3.4.8 app has no update button. Quit it, then install the 3.5.4 DMG, or run this command in Terminal and open the app again: `/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --update`. macOS 11 or newer is required.
 - **No engine or dashboard changes.** The 3.5.3 validation fix is unchanged. macOS 11 Big Sur or newer is required.
 
 **Install on macOS:** download `OrbitAutoPilot-3.5.4-universal2.dmg` below, open it, drag `OrbitAutoPilot.app` to Applications, then open the app. **Install on Windows:** download `OrbitAutoPilot-3.5.4-windows-x64.zip` below, extract it to a writable folder, then run `OrbitAutoPilot.exe`.
