@@ -1959,6 +1959,12 @@ class GlobalExamDashboard(ctk.CTk):
                 self._send_notification(
                     self._tr("notify.engine_title"), self._tr("notify.engine_body")
                 )
+            elif name == "engine_paused":
+                # The engine stops its own loop on a stuck slide. Sync the
+                # buttons so START is enabled again and the user can retry.
+                self.bot.running = False
+                self.countdown_active = False
+                self._sync_action_buttons()
 
         schedule_ui(self, apply)
 

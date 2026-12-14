@@ -52,6 +52,23 @@ WINDOWS_BRAVE_PATHS = (
 
 CHROMIUM_BUNDLE_PREFIXES = ("chromium-", "chromium_headless_shell-")
 
+# =====================================================================
+# SLIDE VALIDATION
+# =====================================================================
+# The account language can change the labels, and GlobalExam has rendered the
+# validation control as a <button>, a link and a role=button. Accept all three:
+# a <button>-only lookup made the engine wait, then silently never validate.
+VALIDATION_BUTTON_LABELS = ("Valider", "Vérifier", "Submit", "Validate")
+NEXT_BUTTON_LABELS = (
+    "Suivant",
+    "Terminer",
+    "Voir mes résultats",
+    "Continuer",
+    "Next",
+    "Finish",
+)
+VALIDATION_MAX_ATTEMPTS = 3
+
 
 class BrowserCandidate:
     """An installed, Playwright-drivable browser."""
@@ -799,13 +816,17 @@ class BotController:
                 await self.scroll_page_down()
         return None
 
-    async def wait_for_slide_change(self, old_part_id, timeout=6.5):
+    async def wait_for_slide_change(self, old_part_id, timeout=6.5, old_question=None):
         elapsed = 0.0
         step = 0.3
+        baseline_url = self.page.url
         while elapsed < timeout:
             await asyncio.sleep(step)
             elapsed += step
-            if "/result" in self.page.url:
+            current_url = self.page.url
+            if "/result" in current_url:
+                return True
+            if current_url != baseline_url and "/activity/" in current_url:
                 return True
             live = await self.extract_initial_props()
             if live and "examPart" in live:
@@ -814,6 +835,138 @@ class BotController:
             if new_id and new_id != old_part_id:
                 await asyncio.sleep(0.8)
                 return True
+            if old_question is not None and self.current_props:
+                new_question = (
+                    self.current_props.get("activityPagination", {})
+                    .get("meta", {})
+                    .get("current_question_number")
+                )
+                if new_question is not None and str(new_question) != str(old_question):
+                    await asyncio.sleep(0.8)
+                    return True
+        return False
+
+    async def visible_button_texts(self, limit=8):
+        """Short labels of visible controls, for a validation-failure log."""
+        try:
+            texts = await self.page.evaluate(
+                """(limit) => Array.from(
+                        document.querySelectorAll("button, [role='button'], input[type='submit']")
+                    ).concat(Array.from(document.querySelectorAll("a")))
+                    .filter((el) => {
+                        const rect = el.getBoundingClientRect();
+                        const style = window.getComputedStyle(el);
+                        return rect.width >= 8 && rect.height >= 8
+                            && style.visibility !== "hidden" && style.display !== "none";
+                    })
+                    .map((el) => (el.innerText || el.value || "").trim())
+                    .filter((text) => text)
+                    .slice(0, limit)""",
+                limit,
+            )
+        except Exception:
+            return []
+        if not isinstance(texts, list):
+            return []
+        cleaned = []
+        for text in texts:
+            if not isinstance(text, str):
+                continue
+            short = (text.splitlines() or [""])[0].strip()[:40]
+            if short and short not in cleaned:
+                cleaned.append(short)
+        return cleaned
+
+    async def click_validation_control(self):
+        """Click the slide's validation control, allowing links and role buttons."""
+        for attempt in range(2):
+            clicked = await self.real_click_button_or_link(
+                VALIDATION_BUTTON_LABELS, allow_links=True
+            )
+            if clicked:
+                return clicked
+            if attempt == 0:
+                # A control can exist but stay disabled for a moment while the
+                # page records the last answer. Give it one short extra chance.
+                await self._sleep(0.8)
+        return None
+
+    def _mark_validated(self, q_num):
+        """Record a slide only after the page really moved past validation."""
+        self.mark_slide_advanced(q_num)
+        self.resume_slide_attempts = 0
+        self._persist_position()
+
+    async def _slide_advanced(self, part_id, q_num, timeout):
+        """True when the page moved, either by Inertia state or by URL."""
+        changed = await self.wait_for_slide_change(
+            part_id, timeout=timeout, old_question=q_num
+        )
+        if not changed:
+            changed = "/correction" in self.page.url or "/result" in self.page.url
+        return changed
+
+    async def validate_and_advance(self, part_id, q_num):
+        """Validate the current slide and move on, retrying a stalled click.
+
+        A single missed click used to leave the loop on the same slide forever:
+        the slide was marked solved before validation was confirmed, so no later
+        pass tried again. Returns True only after the page really moved.
+        """
+        validation_clicked = False
+        for attempt in range(1, VALIDATION_MAX_ATTEMPTS + 1):
+            # A correction URL already shows the result of the last validation,
+            # so a next-only click is safe there. Elsewhere a validation click
+            # must happen first: advancing on a next-only click was how a slide
+            # could be marked done without ever being validated.
+            already_validated = (
+                "/correction" in self.page.url or "/result" in self.page.url
+            )
+            clicked = await self.click_validation_control()
+            if clicked:
+                validation_clicked = True
+                self.log(
+                    f"[VALIDATE] Clicked '{clicked}' (attempt {attempt}/{VALIDATION_MAX_ATTEMPTS})."
+                )
+                await self._sleep(1.8)
+
+            next_clicked = None
+            if validation_clicked or already_validated:
+                next_clicked = await self.real_click_button_or_link(
+                    NEXT_BUTTON_LABELS, allow_links=True
+                )
+            if next_clicked:
+                if clicked:
+                    self.log(f"[VALIDATE] Clicked '{next_clicked}' after validation.")
+                else:
+                    self.log(
+                        f"[VALIDATE] Clicked '{next_clicked}' on a correction page."
+                    )
+                if await self._slide_advanced(part_id, q_num, timeout=7.0):
+                    self.log("[VALIDATE] Slide advanced.")
+                    self._mark_validated(q_num)
+                    return True
+                self.log("[VALIDATE] The next control did not change the slide.")
+            elif clicked:
+                # Validation can be slow: give the correction or the next step
+                # time to appear before clicking the same control again.
+                if await self._slide_advanced(part_id, q_num, timeout=3.0):
+                    self.log("[VALIDATE] Validation advanced the slide.")
+                    self._mark_validated(q_num)
+                    return True
+                self.log(f"[VALIDATE] '{clicked}' did not open the next step.")
+            elif validation_clicked or already_validated:
+                self.log("[VALIDATE] No next control after validation.")
+            else:
+                self.log("[VALIDATE] No enabled validation button found.")
+            if attempt < VALIDATION_MAX_ATTEMPTS:
+                await self._sleep(1.2)
+
+        buttons = await self.visible_button_texts()
+        if buttons:
+            self.log("[VALIDATE] Visible controls: " + " | ".join(buttons))
+        else:
+            self.log("[VALIDATE] No visible controls found on the page.")
         return False
 
     @staticmethod
@@ -1593,7 +1746,9 @@ class BotController:
                     questions = self.current_props.get("examQuestions", {}).get("data", [])
 
                     if "/correction" in self.current_url or "/correction" in self.page.url:
-                        clicked = await self.real_click_button_or_link(["Suivant", "Terminer", "Voir mes résultats", "Continuer"])
+                        clicked = await self.real_click_button_or_link(
+                            NEXT_BUTTON_LABELS, allow_links=True
+                        )
                         if clicked:
                             await self.wait_for_slide_change(part_id, timeout=6.0)
                         continue
@@ -1673,6 +1828,15 @@ class BotController:
                             except Exception:
                                 pass
 
+                            target_delay_per_slide = (self.time_per_activity_mins * 60) / float(total_q)
+                            actual_sleep = max(1.2, target_delay_per_slide - 10)
+
+                            self.log(
+                                f"[PACING] Q#{q_num}/{total_q}: waiting {int(actual_sleep)}s "
+                                "before answering (time-per-activity pacing)..."
+                            )
+                            await asyncio.sleep(actual_sleep)
+
                             should_sabotage = (q_num in sabotage_slides) or (slide_counter in sabotage_slides)
                             all_handled = True
                             for q_idx, q in enumerate(questions):
@@ -1681,24 +1845,18 @@ class BotController:
                                 if not ok:
                                     all_handled = False
 
+                            if not all_handled:
+                                self.log(i18n.t("engine.validation_partial"))
+                            if not await self.validate_and_advance(part_id, q_num):
+                                self.running = False
+                                self.log(i18n.t("engine.validation_stuck", slide=q_num))
+                                self.set_status(
+                                    i18n.t("engine.validation_stuck_status", slide=q_num)
+                                )
+                                self._emit_event(
+                                    "engine_paused", {"reason": "validation"}
+                                )
                             last_solved_part_id = current_slide_key
-
-                            target_delay_per_slide = (self.time_per_activity_mins * 60) / float(total_q)
-                            actual_sleep = max(1.2, target_delay_per_slide - 10)
-
-                            self.log(f"[PACING] Q#{q_num}/{total_q} solved. Waiting {int(actual_sleep)}s before validation...")
-                            await asyncio.sleep(actual_sleep)
-
-                            if all_handled:
-                                val_clicked = await self.real_click_button_or_link(["Valider"])
-                                if val_clicked:
-                                    await asyncio.sleep(1.8)
-                                next_clicked = await self.real_click_button_or_link(["Suivant", "Terminer", "Voir mes résultats", "Continuer"])
-                                if next_clicked:
-                                    await self.wait_for_slide_change(part_id, timeout=7.0)
-                                    self.mark_slide_advanced(q_num)
-                                    self.resume_slide_attempts = 0
-                                    self._persist_position()
 
             try:
                 if self.context:

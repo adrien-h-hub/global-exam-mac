@@ -1,10 +1,11 @@
 """The engine must survive a dead Playwright driver instead of staying stopped."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
-from client.orbit import engine, ui
+from client.orbit import engine, i18n, ui
 
 
 def make_controller(ready=None, logs=None, statuses=None, events=None):
@@ -404,3 +405,293 @@ def test_a_browser_launch_failure_is_persisted_and_emits_stopped(tmp_path, monke
     assert stored["message"] == "No compatible browser could be launched."
     assert events and events[0][0] == "engine_stopped"
     assert any(line.startswith("[FATAL] EngineError") for line in logs)
+
+
+def test_click_validation_control_allows_links_and_retries_a_disabled_control():
+    controller = make_controller()
+    calls = []
+
+    async def fake_click(labels, allow_links=False):
+        calls.append((labels, allow_links))
+        return None
+
+    async def fake_sleep(delay):
+        pass
+
+    controller.real_click_button_or_link = fake_click
+    controller._sleep = fake_sleep
+
+    assert asyncio.run(controller.click_validation_control()) is None
+    assert len(calls) == 2
+    assert all(allow_links is True for _, allow_links in calls)
+    assert calls[0][0] == engine.VALIDATION_BUTTON_LABELS
+
+
+def test_validate_and_advance_returns_true_when_the_next_control_appears():
+    controller = make_controller()
+    controller.page = SimpleNamespace(url="https://app.global-exam.com/activity/7/content/9")
+    attempts, waits, persisted = [], [], []
+
+    async def fake_validation():
+        attempts.append(True)
+        return "Valider"
+
+    async def fake_next(labels, allow_links=False):
+        assert allow_links is True
+        return "Suivant"
+
+    async def fake_wait(part_id, timeout=6.5, old_question=None):
+        waits.append((part_id, timeout, old_question))
+        return True
+
+    async def fake_sleep(delay):
+        pass
+
+    controller.click_validation_control = fake_validation
+    controller.real_click_button_or_link = fake_next
+    controller.wait_for_slide_change = fake_wait
+    controller._sleep = fake_sleep
+    controller._persist_position = lambda: persisted.append(True)
+
+    assert asyncio.run(controller.validate_and_advance(42, 3)) is True
+    assert attempts == [True]
+    assert waits == [(42, 7.0, 3)]
+    assert persisted == [True]
+    assert controller.resume_question == 4
+
+
+def test_validate_and_advance_retries_a_click_without_a_next_step():
+    logs = []
+    controller = make_controller(logs=logs)
+    controller.page = SimpleNamespace(url="https://app.global-exam.com/activity/7/content/9")
+    attempts = []
+
+    async def fake_validation():
+        attempts.append(True)
+        return "Valider"
+
+    async def no_next(labels, allow_links=False):
+        return None
+
+    async def no_change(part_id, timeout=6.5, old_question=None):
+        return False
+
+    async def fake_buttons(limit=8):
+        return ["Valider", "Annuler"]
+
+    async def fake_sleep(delay):
+        pass
+
+    controller.click_validation_control = fake_validation
+    controller.real_click_button_or_link = no_next
+    controller.wait_for_slide_change = no_change
+    controller.visible_button_texts = fake_buttons
+    controller._sleep = fake_sleep
+
+    assert asyncio.run(controller.validate_and_advance(42, 3)) is False
+    assert len(attempts) == engine.VALIDATION_MAX_ATTEMPTS
+    assert any("did not open the next step" in line for line in logs)
+    assert any("Visible controls: Valider | Annuler" in line for line in logs)
+
+
+def test_validate_and_advance_does_not_mark_a_slide_that_did_not_move():
+    logs = []
+    controller = make_controller(logs=logs)
+    controller.page = SimpleNamespace(url="https://app.global-exam.com/activity/7/content/9")
+    attempts, persisted = [], []
+
+    async def fake_validation():
+        attempts.append(True)
+        return "Valider"
+
+    async def fake_next(labels, allow_links=False):
+        return "Suivant"
+
+    async def no_change(part_id, timeout=6.5, old_question=None):
+        return False
+
+    async def fake_sleep(delay):
+        pass
+
+    controller.click_validation_control = fake_validation
+    controller.real_click_button_or_link = fake_next
+    controller.wait_for_slide_change = no_change
+    controller._sleep = fake_sleep
+    controller._persist_position = lambda: persisted.append(True)
+
+    assert asyncio.run(controller.validate_and_advance(42, 3)) is False
+    assert len(attempts) == engine.VALIDATION_MAX_ATTEMPTS
+    assert persisted == []
+    assert controller.resume_question == 0
+    assert any("did not change the slide" in line for line in logs)
+    assert not any("Slide advanced" in line for line in logs)
+
+
+def test_validate_and_advance_never_advances_without_a_validation_click():
+    logs = []
+    controller = make_controller(logs=logs)
+    controller.page = SimpleNamespace(url="https://app.global-exam.com/activity/7/content/9")
+    attempts, next_calls, persisted = [], [], []
+
+    async def no_validation():
+        attempts.append(True)
+        return None
+
+    async def fake_next(labels, allow_links=False):
+        next_calls.append(labels)
+        return "Suivant"
+
+    async def would_move(part_id, timeout=6.5, old_question=None):
+        return True
+
+    async def fake_sleep(delay):
+        pass
+
+    controller.click_validation_control = no_validation
+    controller.real_click_button_or_link = fake_next
+    controller.wait_for_slide_change = would_move
+    controller._sleep = fake_sleep
+    controller._persist_position = lambda: persisted.append(True)
+
+    assert asyncio.run(controller.validate_and_advance(42, 3)) is False
+    assert len(attempts) == engine.VALIDATION_MAX_ATTEMPTS
+    assert next_calls == []
+    assert persisted == []
+    assert any("No enabled validation button found" in line for line in logs)
+
+
+def test_validate_and_advance_advances_a_correction_page_without_valider():
+    controller = make_controller()
+    controller.page = SimpleNamespace(
+        url="https://app.global-exam.com/activity/7/content/9/correction"
+    )
+    persisted = []
+
+    async def no_validation():
+        return None
+
+    async def fake_next(labels, allow_links=False):
+        return "Suivant"
+
+    async def moved(part_id, timeout=6.5, old_question=None):
+        return True
+
+    async def fake_sleep(delay):
+        pass
+
+    controller.click_validation_control = no_validation
+    controller.real_click_button_or_link = fake_next
+    controller.wait_for_slide_change = moved
+    controller._sleep = fake_sleep
+    controller._persist_position = lambda: persisted.append(True)
+
+    assert asyncio.run(controller.validate_and_advance(42, 3)) is True
+    assert persisted == [True]
+    assert controller.resume_question == 4
+
+
+def test_visible_button_texts_shortens_and_deduplicates():
+    controller = make_controller()
+
+    class FakePage:
+        async def evaluate(self, script, limit):
+            return [" Valider ", "Valider", "Annuler", "", None, 42]
+
+    controller.page = FakePage()
+    assert asyncio.run(controller.visible_button_texts()) == ["Valider", "Annuler"]
+
+    class BrokenPage:
+        async def evaluate(self, script, limit):
+            raise RuntimeError("page gone")
+
+    controller.page = BrokenPage()
+    assert asyncio.run(controller.visible_button_texts()) == []
+
+
+def test_the_engine_validates_even_when_an_answer_did_not_register(monkeypatch):
+    """The 3.5.2 stall: a missed answer skipped validation and froze the slide."""
+    logs, statuses, events = [], [], []
+    controller = make_controller(logs=logs, statuses=statuses, events=events)
+    controller.running = True
+    controller.target_activities = 1
+    controller.time_per_activity_mins = 5
+
+    order, sleeps = [], []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+        order.append("sleep")
+
+    async def fake_goto(*args, **kwargs):
+        return None
+
+    async def fake_evaluate(*args, **kwargs):
+        return None
+
+    async def fake_close():
+        return None
+
+    page = SimpleNamespace(
+        url="https://app.global-exam.com/activity/7/content/9",
+        goto=fake_goto,
+        on=lambda *args: None,
+        evaluate=fake_evaluate,
+    )
+    context = SimpleNamespace(pages=[page], close=fake_close)
+    browser = SimpleNamespace(close=fake_close)
+    props = {
+        "examPart": {"data": {"id": 42, "is_scorable": True}},
+        "examQuestions": {"data": [{"id": 9001, "exam_answers": []}]},
+        "activityPagination": {"meta": {"current_question_number": 1, "total": 10}},
+    }
+
+    async def fake_launch(playwright, args):
+        return context, browser
+
+    async def fake_props():
+        return props
+
+    async def fake_selectors():
+        return {}
+
+    async def missed_answer(q, q_idx, sabotage=False):
+        order.append("solve")
+        return False
+
+    async def stuck_validation(part_id, q_num):
+        order.append("validate")
+        assert (part_id, q_num) == (42, 1)
+        controller.shutdown_requested = True
+        return False
+
+    controller._launch_browser_context = fake_launch
+    controller.extract_initial_props = fake_props
+    controller.check_selectors = fake_selectors
+    controller._persist_position = lambda: None
+    controller.solve_question = missed_answer
+    controller.validate_and_advance = stuck_validation
+
+    monkeypatch.setattr(engine.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(engine.orbit_state, "load_batch", lambda *args, **kwargs: None)
+    monkeypatch.setattr(engine.orbit_state, "save_batch", lambda *args, **kwargs: None)
+
+    class FakePlaywright:
+        async def __aenter__(self):
+            return SimpleNamespace()
+
+        async def __aexit__(self, *exc_info):
+            return False
+
+    monkeypatch.setattr("playwright.async_api.async_playwright", lambda: FakePlaywright())
+
+    asyncio.run(controller._run_engine())
+
+    # Pacing waits before the answer, then validation follows at once even
+    # though solve_question reported a missed answer.
+    assert order == ["sleep", "sleep", "solve", "validate"]
+    assert sleeps == [1.3, 20.0]
+    assert controller.running is False
+    assert events == [("engine_paused", {"reason": "validation"})]
+    assert i18n.t("engine.validation_partial") in logs
+    assert i18n.t("engine.validation_stuck", slide=1) in logs
+    assert i18n.t("engine.validation_stuck_status", slide=1) in statuses

@@ -1,5 +1,20 @@
 # OrbitAutoPilot release notes
 
+## 3.5.3
+
+This release fixes the validation stall that some Mac users saw.
+
+- **Validation always runs now.** The engine used to skip validation when one answer did not register. It now tries validation after every slide.
+- **The Valider control is found again.** The engine looks for it as a button, a link or a role button. The old lookup only accepted `<button>`.
+- **Validation retries and confirms the move.** It tries three times, and marks the slide done only when the page really changes. A missed click can no longer leave the batch stuck.
+- **A real stall stops with a clear message.** The log names the stuck slide and lists the visible controls. The app pauses, and START is enabled again for a retry.
+- **The pace setting is unchanged.** The wait between slides still follows the minutes-per-activity setting. It now comes before the answer, so validation follows the answer at once.
+- **No other changes.** macOS 11 Big Sur or newer is required.
+
+**Install on macOS:** download `OrbitAutoPilot-3.5.3-universal2.dmg` below, open it, drag `OrbitAutoPilot.app` to Applications, then open the app. **Install on Windows:** download `OrbitAutoPilot-3.5.3-windows-x64.zip` below, extract it to a writable folder, then run `OrbitAutoPilot.exe`.
+
+**macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `OrbitAutoPilot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
+
 ## 3.5.2
 
 This release fixes where the app looks for updates.
