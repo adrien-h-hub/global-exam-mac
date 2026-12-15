@@ -130,7 +130,7 @@ The workflow's `windows` job builds the one-file exe, runs `--self-test` and
 refreshes the Gist manifest that Windows users can select in Preferences.
 
 The workflow's `Live DMG smoke test` job mounts the published DMG on both a
-`macos-15` (arm64) and a `macos-15-intel` (x86_64) runner, installs it into a
+`macos-26` (arm64) and a `macos-15-intel` (x86_64) runner, installs it into a
 temporary Applications folder, runs
 `scripts/verify_bundle.sh` (universal slices, Retina flag, minimum macOS, version,
 icon, signature when present), launches `--smoke-test`, and finally runs

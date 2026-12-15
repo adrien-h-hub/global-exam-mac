@@ -187,7 +187,7 @@ def test_workflow_runs_a_live_dmg_smoke_test_on_a_macos_runner():
     assert "Live DMG smoke test" in body
     smoke = body.split("Live DMG smoke test")[1]
     assert "runs-on: ${{ matrix.runner }}" in smoke
-    assert "macos-15" in smoke and "macos-15-intel" in smoke
+    assert "macos-26" in smoke and "macos-15-intel" in smoke
     assert "hdiutil attach" in body
     assert "--smoke-test" in body
     assert "dmg_smoke_test.py" in body
@@ -306,9 +306,9 @@ def test_workflow_is_valid_yaml_with_the_expected_jobs():
     assert "github.ref == 'refs/heads/main'" in jobs["release"]["if"]
     assert "github.event_name == 'push'" in jobs["release"]["if"]
     smoke_runners = {entry["runner"] for entry in jobs["smoke"]["strategy"]["matrix"]["include"]}
-    assert smoke_runners == {"macos-15", "macos-15-intel"}
+    assert smoke_runners == {"macos-26", "macos-15-intel"}
     assert jobs["smoke"]["needs"] == "universal"
-    assert jobs["universal"]["runs-on"] == "macos-15"
+    assert jobs["universal"]["runs-on"] == "macos-15-intel"
     architectures = {entry["arch"] for entry in jobs["build"]["strategy"]["matrix"]["include"]}
     assert architectures == {"arm64", "x86_64"}
 
