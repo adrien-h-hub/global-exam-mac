@@ -418,25 +418,23 @@ def test_a_browser_launch_failure_is_persisted_and_emits_stopped(tmp_path, monke
     assert any(line.startswith("[FATAL] EngineError") for line in logs)
 
 
-def test_click_validation_control_allows_links_and_retries_a_disabled_control():
+def test_click_validation_control_waits_for_a_clickable_control():
     controller = make_controller()
     calls = []
 
-    async def fake_click(labels, allow_links=False, scroll=False):
-        calls.append((labels, allow_links, scroll))
+    async def fake_dismiss():
+        calls.append("cookie")
+
+    async def fake_wait(timeout=None):
+        calls.append("wait")
         return None
 
-    async def fake_sleep(delay):
-        pass
-
-    controller.real_click_button_or_link = fake_click
-    controller._sleep = fake_sleep
+    controller.dismiss_cookie_popup = fake_dismiss
+    controller.wait_for_clickable_validation = fake_wait
 
     assert asyncio.run(controller.click_validation_control()) is None
-    assert len(calls) == 2
-    assert all(allow_links is True for _, allow_links, _ in calls)
-    assert all(scroll is True for _, _, scroll in calls)
-    assert calls[0][0] == engine.VALIDATION_BUTTON_LABELS
+    assert calls == ["cookie", "wait"]
+    assert controller._validation_click_failed is False
 
 
 def test_click_validation_control_closes_the_cookie_popup_first():
@@ -446,15 +444,30 @@ def test_click_validation_control_closes_the_cookie_popup_first():
     async def fake_dismiss():
         calls.append("cookie")
 
-    async def fake_click(labels, allow_links=False, scroll=False):
-        calls.append((allow_links, scroll))
-        return "Valider"
+    async def fake_wait(timeout=None):
+        calls.append("wait")
+        return {
+            "text": "Valider",
+            "frame": "main",
+            "box": {"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0},
+            "visible": True,
+            "enabled": True,
+        }
+
+    async def fake_click(candidate, method):
+        calls.append(method)
+        return True
+
+    async def fake_change(before, timeout=None):
+        return True
 
     controller.dismiss_cookie_popup = fake_dismiss
-    controller.real_click_button_or_link = fake_click
+    controller.wait_for_clickable_validation = fake_wait
+    controller._click_candidate = fake_click
+    controller._wait_for_answer_change = fake_change
 
     assert asyncio.run(controller.click_validation_control()) == "Valider"
-    assert calls == ["cookie", (True, True)]
+    assert calls == ["cookie", "wait", "mouse"]
 
 
 def test_dismiss_cookie_popup_accepts_a_visible_banner():

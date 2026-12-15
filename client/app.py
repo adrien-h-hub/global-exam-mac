@@ -2890,7 +2890,15 @@ class GlobalExamDashboard(ctk.CTk):
         self.update_btn = self._tool_button(
             self.tools_row, "tools.updates", self.check_for_updates
         )
-        for button in (self.restart_btn, self.support_btn, self.update_btn):
+        self.click_test_btn = self._tool_button(
+            self.tools_row, "tools.click_test", self.test_validation_click
+        )
+        for button in (
+            self.restart_btn,
+            self.support_btn,
+            self.update_btn,
+            self.click_test_btn,
+        ):
             button.pack(side="right", padx=(8, 0))
 
         # The updater gets its own quiet progress line under the top bar. It
@@ -3419,6 +3427,11 @@ class GlobalExamDashboard(ctk.CTk):
         )
         ui.describe_widget(
             self.restart_btn, self._tr("a11y.restart"), self._tr("a11y.restart")
+        )
+        ui.describe_widget(
+            self.click_test_btn,
+            self._tr("a11y.click_test"),
+            self._tr("a11y.click_test"),
         )
         ui.describe_widget(
             self.prefs_btn, self._tr("a11y.preferences"), self._tr("a11y.preferences")
@@ -7415,6 +7428,47 @@ class GlobalExamDashboard(ctk.CTk):
             self._refresh_history_window()
         self._sync_action_buttons()
         self._refresh_next_step()
+
+    def test_validation_click(self):
+        """Run one detection pass on the current page and report the result."""
+        if self._closed:
+            return
+        probe = getattr(self.bot, "probe_validation_click", None)
+        result = probe() if callable(probe) else None
+        if not isinstance(result, dict):
+            result = {"found": False, "count": 0, "reason": "no_page"}
+        if result.get("reason") == "no_page":
+            text = self._tr("click_test.no_page")
+        elif not result.get("found"):
+            text = self._tr("click_test.none", count=int(result.get("count") or 0))
+        else:
+            box = result.get("box") or {}
+            try:
+                box_text = "x={:.0f} y={:.0f} w={:.0f} h={:.0f}".format(
+                    float(box.get("x") or 0),
+                    float(box.get("y") or 0),
+                    float(box.get("width") or 0),
+                    float(box.get("height") or 0),
+                )
+            except (TypeError, ValueError):
+                box_text = "-"
+            text = self._tr(
+                "click_test.found",
+                count=int(result.get("count") or 0),
+                frame=result.get("frame") or "main",
+                box=box_text,
+                clickable=(
+                    self._tr("click_test.yes")
+                    if result.get("clickable")
+                    else self._tr("click_test.no")
+                ),
+                text=str(result.get("text") or "")[:40],
+            )
+        self.append_log("[CLICK TEST] " + text)
+        try:
+            tk_messagebox.showinfo(self._tr("click_test.title"), text, parent=self)
+        except (tk.TclError, RuntimeError):
+            pass
 
     def restart_engine(self):
         """Reconnect the browser without making the user relaunch the app."""

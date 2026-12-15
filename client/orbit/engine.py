@@ -24,6 +24,7 @@ from . import i18n
 from . import progress
 from . import resolver
 from . import state as orbit_state
+from . import validation
 from .config import (
     BATCH_STATE_PATH,
     CURRENT_VERSION,
@@ -61,7 +62,8 @@ CHROMIUM_BUNDLE_PREFIXES = ("chromium-", "chromium_headless_shell-")
 # The account language can change the labels. GlobalExam has rendered the
 # validation control as a <button>, a link, a role=button and an input submit;
 # a <button>-only lookup made the engine wait, then silently never validate.
-VALIDATION_BUTTON_LABELS = ("Valider", "Vérifier", "Validez", "Submit", "Validate")
+# The match ignores case, accents and the non-breaking space.
+VALIDATION_BUTTON_LABELS = validation.VALIDATION_LABELS
 NEXT_BUTTON_LABELS = (
     "Suivant",
     "Passage",
@@ -219,6 +221,123 @@ _VALIDATION_STATUS_SCRIPT = r"""
     if (!matches.length) return null;
     matches.sort((a, b) => a.area - b.area);
     return { text: matches[0].text, tag: matches[0].tag, disabled: matches[0].disabled };
+}"""
+
+# Scan every frame for a control whose role and visible text match a
+# validation label. The best match is tagged so a later call can click it.
+_VALIDATION_SCAN_SCRIPT = r"""
+({ labels, token }) => {
+    const norm = (value) => String(value || '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[\u00a0\u202f]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .replace(/^[\s:;,.!?…·\-–—]+|[\s:;,.!?…·\-–—]+$/g, '')
+        .toLowerCase();
+    const wanted = (labels || []).map(norm).filter(Boolean);
+    const matches = (text) => {
+        const value = norm(text);
+        if (!value) return false;
+        return wanted.some((label) => value === label || value.startsWith(label + ' '));
+    };
+    const selector = 'button, a, [role="button"], [role="link"], input[type="submit"], input[type="button"], [onclick], [tabindex]';
+    const found = [];
+    for (const el of Array.from(document.querySelectorAll(selector))) {
+        if (['SCRIPT', 'STYLE', 'SVG', 'PATH'].includes(el.tagName)) continue;
+        const text = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
+        if (!text || text.length > 80) continue;
+        if (!matches(text)) continue;
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        const visible = rect.width >= 8 && rect.height >= 8
+            && style.display !== 'none'
+            && style.visibility !== 'hidden'
+            && parseFloat(style.opacity || '1') >= 0.2;
+        const className = String(el.className || '');
+        const enabled = !(el.disabled
+            || el.getAttribute('aria-disabled') === 'true'
+            || /(^|\s)(disabled|opacity-50|pointer-events-none)(\s|$)/.test(className));
+        found.push({
+            el,
+            text,
+            role: el.getAttribute('role') || el.tagName.toLowerCase(),
+            box: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+            visible,
+            enabled,
+        });
+    }
+    if (!found.length) return { count: 0, best: null };
+    // A usable control wins; then the smallest box, because a footer button is
+    // smaller than a card that happens to contain the same words.
+    const rank = (item) => (item.visible && item.enabled ? 0 : 1e9)
+        + item.box.width * item.box.height;
+    found.sort((a, b) => rank(a) - rank(b));
+    const best = found[0];
+    document.querySelectorAll('[data-orbit-validation]').forEach((el) => {
+        el.removeAttribute('data-orbit-validation');
+    });
+    best.el.setAttribute('data-orbit-validation', token);
+    return {
+        count: found.length,
+        best: {
+            text: best.text,
+            role: best.role,
+            box: best.box,
+            visible: best.visible,
+            enabled: best.enabled,
+        },
+    };
+}"""
+
+# Scroll the tagged control to the middle of the viewport and return its box.
+_VALIDATION_SCROLL_SCRIPT = r"""
+(token) => {
+    const el = document.querySelector('[data-orbit-validation="' + token + '"]');
+    if (!el) return null;
+    el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    const rect = el.getBoundingClientRect();
+    return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+}"""
+
+_VALIDATION_JS_CLICK_SCRIPT = r"""
+(token) => {
+    const el = document.querySelector('[data-orbit-validation="' + token + '"]');
+    if (!el) return false;
+    el.click();
+    return true;
+}"""
+
+# A small page signature: URL, activity part, question number and whether a
+# validation control is still on screen.
+_PAGE_SIGNATURE_SCRIPT = r"""
+({ labels }) => {
+    const norm = (value) => String(value || '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[\u00a0\u202f]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .replace(/^[\s:;,.!?…·\-–—]+|[\s:;,.!?…·\-–—]+$/g, '')
+        .toLowerCase();
+    const wanted = (labels || []).map(norm).filter(Boolean);
+    const matches = (text) => {
+        const value = norm(text);
+        if (!value) return false;
+        return wanted.some((label) => value === label || value.startsWith(label + ' '));
+    };
+    const controls = Array.from(document.querySelectorAll(
+        'button, a, [role="button"], [role="link"], input[type="submit"], input[type="button"]'
+    ));
+    const validation = controls.some((el) => {
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        if (rect.width < 8 || rect.height < 8) return false;
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        return matches((el.innerText || el.value || el.getAttribute('aria-label') || '').trim());
+    });
+    const text = document.body ? document.body.innerText : '';
+    const question = (text.match(/(?:question|slide)\s*(\d+)/i) || [])[1] || '';
+    const part = (String(location.href).match(/\/activity\/(\d+)/) || [])[1] || '';
+    return { url: location.href, part, question, validation };
 }"""
 
 _VISIBLE_DETAILS_SCRIPT = r"""
@@ -1121,6 +1240,7 @@ class BotController:
         self._selector_failure = False
         self._last_resolution = None
         self._last_change_report = {}
+        self._validation_click_failed = False
 
     def request_restart(self):
         """Ask a live engine loop to drop the browser and reconnect."""
@@ -1715,20 +1835,252 @@ class BotController:
             return None
         return count if isinstance(count, int) else None
 
-    async def click_validation_control(self):
-        """Close a consent banner, then click Valider, scrolling if needed."""
-        await self.dismiss_cookie_popup()
-        for attempt in range(2):
-            clicked = await self.real_click_button_or_link(
-                VALIDATION_BUTTON_LABELS, allow_links=True, scroll=True
-            )
-            if clicked:
-                return clicked
-            if attempt == 0:
-                # A control can exist but stay disabled for a moment while the
-                # page records the last answer. Give it one short extra chance.
-                await self._sleep(0.8)
+    @staticmethod
+    def _frame_name(frame):
+        """A short name for a frame, for logs and the click test."""
+        name = str(getattr(frame, "name", "") or "").strip()
+        if name:
+            return name[:60]
+        url = str(getattr(frame, "url", "") or "").strip()
+        return url[:60] if url else "main"
+
+    async def _frame_offset(self, frame):
+        """Top-left corner of an iframe in the main viewport."""
+        if self.page is None or frame is getattr(self.page, "main_frame", None):
+            return 0.0, 0.0
+        try:
+            element = await frame.frame_element()
+            box = await element.bounding_box()
+        except Exception:
+            return 0.0, 0.0
+        if not box:
+            return 0.0, 0.0
+        return float(box.get("x") or 0), float(box.get("y") or 0)
+
+    async def _scan_validation_candidates(self):
+        """Every matching control on the page, in every frame."""
+        if self.page is None:
+            return []
+        candidates = []
+        for frame in list(getattr(self.page, "frames", []) or []):
+            try:
+                result = await frame.evaluate(
+                    _VALIDATION_SCAN_SCRIPT,
+                    {"labels": list(VALIDATION_BUTTON_LABELS), "token": "1"},
+                )
+            except Exception:
+                continue
+            if not isinstance(result, dict):
+                continue
+            best = result.get("best")
+            if not isinstance(best, dict):
+                continue
+            candidate = dict(best)
+            candidate["frame"] = self._frame_name(frame)
+            candidate["frame_ref"] = frame
+            candidate["count"] = int(result.get("count") or 1)
+            candidates.append(candidate)
+        return candidates
+
+    @staticmethod
+    def _best_candidate(candidates):
+        """The smallest usable candidate, or the smallest one at all."""
+        usable = [item for item in candidates if validation.is_clickable(item)]
+        pool = usable or list(candidates)
+        if not pool:
+            return None
+
+        def area(item):
+            box = item.get("box") or {}
+            try:
+                return float(box.get("width") or 0) * float(box.get("height") or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        return min(pool, key=area)
+
+    async def wait_for_clickable_validation(self, timeout=validation.CLICK_TIMEOUT):
+        """Wait until one control is visible, enabled and still for two checks."""
+        deadline = time.monotonic() + timeout
+        samples = []
+        while time.monotonic() < deadline:
+            best = self._best_candidate(await self._scan_validation_candidates())
+            if best is None:
+                samples = []
+            else:
+                if samples and samples[-1].get("frame") != best.get("frame"):
+                    samples = []
+                samples.append(best)
+                if validation.ready_to_click(samples):
+                    return best
+            await self._sleep(validation.CLICK_POLL)
         return None
+
+    async def _page_signature(self):
+        """A small snapshot used to tell whether the click changed the page."""
+        signature = {"url": "", "part": "", "question": "", "validation": False}
+        if self.page is not None:
+            try:
+                live = await self.page.evaluate(
+                    _PAGE_SIGNATURE_SCRIPT, {"labels": list(VALIDATION_BUTTON_LABELS)}
+                )
+            except Exception:
+                live = None
+            if isinstance(live, dict):
+                signature.update(live)
+        props = self.current_props or {}
+        question = (
+            (props.get("activityPagination") or {}).get("meta") or {}
+        ).get("current_question_number")
+        if question is not None:
+            signature["question"] = str(question)
+        return signature
+
+    async def _wait_for_answer_change(self, before, timeout=validation.ACCEPT_TIMEOUT):
+        """True when the page moved within the timeout."""
+        elapsed = 0.0
+        while elapsed < timeout:
+            await self._sleep(0.25)
+            elapsed += 0.25
+            try:
+                live = await self.extract_initial_props()
+            except Exception:
+                live = None
+            if live and "examPart" in live:
+                self.current_props = live
+            if validation.answer_accepted(before, await self._page_signature()):
+                return True
+        return False
+
+    async def _click_candidate(self, candidate, method):
+        """Click one candidate with the mouse or with JavaScript."""
+        frame = candidate.get("frame_ref")
+        if frame is None:
+            return False
+        try:
+            await frame.evaluate(_VALIDATION_SCROLL_SCRIPT, "1")
+        except Exception:
+            return False
+        await self._sleep(0.2)
+        if method == "javascript":
+            try:
+                return bool(await frame.evaluate(_VALIDATION_JS_CLICK_SCRIPT, "1"))
+            except Exception:
+                return False
+        try:
+            box = await frame.evaluate(_VALIDATION_SCROLL_SCRIPT, "1")
+        except Exception:
+            box = None
+        if not isinstance(box, dict):
+            return False
+        offset_x, offset_y = await self._frame_offset(frame)
+        try:
+            x = offset_x + float(box.get("x") or 0) + float(box.get("width") or 0) / 2
+            y = offset_y + float(box.get("y") or 0) + float(box.get("height") or 0) / 2
+        except (TypeError, ValueError):
+            return False
+        mouse = getattr(self.page, "mouse", None)
+        if mouse is None:
+            return False
+        await mouse.click(x, y)
+        return True
+
+    async def click_validation_control(self):
+        """Find Valider on the whole page, wait for it, then click it once.
+
+        The mouse click comes first. When the page does not move within two
+        seconds, one JavaScript click follows. A second fast click could answer
+        twice, so the two methods are never fired together.
+        """
+        self._validation_click_failed = False
+        await self.dismiss_cookie_popup()
+        candidate = await self.wait_for_clickable_validation()
+        if candidate is None:
+            return None
+        text = str(candidate.get("text") or VALIDATION_BUTTON_LABELS[0])[:40]
+        before = await self._page_signature()
+        mouse_changed = await self._click_candidate(candidate, "mouse")
+        if mouse_changed:
+            mouse_changed = await self._wait_for_answer_change(before)
+        javascript_changed = False
+        if not mouse_changed:
+            self.log(
+                "[VALIDATE] The mouse click changed nothing; trying a JavaScript click."
+            )
+            javascript_changed = await self._click_candidate(candidate, "javascript")
+            if javascript_changed:
+                javascript_changed = await self._wait_for_answer_change(before)
+        method = validation.click_outcome(mouse_changed, javascript_changed)
+        if method is None:
+            self.log(f"[VALIDATE] '{text}' did not answer with either click method.")
+            self._validation_click_failed = True
+            return None
+        self.log(f"[VALIDATE] '{text}' accepted the click with the {method} method.")
+        return text
+
+    async def _stop_validation_no_response(self):
+        """Stop the batch when the Valider button does not answer."""
+        info = {"screenshot": "", "report": ""}
+        if self.page is not None:
+            try:
+                info = await resolver.report_page_change(
+                    self.page, "validate", list(VALIDATION_BUTTON_LABELS), log=self.log
+                )
+            except Exception as exc:
+                self.log(f"[VALIDATE] Could not save the screenshot: {exc}")
+        message = i18n.t("engine.validation_no_response")
+        screenshot = str(info.get("screenshot") or "")
+        if screenshot:
+            message = f"{message} {i18n.t('engine.validation_screenshot', path=screenshot)}"
+        self.log(message)
+        self.set_status(message)
+        self.running = False
+        self._selector_failure = True
+        self._last_change_report = info
+        self._emit_progress("page_changed", force=True)
+        self._emit_event(
+            "engine_paused",
+            {
+                "reason": "validation",
+                "screenshot": screenshot,
+                "report": info.get("report", ""),
+            },
+        )
+
+    async def test_validation_click(self):
+        """One detection pass for the 'Test click' button."""
+        if self.page is None:
+            return {"found": False, "count": 0, "reason": "no_page"}
+        candidates = await self._scan_validation_candidates()
+        count = sum(int(item.get("count") or 1) for item in candidates)
+        best = self._best_candidate(candidates)
+        if best is None:
+            return {"found": False, "count": count, "reason": "not_found"}
+        return {
+            "found": True,
+            "count": count,
+            "frame": str(best.get("frame") or "main"),
+            "text": str(best.get("text") or "")[:40],
+            "box": dict(best.get("box") or {}),
+            "visible": bool(best.get("visible")),
+            "enabled": bool(best.get("enabled")),
+            "clickable": validation.is_clickable(best),
+            "reason": "",
+        }
+
+    def probe_validation_click(self, timeout=20.0):
+        """Run one detection pass from the UI thread."""
+        loop = getattr(self, "loop", None)
+        if loop is None or self.page is None or not self.engine_alive:
+            return {"found": False, "count": 0, "reason": "no_page"}
+        try:
+            future = asyncio.run_coroutine_threadsafe(self.test_validation_click(), loop)
+            result = future.result(timeout=timeout)
+        except Exception as exc:
+            return {"found": False, "count": 0, "reason": str(exc)[:200]}
+        if not isinstance(result, dict):
+            return {"found": False, "count": 0, "reason": "no_result"}
+        return result
 
     def _mark_validated(self, q_num):
         """Record a slide only after the page really moved past validation."""
@@ -1808,6 +2160,11 @@ class BotController:
             last_already_validated = already_validated
             clicked = await self.click_validation_control()
             last_clicked = clicked
+            if clicked is None and self._validation_click_failed:
+                # The button was found and clicked twice, and the page did not
+                # move. Looping here only stalls the batch: stop and report.
+                await self._stop_validation_no_response()
+                return False
             if clicked:
                 validation_clicked = True
                 self.log(

@@ -217,6 +217,7 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
         "export_support_bundle",
         "open_setup_check",
         "restart_engine",
+        "test_validation_click",
         "open_preferences",
         "_next_step_primary",
         "_next_step_repair",
