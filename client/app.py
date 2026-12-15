@@ -2137,6 +2137,10 @@ class GlobalExamDashboard(ctk.CTk):
         self._owner_request_cards = []
         self._owner_licence_cards = []
         self._renew_url = ""
+        self._owner_ticket_cards = []
+        self._support_report_window = None
+        self._support_ticket_sending = False
+        self._support_ticket_pending = None
         self._last_status = ""
         self._onboarded = bool(self.settings["onboarded"])
         self._next_step_setup_report = None
@@ -3845,7 +3849,7 @@ class GlobalExamDashboard(ctk.CTk):
         if not self._is_owner_account():
             return
         window, _close, content, footer, colors = self._open_dialog(
-            "_owner_window", "owner", 1100, 760, 880, 600
+            "_owner_window", "owner", 1320, 760, 1040, 600
         )
         if window is None:
             return
@@ -3859,8 +3863,10 @@ class GlobalExamDashboard(ctk.CTk):
         self._owner_confirm_window = None
         self._owner_request_cards = []
         self._owner_licence_cards = []
+        self._owner_ticket_cards = []
         self._owner_request_rows = []
         self._owner_licence_rows = []
+        self._owner_ticket_rows = []
         try:
             window.protocol("WM_DELETE_WINDOW", self._close_owner_panel)
         except Exception:
@@ -3871,7 +3877,7 @@ class GlobalExamDashboard(ctk.CTk):
             text="",
             text_color=colors["muted"],
             font=_font("body", 10, "bold"),
-            wraplength=900,
+            wraplength=1120,
             justify="left",
             anchor="w",
             height=18,
@@ -3922,6 +3928,27 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self._owner_licences_box.pack(fill="both", expand=True, padx=8, pady=(0, 8))
 
+        tickets_col = ctk.CTkFrame(
+            body,
+            fg_color=colors["surface"],
+            border_width=1,
+            border_color=colors["line"],
+            corner_radius=12,
+        )
+        tickets_col.pack(side="left", fill="both", expand=True, padx=(6, 0))
+        ctk.CTkLabel(
+            tickets_col,
+            text=self._tr("owner.tickets.title"),
+            text_color=colors["text"],
+            font=_font("display", 14, "bold"),
+            anchor="w",
+            height=24,
+        ).pack(fill="x", padx=14, pady=(12, 4))
+        self._owner_tickets_box = ctk.CTkScrollableFrame(
+            tickets_col, fg_color="transparent"
+        )
+        self._owner_tickets_box.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
         refresh_btn = self._dialog_button(
             footer, "common.refresh", self._owner_refresh_async, width=100, height=32
         )
@@ -3944,6 +3971,7 @@ class GlobalExamDashboard(ctk.CTk):
             )
             self._owner_render_requests([])
             self._owner_render_licences([])
+            self._owner_render_tickets([])
             return
         try:
             self._owner_admin_client = owner.create_owner_client(url, key)
@@ -3955,6 +3983,7 @@ class GlobalExamDashboard(ctk.CTk):
             )
             self._owner_render_requests([])
             self._owner_render_licences([])
+            self._owner_render_tickets([])
             return
         self._owner_can_admin = True
         self._owner_refresh_async()
@@ -4002,22 +4031,29 @@ class GlobalExamDashboard(ctk.CTk):
         def worker():
             requests_result = owner.list_account_requests(client)
             licences_result = owner.list_licences(client)
+            tickets_result = owner.list_support_tickets(client)
             schedule_ui(
                 self,
                 self._owner_refresh_finished,
                 requests_result,
                 licences_result,
+                tickets_result,
             )
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _owner_refresh_finished(self, requests_result, licences_result):
+    def _owner_refresh_finished(
+        self, requests_result, licences_result, tickets_result=None
+    ):
         self._owner_refreshing = False
         if getattr(self, "_closed", False):
             return
         if getattr(self, "_owner_window", None) is None:
             return
-        for result in (requests_result, licences_result):
+        results = [requests_result, licences_result]
+        if tickets_result is not None:
+            results.append(tickets_result)
+        for result in results:
             if isinstance(result, dict) and result.get("ok") is False:
                 self._owner_set_status(self._owner_error_text(result), "danger")
         if isinstance(requests_result, dict) and requests_result.get("ok"):
@@ -4026,6 +4062,9 @@ class GlobalExamDashboard(ctk.CTk):
         if isinstance(licences_result, dict) and licences_result.get("ok"):
             self._owner_licence_rows = licences_result.get("rows", [])
             self._owner_render_licences(self._owner_licence_rows)
+        if isinstance(tickets_result, dict) and tickets_result.get("ok"):
+            self._owner_ticket_rows = tickets_result.get("rows", [])
+            self._owner_render_tickets(self._owner_ticket_rows)
 
     def _owner_clear_cards(self, attribute):
         for card in getattr(self, attribute, []):
@@ -4082,7 +4121,7 @@ class GlobalExamDashboard(ctk.CTk):
                 font=_font("body", 9),
                 justify="left",
                 anchor="w",
-                wraplength=430,
+                wraplength=330,
             ).pack(fill="x", padx=12, pady=(10, 6))
             if getattr(self, "_owner_can_admin", False):
                 actions = ctk.CTkFrame(card, fg_color="transparent")
@@ -4179,7 +4218,7 @@ class GlobalExamDashboard(ctk.CTk):
                 font=_font("body", 9),
                 justify="left",
                 anchor="w",
-                wraplength=430,
+                wraplength=330,
             ).pack(fill="x", padx=12, pady=(10, 6))
             if getattr(self, "_owner_can_admin", False):
                 actions = ctk.CTkFrame(card, fg_color="transparent")
@@ -4214,6 +4253,114 @@ class GlobalExamDashboard(ctk.CTk):
                     button.pack(side="left", padx=(0, 4))
             cards.append(card)
         self._owner_licence_cards = cards
+
+    def _owner_render_tickets(self, rows):
+        box = getattr(self, "_owner_tickets_box", None)
+        if box is None:
+            return
+        self._owner_clear_cards("_owner_ticket_cards")
+        colors = getattr(self, "_owner_colors", None) or ui.dashboard_style(
+            getattr(self, "appearance", "dark")
+        )
+        tickets = owner.newest_tickets(rows)
+        if not tickets:
+            empty = ctk.CTkLabel(
+                box,
+                text=self._tr("owner.tickets.empty"),
+                text_color=colors["muted"],
+                font=_font("body", 10),
+                anchor="w",
+                justify="left",
+            )
+            empty.pack(fill="x", padx=8, pady=10)
+            self._owner_ticket_cards = [empty]
+            return
+        cards = []
+        for row in tickets:
+            card = ctk.CTkFrame(
+                box,
+                fg_color=colors["surface_2"],
+                border_width=1,
+                border_color=colors["line"],
+                corner_radius=12,
+            )
+            card.pack(fill="x", padx=2, pady=4)
+            number = row.get("ticket_number")
+            if number is None:
+                number = "—"
+            status = str(row.get("status") or "new").strip().lower()
+            status_key = "owner.ticket.status." + status
+            status_label = self._tr(status_key)
+            if status_label == status_key:
+                status_label = status
+            username = str(
+                row.get("app_username") or row.get("username") or "—"
+            )
+            lines = [
+                f"{self._tr('owner.field.ticket')}: #{number} · {username} · {status_label}",
+                f"{self._tr('owner.field.version')}: {row.get('app_version') or '—'}",
+                f"{self._tr('owner.field.os')}: {row.get('os') or '—'}",
+                f"{self._tr('owner.field.date')}: {str(row.get('created_at') or '—')[:16]}",
+                f"{self._tr('owner.field.description')}: {row.get('description') or '—'}",
+                f"{self._tr('owner.field.report')}:\n{owner.ticket_report_preview(row.get('masked_report')) or '—'}",
+            ]
+            reply_text = str(row.get("owner_reply") or "").strip()
+            if reply_text:
+                lines.append(f"{self._tr('owner.field.reply')}: {reply_text}")
+            ctk.CTkLabel(
+                card,
+                text="\n".join(lines),
+                text_color=colors["text"],
+                font=_font("body", 9),
+                justify="left",
+                anchor="w",
+                wraplength=330,
+            ).pack(fill="x", padx=12, pady=(10, 6))
+            if getattr(self, "_owner_can_admin", False) and status != "closed":
+                reply_entry = ctk.CTkEntry(
+                    card,
+                    placeholder_text=self._tr("owner.tickets.reply_placeholder"),
+                    fg_color=colors["surface"],
+                    border_color=colors["line"],
+                    text_color=colors["text"],
+                    font=_font("body", 9),
+                    height=30,
+                )
+                reply_entry.pack(fill="x", padx=12, pady=(0, 6))
+                close_button = self._owner_action_button(
+                    card,
+                    "owner.action.close_ticket",
+                    lambda ticket=row, entry=reply_entry: self._owner_close_ticket(
+                        ticket, entry
+                    ),
+                    role="secondary_danger",
+                )
+                close_button.pack(anchor="w", padx=12, pady=(0, 10))
+            cards.append(card)
+        self._owner_ticket_cards = cards
+
+    def _owner_close_ticket(self, row, reply_entry=None):
+        row = row if isinstance(row, dict) else {}
+        number = row.get("ticket_number")
+        reply = ""
+        if isinstance(reply_entry, str):
+            reply = reply_entry
+        elif reply_entry is not None:
+            try:
+                reply = str(reply_entry.get() or "")
+            except Exception:
+                reply = ""
+        if not self._owner_confirm(
+            self._tr("owner.confirm.close_ticket_title"),
+            self._tr("owner.confirm.close_ticket_body", number=number or "—"),
+        ):
+            return
+        self._owner_run_action(
+            lambda client: owner.close_support_ticket(
+                client, number, reply
+            ),
+            "owner.success.ticket_closed",
+        )
 
     def _close_owner_panel(self):
         self._owner_cancel_refresh()
@@ -6142,6 +6289,8 @@ class GlobalExamDashboard(ctk.CTk):
     def _support_report_ready(self, path, report_text):
         self._support_report_path = path
         self._support_report_text = support.report_summary_text(report_text)
+        self._support_ticket_pending = None
+        self._support_ticket_sending = False
         self.append_log(self._tr("support.report_written", path=path))
         opened, detail = support.open_folder(os.path.dirname(path))
         if not opened:
@@ -6149,10 +6298,11 @@ class GlobalExamDashboard(ctk.CTk):
                 self._tr("support.report_open_failed", message=detail)
             )
         window, close, content, footer, colors = self._open_dialog(
-            "_support_report_window", "support.report", 560, 300, 460, 250
+            "_support_report_window", "support.report", 620, 420, 500, 330
         )
         if window is None:
             return
+        self._support_report_colors = colors
         ctk.CTkLabel(
             content,
             text=self._tr(
@@ -6160,20 +6310,69 @@ class GlobalExamDashboard(ctk.CTk):
             ),
             text_color=colors["text"],
             font=_font("body", 11, "bold"),
-            wraplength=500,
+            wraplength=540,
             justify="left",
             anchor="w",
-        ).pack(fill="x", pady=(0, 8))
+        ).pack(fill="x", pady=(0, 6))
         ctk.CTkLabel(
             content,
             text=path,
             text_color=colors["muted"],
             font=_font("mono", 8),
-            wraplength=500,
+            wraplength=540,
             justify="left",
             anchor="w",
-        ).pack(fill="x")
+        ).pack(fill="x", pady=(0, 12))
+        ctk.CTkLabel(
+            content,
+            text=self._tr("support.ticket.description"),
+            text_color=colors["text"],
+            font=_font("body", 10, "bold"),
+            anchor="w",
+            justify="left",
+        ).pack(fill="x", pady=(0, 4))
+        self._support_ticket_entry = ctk.CTkEntry(
+            content,
+            placeholder_text=self._tr("support.ticket.description_placeholder"),
+            height=34,
+            corner_radius=ui.INPUT_RADIUS,
+            border_width=1,
+            border_color=colors["line"],
+            fg_color=colors["surface"],
+            text_color=colors["text"],
+            placeholder_text_color=colors["faint"],
+            font=_font("body", 10),
+        )
+        self._support_ticket_entry.pack(fill="x", pady=(0, 10))
+        self._support_ticket_result_lbl = ctk.CTkLabel(
+            content,
+            text="",
+            text_color=colors["ok"],
+            font=_font("display", 18, "bold"),
+            wraplength=540,
+            justify="left",
+            anchor="w",
+        )
+        self._support_ticket_result_lbl.pack(fill="x", pady=(0, 6))
+        self._support_ticket_status_lbl = ctk.CTkLabel(
+            content,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            wraplength=540,
+            justify="left",
+            anchor="w",
+        )
+        self._support_ticket_status_lbl.pack(fill="x", pady=(0, 4))
         actions = ctk.CTkFrame(footer, fg_color="transparent")
+        self._support_ticket_send_btn = self._dialog_button(
+            actions,
+            "support.ticket.send",
+            self._support_ticket_send,
+            role="primary",
+            width=190,
+            height=30,
+        )
         copy_button = self._dialog_button(
             actions,
             "support.copy_summary",
@@ -6184,7 +6383,157 @@ class GlobalExamDashboard(ctk.CTk):
         close_button = self._dialog_button(
             footer, "common.close", close, width=76, height=30
         )
-        self._fit_dialog_footer(footer, actions, [copy_button], close_button)
+        self._fit_dialog_footer(
+            footer,
+            actions,
+            [self._support_ticket_send_btn, copy_button],
+            close_button,
+        )
+
+    def _support_ticket_error_text(self, result):
+        result = result if isinstance(result, dict) else {}
+        error = str(result.get("error") or "").strip()
+        if error == "request_failed":
+            return self._tr("support.ticket.saved_local")
+        key = "support.ticket.error." + error if error else ""
+        translated = self._tr(key) if key else key
+        if key and translated != key:
+            base = translated
+        else:
+            base = self._tr("support.ticket.error.server_error")
+            if error:
+                detail = str(result.get("detail") or "").strip()
+                base = f"{base} ({error}{': ' + detail if detail else ''})"
+        return base
+
+    def _support_ticket_send(self):
+        if getattr(self, "_support_ticket_sending", False):
+            return
+        path = getattr(self, "_support_report_path", "")
+        report_text = getattr(self, "_support_report_text", "")
+        if not path:
+            return
+        entry = getattr(self, "_support_ticket_entry", None)
+        try:
+            description = str(entry.get() or "").strip()[:500]
+        except Exception:
+            description = ""
+        pending = getattr(self, "_support_ticket_pending", None)
+        if (
+            isinstance(pending, dict)
+            and pending.get("path") == path
+            and pending.get("description") == description
+            and isinstance(pending.get("report"), dict)
+        ):
+            report = pending["report"]
+        else:
+            report = support.build_ticket_report(path, report_text)
+        self._support_ticket_pending = {
+            "path": path,
+            "description": description,
+            "report": report,
+        }
+        self._support_ticket_sending = True
+        button = getattr(self, "_support_ticket_send_btn", None)
+        if button is not None:
+            try:
+                button.configure(
+                    state="disabled", text=self._tr("support.ticket.sending")
+                )
+            except (tk.TclError, AttributeError):
+                pass
+        result_label = getattr(self, "_support_ticket_result_lbl", None)
+        if result_label is not None:
+            try:
+                result_label.configure(text="")
+            except (tk.TclError, AttributeError):
+                pass
+        status_label = getattr(self, "_support_ticket_status_lbl", None)
+        if status_label is not None:
+            try:
+                status_label.configure(
+                    text=self._tr("support.ticket.sending"),
+                    text_color=getattr(
+                        self, "_support_report_colors", {}
+                    ).get("muted", ""),
+                )
+            except (tk.TclError, AttributeError):
+                pass
+
+        def worker():
+            try:
+                hwids = candidate_hwids()
+                hwid = hwids[0] if hwids else ""
+            except Exception:
+                hwid = ""
+            result = support.create_ticket(
+                getattr(self, "supabase", None),
+                username=getattr(self, "username", ""),
+                license_key=getattr(self, "license_key", ""),
+                hwid=hwid,
+                version=getattr(self, "version", CURRENT_VERSION),
+                os_name=support.system_label(),
+                description=description,
+                report=report,
+            )
+            schedule_ui(self, self._support_ticket_done, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _support_ticket_done(self, result):
+        self._support_ticket_sending = False
+        if getattr(self, "_closed", False):
+            return
+        colors = getattr(self, "_support_report_colors", {}) or {}
+        button = getattr(self, "_support_ticket_send_btn", None)
+        result_label = getattr(self, "_support_ticket_result_lbl", None)
+        status_label = getattr(self, "_support_ticket_status_lbl", None)
+        if isinstance(result, dict) and result.get("ok") is True:
+            number = result.get("ticket_number")
+            text = self._tr("support.ticket.created", number=number)
+            if result_label is not None:
+                try:
+                    result_label.configure(
+                        text=text, text_color=colors.get("ok", "")
+                    )
+                except (tk.TclError, AttributeError):
+                    pass
+            if status_label is not None:
+                try:
+                    status_label.configure(text="")
+                except (tk.TclError, AttributeError):
+                    pass
+            if button is not None:
+                try:
+                    button.configure(
+                        state="disabled", text=self._tr("support.ticket.send")
+                    )
+                except (tk.TclError, AttributeError):
+                    pass
+            self._support_ticket_pending = None
+            self.append_log(self._tr("support.ticket.created_log", number=number))
+            return
+        message = self._support_ticket_error_text(result)
+        if result_label is not None:
+            try:
+                result_label.configure(text="")
+            except (tk.TclError, AttributeError):
+                pass
+        if status_label is not None:
+            try:
+                status_label.configure(
+                    text=message, text_color=colors.get("danger", "")
+                )
+            except (tk.TclError, AttributeError):
+                pass
+        if button is not None:
+            try:
+                button.configure(
+                    state="normal", text=self._tr("support.ticket.retry")
+                )
+            except (tk.TclError, AttributeError):
+                pass
+        self.append_log(f"[SUPPORT] {message}")
 
     def copy_support_summary(self):
         """Copy report.txt text from the last support report."""

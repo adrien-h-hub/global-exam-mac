@@ -61,6 +61,8 @@ OWNER_METHODS = (
     "_owner_render_requests",
     "_owner_action_button",
     "_owner_render_licences",
+    "_owner_render_tickets",
+    "_owner_close_ticket",
     "_owner_action_done",
     "_owner_run_action",
     "_owner_accept_request",
@@ -87,6 +89,8 @@ def _owner_dashboard(monkeypatch):
     dashboard._owner_refresh_job = None
     dashboard._owner_request_cards = []
     dashboard._owner_licence_cards = []
+    dashboard._owner_ticket_cards = []
+    dashboard._owner_tickets_box = FakeWidget()
     dashboard._owner_prompt_window = None
     dashboard._owner_confirm_window = None
     for name in OWNER_METHODS:
@@ -437,6 +441,129 @@ def test_owner_key_loader_uses_file_or_environment_and_ignores_bundled_key(tmp_p
     assert key == ""
     assert path.endswith("owner_key.json")
     assert owner.owner_credentials_ready(url, key) is False
+
+
+def test_owner_panel_renders_tickets_newest_first_and_closes_with_reply(monkeypatch):
+    dashboard = _owner_dashboard(monkeypatch)
+    _sync_action(dashboard)
+    tickets_result = {
+        "ok": True,
+        "rows": [
+            {
+                "ticket_number": 1234,
+                "app_username": "alice",
+                "app_version": "3.7.0",
+                "os": "macOS 15.1",
+                "description": "Écran bloqué",
+                "masked_report": {
+                    "report_text": "App version: 3.7.0",
+                    "settings": {"license_key": "***"},
+                    "log_tail": ["line 1", "line 2"],
+                },
+                "status": "new",
+                "owner_reply": "",
+                "created_at": "2026-12-15T12:00:00Z",
+            },
+            {
+                "ticket_number": 1200,
+                "app_username": "bob",
+                "app_version": "3.6.0",
+                "os": "Windows 11",
+                "description": "Old ticket",
+                "masked_report": "Old masked report",
+                "status": "closed",
+                "owner_reply": "Done",
+                "created_at": "2026-12-14T09:00:00Z",
+            },
+        ],
+    }
+    labels = []
+
+    class RecordingLabel(FakeWidget):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            labels.append(self)
+
+    from client.tests.test_dashboard_build import FakeCtk
+
+    class TicketCtk(FakeCtk):
+        CTkLabel = RecordingLabel
+
+    monkeypatch.setattr(app, "ctk", TicketCtk)
+    app.GlobalExamDashboard._owner_refresh_finished(
+        dashboard, {"ok": True, "rows": []}, {"ok": True, "rows": []}, tickets_result
+    )
+    assert dashboard._owner_ticket_rows == tickets_result["rows"]
+    assert len(dashboard._owner_ticket_cards) == 2
+    ticket_texts = [
+        str(label.kwargs.get("text") or "")
+        for label in labels
+        if "#" in str(label.kwargs.get("text") or "")
+    ]
+    assert len(ticket_texts) == 2
+    first_text = ticket_texts[0]
+    assert "#1234" in first_text
+    assert "3.7.0" in first_text
+    assert "macOS 15.1" in first_text
+    assert "Écran bloqué" in first_text
+    assert "license_key" in first_text
+    assert "***" in first_text
+    assert "line 2" in first_text
+    second_text = ticket_texts[1]
+    assert "#1200" in second_text
+    assert "Done" in second_text
+
+    calls = []
+
+    def fake_close(client, number, reply=""):
+        calls.append((number, reply))
+        return {"ok": True, "ticket_number": number, "status": "closed"}
+
+    monkeypatch.setattr(app.owner, "close_support_ticket", fake_close)
+    dashboard._owner_confirm = lambda *args: True
+    reply_entry = FakeWidget()
+    reply_entry.value = "Fixed in 3.7.1"
+    app.GlobalExamDashboard._owner_close_ticket(
+        dashboard, tickets_result["rows"][0], reply_entry
+    )
+    assert calls == [(1234, "Fixed in 3.7.1")]
+    assert dashboard._owner_status_lbl.kwargs["text"] == i18n.t(
+        "owner.success.ticket_closed"
+    )
+
+
+def test_owner_ticket_helpers_newest_first_and_rpc_params():
+    rows = [
+        {"ticket_number": 1, "created_at": "2026-12-14T10:00:00Z"},
+        {"ticket_number": 4, "created_at": "2026-12-15T10:00:00Z"},
+        {"ticket_number": 3, "created_at": "2026-12-15T10:00:00Z"},
+    ]
+    assert [row["ticket_number"] for row in owner.newest_tickets(rows)] == [
+        4,
+        3,
+        1,
+    ]
+    assert owner.ticket_report_preview(
+        {"report_text": "Summary", "settings": {"license_key": "***"}}
+    ).startswith("Summary")
+    assert owner.ticket_report_preview(None) == ""
+
+    client = FakeClient({"ok": True})
+    result = owner.close_support_ticket(client, 1234, "  Fixed  ")
+    assert result["ok"] is True
+    assert client.calls == [
+        (
+            "admin_close_support_ticket",
+            {"p_ticket_number": 1234, "p_reply": "Fixed"},
+        )
+    ]
+    listing = FakeClient([{"ticket_number": 1234}])
+    rows = owner.list_support_tickets(listing)
+    assert rows["ok"] is True
+    assert rows["rows"] == [{"ticket_number": 1234}]
+    assert listing.calls == [("admin_list_support_tickets", {})]
+    invalid = owner.close_support_ticket(client, "abc")
+    assert invalid == {"ok": False, "error": "invalid"}
 
 
 def test_owner_helpers_filter_pending_and_list_devices():

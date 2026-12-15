@@ -362,6 +362,11 @@ def _system_label():
     return f"{system} {version}".strip()
 
 
+def system_label():
+    """Short OS label sent with a support ticket."""
+    return _system_label()
+
+
 def build_support_report_text(
     *,
     version,
@@ -545,6 +550,99 @@ def write_support_report(
     if return_text:
         return archive, report_text
     return archive
+
+
+def build_ticket_report(archive_path, report_text=None, log_limit=200):
+    """Return the masked report payload sent to the support ticket server.
+
+    The local zip is kept intact. Only already-masked settings, redacted log
+    lines and the short report text are included, and redaction is applied once
+    more as a safety net.
+    """
+    summary = str(report_text or "").strip()
+    settings = {}
+    log_lines = []
+    try:
+        with zipfile.ZipFile(archive_path) as bundle:
+            names = set(bundle.namelist())
+            if "report.txt" in names:
+                stored = bundle.read("report.txt").decode("utf-8", errors="replace")
+                if stored.strip():
+                    summary = stored.strip()
+            if "settings.json" in names:
+                loaded = json.loads(
+                    bundle.read("settings.json").decode("utf-8", errors="replace")
+                )
+                if isinstance(loaded, dict):
+                    settings = redact_settings(loaded)
+            if "orbitautopilot.log" in names:
+                raw_lines = bundle.read("orbitautopilot.log").decode(
+                    "utf-8", errors="replace"
+                ).splitlines()
+                log_lines = redact_log_lines(
+                    raw_lines[-int(log_limit) :] if log_limit else raw_lines
+                )
+    except (OSError, ValueError, zipfile.BadZipFile):
+        pass
+    summary_lines = redact_log_lines(summary.splitlines())
+    return {
+        "report_text": "\n".join(summary_lines)[:12000],
+        "settings": settings,
+        "log_tail": log_lines,
+    }
+
+
+def create_ticket(
+    client,
+    *,
+    username,
+    license_key,
+    hwid,
+    version,
+    os_name,
+    description="",
+    report=None,
+):
+    """Send one support ticket through create_support_ticket RPC.
+
+    Returns ``{"ok": True, "ticket_number": ...}`` or an error dictionary.
+    Network errors keep a clear ``request_failed`` error so the UI can offer a
+    retry without deleting the local report.
+    """
+    params = {
+        "p_username": str(username or "").strip(),
+        "p_license_key": str(license_key or "").strip(),
+        "p_hwid": str(hwid or "").strip(),
+        "p_app_version": str(version or "").strip()[:40],
+        "p_os": str(os_name or "").strip()[:120],
+        "p_description": str(description or "").strip()[:500],
+        "p_report": report if isinstance(report, dict) else {},
+    }
+    if client is None:
+        return {
+            "ok": False,
+            "error": "request_failed",
+            "detail": "Supabase client is not available",
+        }
+    try:
+        response = client.rpc("create_support_ticket", params).execute()
+        data = getattr(response, "data", response)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": "request_failed",
+            "detail": (str(exc).strip() or exc.__class__.__name__)[:300],
+        }
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+        data = data[0]
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "server_error"}
+    if data.get("ok") is False:
+        return data
+    number = data.get("ticket_number")
+    if number is None or isinstance(number, bool):
+        return {"ok": False, "error": "server_error"}
+    return {"ok": True, "ticket_number": number}
 
 
 def default_bundle_dir(home=None):

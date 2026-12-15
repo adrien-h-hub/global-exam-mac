@@ -242,6 +242,70 @@ def set_device_limit(client, license_key, limit):
     )
 
 
+def list_support_tickets(client):
+    return _list(client, "admin_list_support_tickets")
+
+
+def close_support_ticket(client, ticket_number, reply=""):
+    try:
+        number = int(ticket_number)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "invalid"}
+    return _action(
+        client,
+        "admin_close_support_ticket",
+        {
+            "p_ticket_number": number,
+            "p_reply": str(reply or "").strip()[:2000],
+        },
+    )
+
+
+def newest_tickets(rows):
+    """Owner ticket list, newest first."""
+    items = [row for row in (rows or []) if isinstance(row, dict)]
+
+    def key(row):
+        try:
+            number = int(row.get("ticket_number") or 0)
+        except (TypeError, ValueError):
+            number = 0
+        return (str(row.get("created_at") or ""), number)
+
+    return sorted(items, key=key, reverse=True)
+
+
+def ticket_report_preview(report, limit=1200):
+    """Readable masked report text for one owner ticket card."""
+    if isinstance(report, str):
+        text = report
+    elif isinstance(report, dict):
+        parts = []
+        summary = report.get("report_text") or report.get("summary")
+        if summary:
+            parts.append(str(summary))
+        settings = report.get("settings")
+        if isinstance(settings, dict) and settings:
+            parts.append(
+                "Settings: "
+                + json.dumps(settings, ensure_ascii=False, sort_keys=True, default=str)
+            )
+        log_tail = report.get("log_tail") or report.get("logs")
+        if isinstance(log_tail, list) and log_tail:
+            parts.append("Log:\n" + "\n".join(str(line) for line in log_tail))
+        if not parts and report:
+            parts.append(
+                json.dumps(report, ensure_ascii=False, sort_keys=True, default=str)
+            )
+        text = "\n".join(parts)
+    else:
+        text = ""
+    text = str(text).strip()
+    if limit and len(text) > int(limit):
+        return text[: max(0, int(limit) - 1)].rstrip() + "…"
+    return text
+
+
 def pending_requests(rows):
     """Keep only pending requests, newest first."""
     pending = [
