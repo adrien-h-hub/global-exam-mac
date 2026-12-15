@@ -1,5 +1,20 @@
 # OrbitAutoPilot release notes
 
+## 3.6.0
+
+This release adds the Night Orbit look, 24-7 mode and the complete Windows self-update path.
+
+- **Night Orbit look.** Every OrbitAutoPilot screen now uses the Night Orbit appearance, including the login window, dashboard, dialogs and dark and light modes.
+- **24-7 mode.** A new Preferences switch starts the app with the system, keeps one instance running with a single-instance lock, resumes the saved batch after a restart and restarts the engine after a short disconnect. The supervisor stops after a completed batch so the next scheduled start can run.
+- **Windows automatic update.** On Windows the app now downloads the new exe, checks its SHA-256 digest, waits for the running exe and bootloader to release the file, keeps a rollback copy and starts the new version. Update failures show clear localized messages in English and French.
+- **Automatic update from 3.5.9.** Users on 3.5.9 see this release as an automatic update: the app reads the release manifest, compares the version, downloads the right build for macOS or Windows and checks its SHA-256 before install.
+
+**Install on macOS:** download `OrbitAutoPilot-3.6.0-universal2.dmg` below, open it, drag `OrbitAutoPilot.app` to Applications, then open the app. **Install on Windows:** download `OrbitAutoPilot-3.6.0-windows-x64.zip` below, extract it to a writable folder, then run `OrbitAutoPilot.exe`.
+
+**Updating from 3.5.9.** Click **Updates** in the app, or restart the app and let it check. On macOS you can also run `/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --update` after the release appears. macOS 11 or newer is required.
+
+**macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `OrbitAutoPilot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
+
 ## 3.5.9
 
 This hotfix fixes a crash when the dashboard opens in 3.5.8.
