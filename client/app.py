@@ -40,6 +40,7 @@ from .orbit import (
     macos as macos_module,
     notify,
     plans,
+    preflight,
     progress,
     state as orbit_state,
     support,
@@ -1555,6 +1556,12 @@ class GlobalExamDashboard(ctk.CTk):
         self._updating_controls = False
         self._batch_paused_recorded = False
         self._licence_invalid = False
+        self._licence_offline = False
+        self._preflight_window = None
+        self._preflight_rows = {}
+        self._preflight_running = False
+        self._preflight_generation = 0
+        self._preflight_report = {}
         self._history_window = None
         self._setup_window = None
         self._prefs_window = None
@@ -1578,6 +1585,11 @@ class GlobalExamDashboard(ctk.CTk):
             event_callback=self.on_engine_event,
         )
         self.bot.authorized_email = authorized_email
+        if self.license_data:
+            try:
+                preflight.save_licence_cache(self.license_data)
+            except Exception:
+                pass
 
         self._closed = False
         self.appearance = ui.resolve_appearance(
@@ -5201,7 +5213,7 @@ class GlobalExamDashboard(ctk.CTk):
             return
 
     def start_bot(self):
-        if self.bot.running:
+        if self.bot.running or getattr(self, "_preflight_running", False):
             return
         self._clear_engine_failure()
         if not self.bot.browser_ready:
@@ -5215,6 +5227,446 @@ class GlobalExamDashboard(ctk.CTk):
                 self.restart_engine()
             self._sync_action_buttons()
             self._refresh_next_step()
+            return
+        self._begin_preflight()
+
+    def _begin_preflight(self):
+        """Open the preflight panel and run the three checks in the background."""
+        if self._closed or getattr(self, "_preflight_running", False):
+            return
+        if not self._open_preflight_dialog():
+            return
+        self._preflight_generation = getattr(self, "_preflight_generation", 0) + 1
+        generation = self._preflight_generation
+        self._preflight_running = True
+        self._preflight_report = {}
+        self._set_preflight_running_ui()
+        self.append_log(self._tr("preflight.log.running"))
+        self._launch_preflight_worker(generation)
+
+    def _open_preflight_dialog(self):
+        """Create or focus the Night Orbit preflight panel."""
+        existing = getattr(self, "_preflight_window", None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            existing.focus_force()
+            return True
+        window, _close, content, footer, colors = self._open_dialog(
+            "_preflight_window", "preflight", 680, 480, 560, 440
+        )
+        if window is None:
+            return False
+        window.protocol("WM_DELETE_WINDOW", self._close_preflight_window)
+        self._preflight_rows = {}
+        self._preflight_status_lbl = ctk.CTkLabel(
+            content,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 10, "bold"),
+            wraplength=560,
+            justify="left",
+            anchor="w",
+            height=18,
+        )
+        self._preflight_status_lbl.pack(fill="x", pady=(0, 10))
+        for check_id in preflight.PREFLIGHT_IDS:
+            card = ctk.CTkFrame(
+                content,
+                corner_radius=12,
+                border_width=1,
+                border_color=colors["line"],
+                fg_color=colors["surface"],
+            )
+            card.pack(fill="x", pady=4)
+            head = ctk.CTkFrame(card, fg_color="transparent")
+            head.pack(fill="x", padx=14, pady=(9, 2))
+            ctk.CTkLabel(
+                head,
+                text=self._tr("preflight.check." + check_id),
+                text_color=colors["text"],
+                font=_font("body", 10, "bold"),
+                anchor="w",
+                height=18,
+            ).pack(side="left")
+            status = ctk.CTkLabel(
+                head,
+                text="…",
+                text_color=colors["muted"],
+                font=_font("mono", 8, "bold"),
+                anchor="e",
+                height=16,
+            )
+            status.pack(side="right")
+            detail = ctk.CTkLabel(
+                card,
+                text="",
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                anchor="w",
+                justify="left",
+                wraplength=590,
+                height=18,
+            )
+            detail.pack(fill="x", padx=14, pady=(0, 9))
+            hint = ctk.CTkLabel(
+                card,
+                text="",
+                text_color=ui.text_color("warn", self.appearance),
+                font=_font("body", 9),
+                anchor="w",
+                justify="left",
+                wraplength=590,
+                height=18,
+            )
+            self._preflight_rows[check_id] = {
+                "row": card,
+                "status": status,
+                "detail": detail,
+                "hint": hint,
+            }
+        actions = ctk.CTkFrame(footer, fg_color="transparent")
+        self._preflight_retry_btn = self._dialog_button(
+            actions,
+            "preflight.retry",
+            self._retry_preflight,
+            role="primary",
+            width=176,
+            height=32,
+            font=_font("display", 9, "bold"),
+        )
+        action_buttons = [self._preflight_retry_btn]
+        close_button = self._dialog_button(
+            footer, "common.close", self._close_preflight_window, width=76, height=32
+        )
+        self._fit_dialog_footer(footer, actions, action_buttons, close_button)
+        return True
+
+    def _close_preflight_window(self):
+        """Close the panel and cancel any pending automatic start."""
+        self._preflight_running = False
+        self._preflight_generation = getattr(self, "_preflight_generation", 0) + 1
+        window = getattr(self, "_preflight_window", None)
+        self._preflight_window = None
+        if window is not None:
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+
+    def _set_preflight_running_ui(self):
+        try:
+            for check_id, row in self._preflight_rows.items():
+                row["status"].configure(
+                    text="…", text_color=ui.text_color("muted", self.appearance)
+                )
+                row["detail"].configure(
+                    text=self._tr(
+                        "preflight.running_one",
+                        check=self._tr("preflight.check." + check_id),
+                    )
+                )
+                if row["hint"].winfo_manager():
+                    row["hint"].pack_forget()
+            self._preflight_status_lbl.configure(
+                text=self._tr("preflight.running"),
+                text_color=ui.text_color("info", self.appearance),
+            )
+            self._preflight_retry_btn.configure(state="disabled")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _launch_preflight_worker(self, generation):
+        def worker():
+            try:
+                report = self._run_preflight_checks()
+            except Exception as exc:
+                checks = [
+                    {
+                        "id": check_id,
+                        "status": "fail",
+                        "reason": "unexpected",
+                        "detail": str(exc) or exc.__class__.__name__,
+                    }
+                    for check_id in preflight.PREFLIGHT_IDS
+                ]
+                report = preflight.resolve_report(checks)
+            schedule_ui(self, self._preflight_finished, generation, report)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _run_preflight_checks(self):
+        """Run the three checks in parallel; called from the worker thread."""
+        try:
+            hwids = candidate_hwids()
+        except Exception:
+            hwids = []
+        hwid = hwids[0] if hwids else ""
+        jobs = (
+            (
+                "licence",
+                lambda: preflight.check_licence(
+                    self.supabase,
+                    self.username,
+                    self.license_key,
+                    hwid,
+                    cache_path=config.LICENCE_CACHE_PATH,
+                ),
+            ),
+            (
+                "browser",
+                lambda: preflight.check_browser(
+                    assume_launchable=bool(
+                        getattr(self.bot, "browser_ready", False)
+                    )
+                ),
+            ),
+            (
+                "globalexam",
+                lambda: preflight.check_globalexam(
+                    probe=self._probe_live_globalexam_page
+                ),
+            ),
+        )
+        results = {}
+
+        def capture(check_id, call):
+            try:
+                results[check_id] = call()
+            except Exception as exc:
+                results[check_id] = {
+                    "id": check_id,
+                    "status": "fail",
+                    "reason": "unexpected",
+                    "detail": str(exc) or exc.__class__.__name__,
+                }
+
+        workers = [
+            threading.Thread(target=capture, args=job, daemon=True)
+            for job in jobs
+        ]
+        for worker in workers:
+            worker.start()
+        deadline = time.monotonic() + preflight.PAGE_PROBE_TIMEOUT + 3.0
+        for worker in workers:
+            worker.join(max(0.0, deadline - time.monotonic()))
+        checks = []
+        for check_id, _call in jobs:
+            checks.append(
+                results.get(check_id)
+                or {
+                    "id": check_id,
+                    "status": "fail",
+                    "reason": "timeout",
+                    "detail": "preflight timeout",
+                }
+            )
+        return preflight.resolve_report(checks)
+
+    def _probe_live_globalexam_page(self):
+        """Probe the engine's live page on its event loop; no second browser."""
+        bot = self.bot
+        page = getattr(bot, "page", None)
+        loop = getattr(bot, "loop", None)
+        if (
+            not getattr(bot, "browser_ready", False)
+            or page is None
+            or loop is None
+            or not loop.is_running()
+        ):
+            return {"not_ready": True, "url": "", "reachable": False}
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                preflight.probe_globalexam_page(page), loop
+            )
+            return future.result(timeout=preflight.PAGE_PROBE_TIMEOUT + 2.0)
+        except Exception as exc:
+            config.emit(f"[PREFLIGHT] GlobalExam page probe failed: {exc}")
+            return {"url": "", "reachable": False}
+
+    def _preflight_ago(self, report):
+        checks = report.get("checks") or []
+        licence = next(
+            (item for item in checks if item.get("id") == "licence"), {}
+        ) or {}
+        try:
+            seconds = max(0.0, float(licence.get("age_seconds")))
+        except (TypeError, ValueError):
+            seconds = 0.0
+        return ui.format_duration(seconds)
+
+    def _preflight_detail_text(self, check):
+        check_id = str(check.get("id") or "")
+        reason = str(check.get("reason") or "unknown")
+        fallback = {
+            "licence": "preflight.detail.licence.invalid",
+            "browser": "preflight.detail.browser.launch_failed",
+            "globalexam": "preflight.detail.globalexam.unreachable",
+        }.get(check_id, "preflight.hint.generic")
+        key = self._preflight_key("preflight.detail", check_id, reason, fallback)
+        return self._tr(key, ago=self._preflight_ago({"checks": [check]}))
+
+    def _preflight_hint_text(self, check):
+        check_id = str(check.get("id") or "")
+        reason = str(check.get("reason") or "unknown")
+        aliases = {
+            ("licence", "offline_grace_expired"): "preflight.hint.licence.offline",
+            ("licence", "offline_no_cache"): "preflight.hint.licence.offline",
+            ("browser", "launch_timeout"): "preflight.hint.browser.launch_failed",
+        }
+        key = aliases.get((check_id, reason)) or self._preflight_key(
+            "preflight.hint", check_id, reason, "preflight.hint.generic"
+        )
+        return self._tr(key)
+
+    def _preflight_key(self, base, check_id, reason, fallback):
+        for key in (f"{base}.{check_id}.{reason}", fallback):
+            if key in i18n.CATALOG.get("en", {}):
+                return key
+        return "preflight.hint.generic"
+
+    def _apply_preflight_licence(self, report):
+        licence = next(
+            (
+                item
+                for item in (report.get("checks") or [])
+                if item.get("id") == "licence"
+            ),
+            None,
+        )
+        data = report.get("licence")
+        if isinstance(data, dict) and data:
+            self.license_data = {
+                **getattr(self, "license_data", {}),
+                **data,
+            }
+            self._refresh_licence_plan()
+        if not licence:
+            return
+        status = licence.get("status")
+        reason = str(licence.get("reason") or "")
+        self._licence_offline = status == "warn"
+        if status in ("ok", "warn"):
+            self._licence_invalid = False
+            try:
+                self.set_badge("LIC", "warn" if status == "warn" else "ok", "OFFLINE" if status == "warn" else "OK")
+            except Exception:
+                pass
+        elif reason in ("blocked", "expired"):
+            self._licence_invalid = True
+            try:
+                self.set_badge("LIC", "error", reason.upper())
+            except Exception:
+                pass
+
+    def _preflight_finished(self, generation, report):
+        if self._closed or generation != getattr(self, "_preflight_generation", 0):
+            return
+        self._preflight_running = False
+        self._preflight_report = report
+        self._apply_preflight_licence(report)
+        self._show_preflight_report(report)
+        try:
+            self._preflight_retry_btn.configure(state="normal")
+        except (tk.TclError, AttributeError):
+            pass
+        if report.get("ok"):
+            if report.get("offline"):
+                ago = self._preflight_ago(report)
+                self.append_log(self._tr("preflight.log.offline", ago=ago))
+                self.update_status(
+                    self._tr("preflight.detail.licence.offline_grace", ago=ago)
+                )
+            else:
+                self.append_log(self._tr("preflight.log.passed"))
+            try:
+                self.after(700, lambda: self._complete_preflight_start(generation))
+            except tk.TclError:
+                self._complete_preflight_start(generation)
+            return
+        details = []
+        for check in report.get("checks") or []:
+            if check.get("status") in ("ok", "warn"):
+                continue
+            name = self._tr("preflight.check." + str(check.get("id")))
+            text = f"{name}: {check.get('reason') or 'unknown'}"
+            raw = str(check.get("detail") or "").strip()
+            if raw:
+                text += f" ({raw})"
+            details.append(text)
+        self.append_log(self._tr("preflight.log.failed", details="; ".join(details)))
+
+    def _show_preflight_report(self, report):
+        if self._closed or self._preflight_window is None:
+            return
+        checks = {
+            item.get("id"): item for item in (report.get("checks") or [])
+        }
+        color_roles = {
+            "ok": "success",
+            "warn": "warn",
+            "fail": "danger",
+            "unknown": "muted",
+        }
+        for check_id in preflight.PREFLIGHT_IDS:
+            row = self._preflight_rows.get(check_id)
+            if not row:
+                continue
+            check = checks.get(check_id) or {
+                "id": check_id,
+                "status": "unknown",
+                "reason": "unexpected",
+                "detail": "",
+            }
+            status = str(check.get("status") or "unknown")
+            color = ui.text_color(color_roles.get(status, "muted"), self.appearance)
+            hint = self._preflight_hint_text(check) if status == "fail" else ""
+            try:
+                row["status"].configure(
+                    text=self._tr("preflight.status." + status), text_color=color
+                )
+                row["detail"].configure(text=self._preflight_detail_text(check))
+                if hint:
+                    row["hint"].configure(text=hint)
+                    if not row["hint"].winfo_manager():
+                        row["hint"].pack(fill="x", padx=14, pady=(0, 9))
+                elif row["hint"].winfo_manager():
+                    row["hint"].pack_forget()
+            except tk.TclError:
+                pass
+        passed = bool(report.get("ok"))
+        try:
+            self._preflight_status_lbl.configure(
+                text=self._tr("preflight.passed" if passed else "preflight.failed"),
+                text_color=ui.text_color("success" if passed else "danger", self.appearance),
+            )
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _complete_preflight_start(self, generation):
+        if self._closed or generation != getattr(self, "_preflight_generation", 0):
+            return
+        report = getattr(self, "_preflight_report", {}) or {}
+        if not report.get("ok") or getattr(self, "_preflight_running", False):
+            return
+        self._close_preflight_window()
+        self._start_batch_now()
+
+    def _retry_preflight(self):
+        if self._closed or getattr(self, "_preflight_running", False):
+            return
+        if getattr(self, "_preflight_window", None) is None:
+            return
+        self._preflight_generation = getattr(self, "_preflight_generation", 0) + 1
+        generation = self._preflight_generation
+        self._preflight_running = True
+        self._preflight_report = {}
+        self._set_preflight_running_ui()
+        self.append_log(self._tr("preflight.log.running"))
+        self._launch_preflight_worker(generation)
+
+    def _start_batch_now(self):
+        """Start the queue after the preflight checks have passed."""
+        if self.bot.running:
             return
         self._start_when_ready = False
         self.bot.running = True
@@ -5609,8 +6061,18 @@ class GlobalExamDashboard(ctk.CTk):
                                 **license_data,
                             }
                             schedule_ui(self, self._refresh_licence_plan)
+                        try:
+                            preflight.save_licence_cache(
+                                license_data or getattr(self, "license_data", {})
+                            )
+                        except Exception:
+                            pass
                         self.set_badge("NET", "ok", "ONLINE")
                     elif status in ("invalid", "blocked", "expired"):
+                        try:
+                            preflight.clear_licence_cache()
+                        except Exception:
+                            pass
                         self.set_badge("NET", "error", "AUTH")
                         message = (
                             i18n.t("auth." + status)

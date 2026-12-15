@@ -813,6 +813,10 @@ def test_start_bot_clears_engine_failure_before_resuming(monkeypatch):
         _paused_error = {"reason": "validation", "slide": 2}
         _saved_engine_error = {"message": "boom"}
         _clear_engine_failure = app.GlobalExamDashboard._clear_engine_failure
+        _start_batch_now = app.GlobalExamDashboard._start_batch_now
+
+        def _begin_preflight(self):
+            self._start_batch_now()
 
         def __init__(self):
             self.bot = FakeBot()
@@ -852,6 +856,93 @@ def test_start_bot_clears_engine_failure_before_resuming(monkeypatch):
     assert dashboard._paused_error is None
     assert cleared == [True]
     assert dashboard.refreshed >= 1
+
+
+def test_preflight_failure_keeps_the_batch_stopped():
+    class FakeBot:
+        running = False
+        browser_ready = True
+
+    class FakeDashboard:
+        _closed = False
+        _preflight_window = None
+        _preflight_running = True
+        _preflight_generation = 4
+        _preflight_report = {}
+        license_data = {}
+
+        def __init__(self):
+            self.bot = FakeBot()
+            self.logs = []
+            self.statuses = []
+            self.started = 0
+            self.after_calls = []
+            self.badges = []
+
+        def _tr(self, key, **kwargs):
+            return app.i18n.t(key, **kwargs)
+
+        def append_log(self, message):
+            self.logs.append(message)
+
+        def update_status(self, message):
+            self.statuses.append(message)
+
+        def set_badge(self, *args):
+            self.badges.append(args)
+
+        def _refresh_licence_plan(self):
+            pass
+
+        def after(self, delay, callback):
+            self.after_calls.append(callback)
+
+        def _start_batch_now(self):
+            self.started += 1
+            self.bot.running = True
+
+    dashboard = FakeDashboard()
+    for name in (
+        "_preflight_finished",
+        "_preflight_ago",
+        "_preflight_detail_text",
+        "_preflight_hint_text",
+        "_preflight_key",
+        "_apply_preflight_licence",
+        "_show_preflight_report",
+        "_complete_preflight_start",
+        "_close_preflight_window",
+    ):
+        setattr(dashboard, name, types.MethodType(getattr(app.GlobalExamDashboard, name), dashboard))
+
+    failed_report = app.preflight.resolve_report(
+        [
+            {"id": "licence", "status": "fail", "reason": "blocked", "detail": "x"},
+            {"id": "browser", "status": "ok", "reason": "ready"},
+            {"id": "globalexam", "status": "ok", "reason": "signed_in"},
+        ]
+    )
+    app.GlobalExamDashboard._preflight_finished(dashboard, 4, failed_report)
+
+    assert dashboard.started == 0
+    assert dashboard.after_calls == []
+    assert dashboard._preflight_running is False
+    assert any("Batch blocked" in line for line in dashboard.logs)
+    assert dashboard.badges[-1][0] == "LIC"
+
+    ok_report = app.preflight.resolve_report(
+        [
+            {"id": "licence", "status": "ok", "reason": "valid"},
+            {"id": "browser", "status": "ok", "reason": "ready"},
+            {"id": "globalexam", "status": "ok", "reason": "signed_in"},
+        ]
+    )
+    app.GlobalExamDashboard._preflight_finished(dashboard, 4, ok_report)
+    assert dashboard.started == 0  # waits for the short result display
+    assert len(dashboard.after_calls) == 1
+    dashboard.after_calls[0]()
+    assert dashboard.started == 1
+    assert dashboard.bot.running is True
 
 
 class FakeUpdateButton:

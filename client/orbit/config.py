@@ -191,6 +191,8 @@ LEGACY_HISTORY_PATH = os.path.join(DATA_DIR, "history.json")
 # Written when the engine stops on an unexpected error, so a later support
 # bundle still contains the failure after the window or the app is restarted.
 ENGINE_ERROR_PATH = os.path.join(DATA_DIR, "engine_error.json")
+# Last good licence check, used only for the 12-hour offline grace.
+LICENCE_CACHE_PATH = os.path.join(DATA_DIR, "licence_cache.json")
 # Held while one OrbitAutoPilot copy (or its 24-7 supervisor) runs.
 INSTANCE_LOCK_PATH = os.path.join(DATA_DIR, "instance.lock")
 # Learned selector fallbacks and page-change reports.
