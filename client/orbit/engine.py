@@ -14,12 +14,14 @@ import subprocess
 import tempfile
 import time
 import traceback
+import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
 from . import i18n
+from . import progress
 from . import resolver
 from . import state as orbit_state
 from .config import (
@@ -1084,6 +1086,8 @@ class BotController:
         self.last_result_url = None
         self.completed_activities = 0
         self.batch_target = 0
+        self.batch_id = ""
+        self.restart_count = 0
 
         # Exact-slide resume: the last question seen in the current activity.
         # ``resume_question`` is the slide the next launch should reopen.
@@ -1241,6 +1245,8 @@ class BotController:
             "score_total": max(0, int(self.score_total or 0)),
             "score_available": bool(self.score_available),
             "elapsed_seconds": elapsed,
+            "batch_id": self.batch_id,
+            "restarts": max(0, int(self.restart_count or 0)),
         }
 
     def _emit_progress(self, state=None, total_q=None, force=False):
@@ -1260,6 +1266,8 @@ class BotController:
                 "correct",
                 "score_total",
                 "score_available",
+                "batch_id",
+                "restarts",
             )
         )
         if not force and signature == self._last_progress_signature:
@@ -1313,6 +1321,7 @@ class BotController:
             # still names the slide that was just answered.
             question=max(self.current_question, self.resume_question),
             part_id=self.current_part_id,
+            batch_id=self.batch_id,
         )
 
     def should_fast_forward(self, q_num):
@@ -2514,6 +2523,7 @@ class BotController:
                     self.recovering = True
                     self.resume_after_reconnect = was_running
                     restarts += 1
+                    self.restart_count = restarts
                     if restarts > ENGINE_MAX_RESTARTS:
                         self.log(
                             i18n.t(
@@ -2590,6 +2600,7 @@ class BotController:
                 self.last_result_url = saved_batch["last_result"] or None
                 self.resume_question = saved_batch.get("question") or 0
                 self.current_part_id = saved_batch.get("part_id")
+                self.batch_id = saved_batch.get("batch_id") or ""
                 if not self.resume_url:
                     self.resume_url = saved_batch["url"] or None
 
@@ -2641,6 +2652,7 @@ class BotController:
                     if not self.resume_url:
                         self.resume_url = saved["url"] or None
                     self.resume_question = saved.get("question") or 0
+                    self.batch_id = saved.get("batch_id") or self.batch_id or uuid.uuid4().hex
                     self.log(
                         i18n.t(
                             "engine.resume_continue",
@@ -2655,10 +2667,16 @@ class BotController:
                     self.resume_question = 0
                     self.current_question = 0
                     self.current_part_id = None
-                    orbit_state.save_batch(BATCH_STATE_PATH, target_total, 0)
+                    self.batch_id = uuid.uuid4().hex
+                    orbit_state.save_batch(
+                        BATCH_STATE_PATH, target_total, 0, batch_id=self.batch_id
+                    )
+                if not self.batch_id:
+                    self.batch_id = uuid.uuid4().hex
                 self.resume_slide_attempts = 0
                 self.batch_target = target_total
                 self.completed_activities = completed_activities
+                self.restart_count = 0
                 self.answers_given = 0
                 self.score_correct = 0
                 self.score_total = 0
@@ -2719,6 +2737,7 @@ class BotController:
                                 completed_activities,
                                 url=self.resume_url or "",
                                 last_result=current_url,
+                                batch_id=self.batch_id,
                             )
                         # The saved slide belongs to the activity that just ended;
                         # carrying it into the next one made the engine skip slides.
@@ -2761,6 +2780,20 @@ class BotController:
                                     "target": target_total,
                                     "minutes": self.time_per_activity_mins,
                                     "accuracy": self.target_accuracy,
+                                    "answers": max(0, int(self.answers_given or 0)),
+                                    "score": progress.score_percentage(
+                                        self.score_correct,
+                                        self.score_total,
+                                        self.score_available,
+                                    ),
+                                    "duration": (
+                                        max(0, int(time.monotonic() - self._progress_started_at))
+                                        if self._progress_started_at is not None
+                                        else 0
+                                    ),
+                                    "restarts": max(0, int(self.restart_count or 0)),
+                                    "batch_id": self.batch_id,
+                                    "activity": self._activity_name(),
                                 },
                             )
                             self.running = False

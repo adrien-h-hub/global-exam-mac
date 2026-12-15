@@ -197,7 +197,7 @@ def load_batch(path):
     if target < 1 or completed < 0 or completed >= target:
         return None
     question = _clamp_int(raw.get("question"), 0, 0, MAX_QUESTION)
-    return {
+    result = {
         "target": target,
         "completed": completed,
         "url": _safe_resume_url(raw.get("url")),
@@ -205,9 +205,15 @@ def load_batch(path):
         "question": question,
         "part_id": _safe_part_id(raw.get("part_id")),
     }
+    batch_id = str(raw.get("batch_id") or "").strip()
+    if batch_id:
+        result["batch_id"] = batch_id[:64]
+    return result
 
 
-def save_batch(path, target, completed, url="", last_result="", question=0, part_id=None):
+def save_batch(
+    path, target, completed, url="", last_result="", question=0, part_id=None, batch_id=""
+):
     """Remember activity progress and the exact slide needed to continue it."""
     try:
         target = int(target)
@@ -217,18 +223,19 @@ def save_batch(path, target, completed, url="", last_result="", question=0, part
     if target < 1 or completed < 0 or completed >= target:
         return False
     question = _clamp_int(question, 0, 0, MAX_QUESTION)
-    return _atomic_write(
-        path,
-        {
-            "format": 2,
-            "target": target,
-            "completed": completed,
-            "url": _safe_resume_url(url),
-            "last_result": _safe_resume_url(last_result),
-            "question": question,
-            "part_id": _safe_part_id(part_id),
-        },
-    )
+    payload = {
+        "format": 2,
+        "target": target,
+        "completed": completed,
+        "url": _safe_resume_url(url),
+        "last_result": _safe_resume_url(last_result),
+        "question": question,
+        "part_id": _safe_part_id(part_id),
+    }
+    batch_id = str(batch_id or "").strip()
+    if batch_id:
+        payload["batch_id"] = batch_id[:64]
+    return _atomic_write(path, payload)
 
 
 def clear_batch(path):

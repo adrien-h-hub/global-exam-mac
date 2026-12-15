@@ -1456,6 +1456,7 @@ class GlobalExamDashboard(ctk.CTk):
         self._static_texts = []
         self._updating_controls = False
         self._batch_paused_recorded = False
+        self._licence_invalid = False
         self._history_window = None
         self._setup_window = None
         self._prefs_window = None
@@ -3490,13 +3491,57 @@ class GlobalExamDashboard(ctk.CTk):
         self.append_log(f"[UPDATE] Source: {value or 'default'}")
 
     # -- batch history ---------------------------------------------------
+    def _licence_state(self):
+        if getattr(self, "_licence_invalid", False):
+            return "invalid"
+        return "valid" if getattr(self.bot, "authorized_email", "") else "unknown"
+
+    def _record_batch_history(self, status, payload=None):
+        """Write one small history line for a finished or stopped batch."""
+        payload = payload or {}
+        bot = self.bot
+        duration = payload.get("duration")
+        if duration is None:
+            started = getattr(bot, "_progress_started_at", None)
+            duration = max(0, int(time.monotonic() - started)) if started else 0
+        score = payload.get("score")
+        if score is None:
+            score = progress.score_percentage(
+                getattr(bot, "score_correct", 0),
+                getattr(bot, "score_total", 0),
+                getattr(bot, "score_available", False),
+            )
+        activity = payload.get("activity")
+        if not activity:
+            try:
+                activity = bot._activity_name()
+            except Exception:
+                activity = ""
+        history.record_batch(
+            config.HISTORY_PATH,
+            target=payload.get("target", getattr(bot, "target_activities", 0)),
+            completed=payload.get("completed", getattr(bot, "completed_activities", 0)),
+            minutes=payload.get("minutes", getattr(bot, "time_per_activity_mins", 15)),
+            accuracy=payload.get("accuracy", getattr(bot, "target_accuracy", 85)),
+            status=status,
+            answers=payload.get("answers", getattr(bot, "answers_given", 0)),
+            score=score,
+            duration=duration,
+            restarts=payload.get("restarts", getattr(bot, "restart_count", 0)),
+            licence_state=payload.get("licence_state", self._licence_state()),
+            batch_id=payload.get("batch_id", getattr(bot, "batch_id", "")),
+            activity=activity,
+        )
+
     def open_history(self):
         window, close, container, footer, colors = self._open_dialog(
-            "_history_window", "history", 740, 540, 620, 440
+            "_history_window", "history", 800, 680, 640, 540
         )
         if window is None:
             self._refresh_history_window()
             return
+        self._history_colors = colors
+        self._history_series = []
         self._history_summary_lbl = ctk.CTkLabel(
             container,
             text="",
@@ -3504,9 +3549,70 @@ class GlobalExamDashboard(ctk.CTk):
             font=_font("body", 9),
             anchor="w",
             justify="left",
-            wraplength=660,
+            wraplength=700,
         )
-        self._history_summary_lbl.pack(anchor="w", pady=(0, 10))
+        self._history_summary_lbl.pack(anchor="w", pady=(0, 4))
+
+        totals_row = ctk.CTkFrame(container, fg_color="transparent")
+        totals_row.pack(fill="x", pady=(0, 8))
+        self._history_today_lbl = ctk.CTkLabel(
+            totals_row,
+            text="",
+            text_color=colors["text"],
+            font=_font("body", 9, "bold"),
+            anchor="w",
+        )
+        self._history_today_lbl.pack(side="left")
+        self._history_week_lbl = ctk.CTkLabel(
+            totals_row,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="e",
+        )
+        self._history_week_lbl.pack(side="right")
+
+        charts = ctk.CTkFrame(container, fg_color="transparent")
+        charts.pack(fill="x", pady=(0, 8))
+        chart_specs = (
+            ("_history_time_canvas", "history.time_chart"),
+            ("_history_score_canvas", "history.score_chart"),
+        )
+        for index, (attribute, title_key) in enumerate(chart_specs):
+            card = ctk.CTkFrame(
+                charts,
+                corner_radius=12,
+                border_width=1,
+                border_color=colors["line"],
+                fg_color=colors["surface"],
+            )
+            card.pack(
+                side="left",
+                fill="both",
+                expand=True,
+                padx=(0, 6) if index == 0 else (6, 0),
+            )
+            title = ctk.CTkLabel(
+                card,
+                text=self._tr(title_key),
+                text_color=colors["muted"],
+                font=_font("mono", 8, "bold"),
+                anchor="w",
+            )
+            title.pack(anchor="w", padx=10, pady=(8, 0))
+            canvas_factory = getattr(self, "_history_canvas", None)
+            canvas = (
+                canvas_factory(card, colors)
+                if callable(canvas_factory)
+                else ctk.CTkFrame(card, fg_color=colors["log_bg"], height=110)
+            )
+            canvas.pack(fill="both", expand=True, padx=8, pady=(4, 8))
+            try:
+                canvas.bind("<Configure>", lambda event: self._draw_history_charts())
+            except (tk.TclError, AttributeError):
+                pass
+            setattr(self, attribute, canvas)
+
         self._history_box = ctk.CTkTextbox(
             container,
             corner_radius=ui.LOG_RADIUS,
@@ -3548,34 +3654,177 @@ class GlobalExamDashboard(ctk.CTk):
         self._fit_dialog_footer(footer, actions, action_buttons, close_button)
         self._refresh_history_window()
 
+    def _history_canvas(self, parent, colors):
+        """Use a Tk canvas when available, with a quiet frame fallback for tests."""
+        try:
+            canvas = tk.Canvas(
+                parent,
+                background=colors["log_bg"],
+                highlightthickness=0,
+                borderwidth=0,
+                height=110,
+            )
+            if not hasattr(canvas, "create_line"):
+                raise AttributeError("canvas unavailable")
+            return canvas
+        except (tk.TclError, AttributeError, TypeError):
+            return ctk.CTkFrame(parent, fg_color=colors["log_bg"], height=110)
+
+    def _draw_history_charts(self):
+        """Paint the two small charts with Tk canvas primitives."""
+        series = getattr(self, "_history_series", [])
+        colors = getattr(self, "_history_colors", None)
+        if colors is None:
+            return
+        for attribute, kind in (
+            ("_history_time_canvas", "time"),
+            ("_history_score_canvas", "score"),
+        ):
+            canvas = getattr(self, attribute, None)
+            if canvas is None or not hasattr(canvas, "create_line"):
+                continue
+            try:
+                width = int(canvas.winfo_width())
+                height = int(canvas.winfo_height())
+                if width <= 1:
+                    width = int(canvas.cget("width") or 320)
+                if height <= 1:
+                    height = 110
+                canvas.delete("all")
+                plot_h = max(20, height - 16)
+                for fraction in (0.25, 0.5, 0.75):
+                    y = plot_h * fraction
+                    canvas.create_line(
+                        0, y, width, y, fill=colors["line"], dash=(2, 4)
+                    )
+                if kind == "time":
+                    values = [entry["seconds"] / 60 for entry in series]
+                    rects = history.bar_rects(values, width, plot_h, gap=3)
+                    for rect in rects:
+                        if rect is None:
+                            continue
+                        x0, y0, x1, y1 = rect
+                        canvas.create_rectangle(
+                            x0, y0, x1, y1, fill=colors["accent"], outline=""
+                        )
+                    if not any(value > 0 for value in values):
+                        canvas.create_text(
+                            width / 2,
+                            plot_h / 2,
+                            text=self._tr("history.no_time"),
+                            fill=colors["muted"],
+                            font=("TkDefaultFont", 8),
+                        )
+                else:
+                    values = [entry["score"] for entry in series]
+                    points = history.chart_points(values, width, plot_h, padding=8)
+                    for index in range(1, len(points)):
+                        start, end = points[index - 1], points[index]
+                        if start is None or end is None:
+                            continue
+                        canvas.create_line(
+                            start[0], start[1], end[0], end[1],
+                            fill=colors["sky"], width=2,
+                        )
+                    for point in points:
+                        if point is None:
+                            continue
+                        canvas.create_oval(
+                            point[0] - 2, point[1] - 2, point[0] + 2, point[1] + 2,
+                            fill=colors["sky"], outline="",
+                        )
+                    if not any(value is not None for value in values):
+                        canvas.create_text(
+                            width / 2,
+                            plot_h / 2,
+                            text=self._tr("history.no_scores"),
+                            fill=colors["muted"],
+                            font=("TkDefaultFont", 8),
+                        )
+                if series:
+                    step = max(1, len(series) // 4)
+                    for index, entry in enumerate(series):
+                        if index % step and index != len(series) - 1:
+                            continue
+                        x = (index + 0.5) * width / len(series)
+                        canvas.create_text(
+                            x,
+                            height - 1,
+                            text=entry["date"].strftime("%d/%m"),
+                            anchor="s",
+                            fill=colors["muted"],
+                            font=("TkDefaultFont", 7),
+                        )
+            except (tk.TclError, AttributeError, TypeError, ValueError):
+                continue
+
+    def _history_entries(self):
+        """Load the JSONL history, migrating the old JSON list once."""
+        entries = history.load_entries(config.HISTORY_PATH)
+        if entries:
+            return entries
+        legacy_path = getattr(config, "LEGACY_HISTORY_PATH", "")
+        legacy = history.load_entries(legacy_path) if legacy_path else []
+        if not legacy:
+            return []
+        for entry in reversed(legacy):
+            history.record_entry(config.HISTORY_PATH, entry)
+        return history.load_entries(config.HISTORY_PATH) or legacy
+
     def _refresh_history_window(self):
         if self._history_window is None or not self._history_window.winfo_exists():
             return
-        records = history.load_history(config.HISTORY_PATH)
-        totals = history.summary(records)
+        loader = getattr(self, "_history_entries", None)
+        entries = loader() if callable(loader) else history.load_entries(config.HISTORY_PATH)
+        totals = history.totals(entries)
+        series = history.daily_series(entries, 14)
+        self._history_series = series
         try:
+            old_totals = history.summary(entries)
             self._history_summary_lbl.configure(
                 text=self._tr(
                     "history.summary",
-                    batches=totals["batches"],
-                    activities=totals["activities"],
-                    minutes=totals["minutes"],
+                    batches=old_totals["batches"],
+                    activities=old_totals["activities"],
+                    minutes=old_totals["minutes"],
                 )
             )
-            if not records:
+            self._history_today_lbl.configure(
+                text=self._tr(
+                    "history.summary_today",
+                    batches=totals["today"]["batches"],
+                    answers=totals["today"]["answers"],
+                    duration=ui.format_duration(totals["today"]["seconds"]),
+                )
+            )
+            self._history_week_lbl.configure(
+                text=self._tr(
+                    "history.summary_week",
+                    batches=totals["week"]["batches"],
+                    answers=totals["week"]["answers"],
+                    duration=ui.format_duration(totals["week"]["seconds"]),
+                )
+            )
+            rows = history.recent_entries(entries, 20)
+            if not rows:
                 text = self._tr("history.empty")
             else:
                 lines = []
-                for record in records:
+                for record in rows:
                     moment = str(record["finished_at"])[:16].replace("T", " ")
+                    score = (
+                        f"{record['score']}%"
+                        if record["score"] is not None
+                        else self._tr("history.no_score")
+                    )
                     lines.append(
                         self._tr(
-                            "history.row",
+                            "history.row2",
                             date=moment,
-                            completed=record["completed"],
-                            target=record["target"],
-                            minutes=record["minutes"],
-                            accuracy=record["accuracy"],
+                            activities=record["activities"],
+                            answers=record["answers"],
+                            duration=ui.format_duration(record["duration"]),
+                            score=score,
                             status=self._tr("history.status." + record["status"]),
                         )
                     )
@@ -3584,11 +3833,15 @@ class GlobalExamDashboard(ctk.CTk):
             self._history_box.delete("1.0", "end")
             self._history_box.insert("1.0", text)
             self._history_box.configure(state="disabled")
+            draw = getattr(self, "_draw_history_charts", None)
+            if callable(draw):
+                draw()
         except (tk.TclError, AttributeError):
             pass
 
     def export_history(self):
-        records = history.load_history(config.HISTORY_PATH)
+        loader = getattr(self, "_history_entries", None)
+        records = loader() if callable(loader) else history.load_entries(config.HISTORY_PATH)
         if not records:
             tk_messagebox.showinfo(self._tr("history.title"), self._tr("history.empty"))
             return
@@ -3620,6 +3873,9 @@ class GlobalExamDashboard(ctk.CTk):
         ):
             return
         history.clear_history(config.HISTORY_PATH)
+        legacy_path = getattr(config, "LEGACY_HISTORY_PATH", "")
+        if legacy_path:
+            history.clear_history(legacy_path)
         self._refresh_history_window()
         self.append_log(f"[HISTORY] {self._tr('history.cleared')}")
 
@@ -3641,14 +3897,18 @@ class GlobalExamDashboard(ctk.CTk):
                     setter(progress.STATE_LICENCE_INVALID)
                 return
             if name == "batch_complete":
-                history.record_batch(
-                    config.HISTORY_PATH,
-                    target=payload.get("target", 0),
-                    completed=payload.get("completed", 0),
-                    minutes=payload.get("minutes", self.bot.time_per_activity_mins),
-                    accuracy=payload.get("accuracy", self.bot.target_accuracy),
-                    status="completed",
-                )
+                recorder = getattr(self, "_record_batch_history", None)
+                if callable(recorder):
+                    recorder("completed", payload)
+                else:
+                    history.record_batch(
+                        config.HISTORY_PATH,
+                        target=payload.get("target", 0),
+                        completed=payload.get("completed", 0),
+                        minutes=payload.get("minutes", self.bot.time_per_activity_mins),
+                        accuracy=payload.get("accuracy", self.bot.target_accuracy),
+                        status="completed",
+                    )
                 self._refresh_history_window()
                 self._paused_error = None
                 self._saved_engine_error = None
@@ -4840,7 +5100,7 @@ class GlobalExamDashboard(ctk.CTk):
         if not self.bot.running and not self._start_when_ready:
             return
         self._start_when_ready = False
-        interrupted = bool(self.bot.running and self.bot.completed_activities > 0)
+        interrupted = bool(self.bot.running and self.bot.target_activities > 0)
         self.bot.running = False
         self.countdown_active = False
         self._paused_error = None
@@ -4851,14 +5111,18 @@ class GlobalExamDashboard(ctk.CTk):
         self.update_status(self._tr("engine.paused"))
         self.append_log("[PAUSED] Bot paused by user.")
         if interrupted and not self._batch_paused_recorded:
-            history.record_batch(
-                config.HISTORY_PATH,
-                target=self.bot.target_activities,
-                completed=self.bot.completed_activities,
-                minutes=self.bot.time_per_activity_mins,
-                accuracy=self.bot.target_accuracy,
-                status="stopped",
-            )
+            recorder = getattr(self, "_record_batch_history", None)
+            if callable(recorder):
+                recorder("stopped")
+            else:
+                history.record_batch(
+                    config.HISTORY_PATH,
+                    target=self.bot.target_activities,
+                    completed=self.bot.completed_activities,
+                    minutes=self.bot.time_per_activity_mins,
+                    accuracy=self.bot.target_accuracy,
+                    status="stopped",
+                )
             self._batch_paused_recorded = True
             self._refresh_history_window()
         self._sync_action_buttons()
@@ -5164,6 +5428,7 @@ class GlobalExamDashboard(ctk.CTk):
 
     def _stop_for_invalid_licence(self):
         """Log why 24-7 mode stops and close with the licence exit code."""
+        self._licence_invalid = True
         setter = getattr(self, "_set_live_progress_state", None)
         if callable(setter):
             setter(progress.STATE_LICENCE_INVALID)
