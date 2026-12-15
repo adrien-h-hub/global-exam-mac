@@ -17,15 +17,62 @@ from . import i18n
 
 APPEARANCES = ("dark", "light")
 
+# Night Orbit type stack. The TTFs live in client/assets/fonts and are
+# registered process-locally at startup; these are the fallbacks if the host
+# refuses the registration.
+BUNDLED_FONT_FILES = (
+    "BricolageGrotesque-Regular.ttf",
+    "BricolageGrotesque-Bold.ttf",
+    "AtkinsonHyperlegible-Regular.ttf",
+    "AtkinsonHyperlegible-Bold.ttf",
+    "JetBrainsMono-Regular.ttf",
+    "JetBrainsMono-Bold.ttf",
+)
+_FONT_CANDIDATES = {
+    "display": (
+        "Bricolage Grotesque",
+        "Helvetica Neue",
+        "Segoe UI",
+        "Arial",
+        "DejaVu Sans",
+    ),
+    "body": (
+        "Atkinson Hyperlegible",
+        "SF Pro Text",
+        "Segoe UI Variable Text",
+        "Segoe UI",
+        "Helvetica Neue",
+        "Arial",
+        "DejaVu Sans",
+    ),
+    "mono": (
+        "JetBrains Mono",
+        "Menlo",
+        "Consolas",
+        "Courier New",
+        "DejaVu Sans Mono",
+    ),
+}
+_FONT_FAMILIES = {role: candidates[0] for role, candidates in _FONT_CANDIDATES.items()}
+
+# Night Orbit corner radii. Rounded cards and pill controls are part of the
+# identity, so screens share one scale instead of picking values locally.
+CARD_RADIUS = 16
+DIALOG_RADIUS = 18
+BUTTON_RADIUS = 10
+INPUT_RADIUS = 10
+NAV_RADIUS = 9
+LOG_RADIUS = 14
+
 # Shared surface tokens so every card, toolbar and empty state has the same
 # depth and border in both appearances. CustomTkinter still owns the controls;
 # these values only describe the containers around them.
+# Night Orbit palette. Dark is the mission-control console; light keeps the
+# same navy/amber/sky hierarchy on a bright daybreak sheet.
 CARD_COLORS = {
-    "dark": {"surface": "#111827", "border": "#1F2937", "muted": "#1E293B"},
-    "light": {"surface": "#FFFFFF", "border": "#E2E8F0", "muted": "#F1F5F9"},
+    "dark": {"surface": "#112130", "border": "#273D4F", "muted": "#0E1C29"},
+    "light": {"surface": "#FFFFFF", "border": "#C9DAE6", "muted": "#E2EEF6"},
 }
-BADGE_DOT = "●"
-
 START_SEQUENCE = "<Command-r>"
 PAUSE_SEQUENCE = "<Command-Shift-p>"
 START_WINDOW = "__start_bot__"
@@ -36,18 +83,18 @@ PAUSE_WINDOW = "__pause_bot__"
 # same semantic roles readable on a light Cocoa window.
 TEXT_COLORS = {
     "dark": {
-        "success": "#34D399",
-        "info": "#60A5FA",
-        "warn": "#FBBF24",
-        "danger": "#F87171",
-        "muted": "#94A3B8",
+        "success": "#5AD6A1",
+        "info": "#66C7EF",
+        "warn": "#F7B955",
+        "danger": "#FF8A7A",
+        "muted": "#9FB3C7",
     },
     "light": {
-        "success": "#047857",
-        "info": "#1D4ED8",
-        "warn": "#B45309",
-        "danger": "#B91C1C",
-        "muted": "#475569",
+        "success": "#0F8A62",
+        "info": "#0E7FAF",
+        "warn": "#A15F00",
+        "danger": "#C84535",
+        "muted": "#4E6579",
     },
 }
 
@@ -55,75 +102,131 @@ TEXT_COLORS = {
 # consistent in both appearances. Text colours are chosen for 4.5:1 contrast.
 BUTTON_COLORS = {
     "dark": {
-        "primary": {"fg_color": "#2563EB", "hover_color": "#1D4ED8", "text_color": "#FFFFFF"},
-        "success": {"fg_color": "#10B981", "hover_color": "#34D399", "text_color": "#052E16"},
-        "danger": {"fg_color": "#B91C1C", "hover_color": "#991B1B", "text_color": "#FFFFFF"},
-        "neutral": {"fg_color": "#4B5563", "hover_color": "#374151", "text_color": "#F9FAFB"},
-        "secondary": {"fg_color": "#334155", "hover_color": "#475569", "text_color": "#F8FAFC"},
-        "secondary_danger": {"fg_color": "#7F1D1D", "hover_color": "#991B1B", "text_color": "#FEE2E2"},
-        "accent": {"fg_color": "#4C9AFF", "hover_color": "#2F80ED", "text_color": "#08131F"},
+        "primary": {"fg_color": "#F7B955", "hover_color": "#FFC978", "text_color": "#2A1B02"},
+        "success": {"fg_color": "#5AD6A1", "hover_color": "#77E3B3", "text_color": "#062117"},
+        "danger": {"fg_color": "#B7463B", "hover_color": "#A63E34", "text_color": "#FFF6F4"},
+        "neutral": {"fg_color": "#EFF6FB", "hover_color": "#D6E4F0", "text_color": "#0B1824"},
+        "secondary": {"fg_color": "#162B3D", "hover_color": "#1D384E", "text_color": "#EFF6FB"},
+        "secondary_danger": {"fg_color": "#321C22", "hover_color": "#43262E", "text_color": "#FFB4AA"},
+        "accent": {"fg_color": "#F7B955", "hover_color": "#FFC978", "text_color": "#2A1B02"},
         "outline": {
             "fg_color": "transparent",
-            "hover_color": "#16212C",
-            "text_color": "#CBD5E1",
-            "border_color": "#334254",
+            "hover_color": "#15283A",
+            "text_color": "#EFF6FB",
+            "border_color": "#3B5D75",
             "border_width": 1,
         },
-        "ghost": {"fg_color": "transparent", "hover_color": "#16212C", "text_color": "#94A3B8"},
+        "ghost": {"fg_color": "transparent", "hover_color": "#15283A", "text_color": "#9FB3C7"},
+        "nav": {"fg_color": "transparent", "hover_color": "#15283A", "text_color": "#9FB3C7"},
+        "nav_active": {"fg_color": "#2B2A22", "hover_color": "#2B2A22", "text_color": "#EFF6FB"},
+        "on_ink": {"fg_color": "#EFF6FB", "hover_color": "#D6E4F0", "text_color": "#0B1824"},
+        "on_ink_outline": {
+            "fg_color": "transparent",
+            "hover_color": "#1D384E",
+            "text_color": "#EFF6FB",
+            "border_color": "#3B5D75",
+            "border_width": 1,
+        },
+        "on_ink_ghost": {"fg_color": "transparent", "hover_color": "#1D384E", "text_color": "#9FB3C7"},
     },
     "light": {
-        "primary": {"fg_color": "#1D4ED8", "hover_color": "#1E40AF", "text_color": "#FFFFFF"},
-        "success": {"fg_color": "#047857", "hover_color": "#065F46", "text_color": "#FFFFFF"},
-        "danger": {"fg_color": "#B91C1C", "hover_color": "#991B1B", "text_color": "#FFFFFF"},
-        "neutral": {"fg_color": "#E5E7EB", "hover_color": "#D1D5DB", "text_color": "#111827"},
-        "secondary": {"fg_color": "#E2E8F0", "hover_color": "#CBD5E1", "text_color": "#0F172A"},
-        "secondary_danger": {"fg_color": "#FEE2E2", "hover_color": "#FECACA", "text_color": "#7F1D1D"},
-        "accent": {"fg_color": "#1570EF", "hover_color": "#175CD3", "text_color": "#FFFFFF"},
+        "primary": {"fg_color": "#E39A2B", "hover_color": "#F0AC42", "text_color": "#2A1B02"},
+        "success": {"fg_color": "#0B7A57", "hover_color": "#096A4B", "text_color": "#FFFFFF"},
+        "danger": {"fg_color": "#C84535", "hover_color": "#B33A2B", "text_color": "#FFFFFF"},
+        "neutral": {"fg_color": "#0B1B29", "hover_color": "#1D3040", "text_color": "#EFF6FB"},
+        "secondary": {"fg_color": "#FFFFFF", "hover_color": "#E2EEF6", "text_color": "#0B1B29"},
+        "secondary_danger": {"fg_color": "#FBE4E0", "hover_color": "#F4CCC5", "text_color": "#9B2E22"},
+        "accent": {"fg_color": "#E39A2B", "hover_color": "#F0AC42", "text_color": "#2A1B02"},
         "outline": {
             "fg_color": "transparent",
-            "hover_color": "#F5F7FA",
-            "text_color": "#344054",
-            "border_color": "#D0D5DD",
+            "hover_color": "#E2EEF6",
+            "text_color": "#0B1B29",
+            "border_color": "#9BB6CA",
             "border_width": 1,
         },
-        "ghost": {"fg_color": "transparent", "hover_color": "#F5F7FA", "text_color": "#667085"},
+        "ghost": {"fg_color": "transparent", "hover_color": "#E2EEF6", "text_color": "#4E6579"},
+        "nav": {"fg_color": "transparent", "hover_color": "#DCEAF4", "text_color": "#4E6579"},
+        "nav_active": {"fg_color": "#F5E7C6", "hover_color": "#F5E7C6", "text_color": "#201500"},
+        "on_ink": {"fg_color": "#0B1B29", "hover_color": "#1D3040", "text_color": "#EFF6FB"},
+        "on_ink_outline": {
+            "fg_color": "transparent",
+            "hover_color": "#1D384E",
+            "text_color": "#EFF6FB",
+            "border_color": "#3B5D75",
+            "border_width": 1,
+        },
+        "on_ink_ghost": {"fg_color": "transparent", "hover_color": "#1D384E", "text_color": "#9FB3C7"},
     },
 }
 
-# Dashboard surface tokens. The window is one calm surface; cards sit on it with
-# a hairline border, one blue accent and semantic green/amber/red for state only.
+# Dashboard surface tokens. Light is the Flight Deck paper sheet; dark keeps
+# the same ink/orange hierarchy with a dark paper base.
 DASHBOARD_COLORS = {
     "light": {
-        "bg": "#FFFFFF",
+        "bg": "#F2F7FB",
+        "rail": "#E7F0F7",
         "surface": "#FFFFFF",
-        "text": "#101828",
-        "muted": "#667085",
-        "faint": "#98A2B3",
-        "line": "#EAECF0",
-        "track": "#EEF1F5",
-        "accent": "#1570EF",
-        "accent_press": "#175CD3",
-        "accent_text": "#FFFFFF",
-        "ok": "#12B76A",
-        "warn": "#F79009",
-        "danger": "#B42318",
-        "soft": "#F9FAFB",
+        "surface_2": "#E2EEF6",
+        "panel": "#FFFFFF",
+        "paper": "#F2F7FB",
+        "ink": "#0B1824",
+        "text": "#0B1B29",
+        "muted": "#4E6579",
+        "faint": "#5B7287",
+        "line": "#C9DAE6",
+        "line_soft": "#DFEAF2",
+        "border_strong": "#9BB6CA",
+        "track": "#D9E5EE",
+        "accent": "#E39A2B",
+        "accent_press": "#F0AC42",
+        "accent_text": "#2A1B02",
+        "ok": "#0F8A62",
+        "warn": "#A15F00",
+        "danger": "#C84535",
+        "soft": "#E2EEF6",
+        "blue": "#0E7FAF",
+        "sky": "#0E7FAF",
+        "on_ink": "#EFF6FB",
+        "on_ink_muted": "#9FB3C7",
+        "panel_danger": "#C84535",
+        "panel_accent": "#0E7FAF",
+        "log_bg": "#0B1824",
+        "log_text": "#C4D4E3",
+        "scrollbar": "#31516B",
+        "nav_active": "#F5E7C6",
     },
     "dark": {
-        "bg": "#0F1720",
-        "surface": "#0F1720",
-        "text": "#E7EDF3",
-        "muted": "#94A3B8",
-        "faint": "#64748B",
-        "line": "#1E2A36",
-        "track": "#1B2733",
-        "accent": "#4C9AFF",
-        "accent_press": "#2F80ED",
-        "accent_text": "#08131F",
-        "ok": "#3DD68C",
-        "warn": "#F5B544",
-        "danger": "#F97066",
-        "soft": "#131D27",
+        "bg": "#08111A",
+        "rail": "#0C1823",
+        "surface": "#112130",
+        "surface_2": "#0E1C29",
+        "panel": "#112130",
+        "paper": "#08111A",
+        "ink": "#08111A",
+        "text": "#EFF6FB",
+        "muted": "#9FB3C7",
+        "faint": "#7E95AC",
+        "line": "#273D4F",
+        "line_soft": "#1B2F3F",
+        "border_strong": "#2E4C63",
+        "track": "#152A3B",
+        "accent": "#F7B955",
+        "accent_press": "#FFC978",
+        "accent_text": "#2A1B02",
+        "ok": "#5AD6A1",
+        "warn": "#F7B955",
+        "danger": "#FF8A7A",
+        "soft": "#15283A",
+        "blue": "#66C7EF",
+        "sky": "#66C7EF",
+        "on_ink": "#EFF6FB",
+        "on_ink_muted": "#9FB3C7",
+        "panel_danger": "#FF8A7A",
+        "panel_accent": "#66C7EF",
+        "log_bg": "#0E1C29",
+        "log_text": "#B6C7D8",
+        "scrollbar": "#31516B",
+        "nav_active": "#2B2A22",
     },
 }
 
@@ -131,18 +234,18 @@ DASHBOARD_COLORS = {
 # border colours so the whole badge can be restyled from one lookup.
 BADGE_STATES = {
     "dark": {
-        "ok": {"dot": "#34D399", "text": "#6EE7B7", "background": "#064E3B", "border": "#065F46"},
-        "warn": {"dot": "#FBBF24", "text": "#FCD34D", "background": "#4A2E05", "border": "#78350F"},
-        "error": {"dot": "#F87171", "text": "#FCA5A5", "background": "#4C1D1D", "border": "#7F1D1D"},
-        "idle": {"dot": "#94A3B8", "text": "#CBD5E1", "background": "#1E293B", "border": "#334155"},
-        "busy": {"dot": "#60A5FA", "text": "#93C5FD", "background": "#172554", "border": "#1E3A8A"},
+        "ok": {"dot": "#5AD6A1", "text": "#B8F2DA", "background": "#102C28", "border": "#1E554A"},
+        "warn": {"dot": "#F7B955", "text": "#FFD89A", "background": "#3A2B12", "border": "#6B4D1F"},
+        "error": {"dot": "#FF8A7A", "text": "#FFC1B8", "background": "#3C1D22", "border": "#6D343C"},
+        "idle": {"dot": "#7E95AC", "text": "#C2D2E0", "background": "#162A3A", "border": "#294357"},
+        "busy": {"dot": "#66C7EF", "text": "#BCEBFF", "background": "#102F40", "border": "#20536A"},
     },
     "light": {
-        "ok": {"dot": "#059669", "text": "#065F46", "background": "#ECFDF5", "border": "#A7F3D0"},
-        "warn": {"dot": "#D97706", "text": "#92400E", "background": "#FFFBEB", "border": "#FDE68A"},
-        "error": {"dot": "#DC2626", "text": "#991B1B", "background": "#FEF2F2", "border": "#FECACA"},
-        "idle": {"dot": "#64748B", "text": "#334155", "background": "#F1F5F9", "border": "#CBD5E1"},
-        "busy": {"dot": "#2563EB", "text": "#1E40AF", "background": "#EFF6FF", "border": "#BFDBFE"},
+        "ok": {"dot": "#0F8A62", "text": "#0B6B4D", "background": "#E1F3EC", "border": "#9CD2BE"},
+        "warn": {"dot": "#A15F00", "text": "#7F4A00", "background": "#FBEFD9", "border": "#E4C38A"},
+        "error": {"dot": "#C84535", "text": "#9B2E22", "background": "#FBE4E0", "border": "#E1A69C"},
+        "idle": {"dot": "#60798E", "text": "#3E5468", "background": "#E8F0F6", "border": "#C1D3E0"},
+        "busy": {"dot": "#0E7FAF", "text": "#0A648B", "background": "#E0F1FA", "border": "#9FCBE0"},
     },
 }
 
@@ -441,6 +544,141 @@ def save_window_geometry(path, geometry):
                 pass
         return False
     return True
+
+
+def bundled_font_paths(resolver=None):
+    """Absolute paths of the bundled Flight Deck font files that exist."""
+    if resolver is None:
+        from . import config
+
+        resolver = config.resolve_resource_path
+    paths = []
+    for name in BUNDLED_FONT_FILES:
+        path = resolver(
+            os.path.join("client", "assets", "fonts", name),
+            os.path.join("assets", "fonts", name),
+        )
+        if path:
+            paths.append(path)
+    return paths
+
+
+def _register_mac_font(path):
+    import ctypes
+
+    cf = ctypes.cdll.LoadLibrary(
+        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+    )
+    ct = ctypes.cdll.LoadLibrary(
+        "/System/Library/Frameworks/CoreText.framework/CoreText"
+    )
+    cf.CFURLCreateFromFileSystemRepresentation.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_long,
+        ctypes.c_bool,
+    ]
+    cf.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    ct.CTFontManagerRegisterFontsForURL.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    ct.CTFontManagerRegisterFontsForURL.restype = ctypes.c_bool
+    data = os.fsencode(path)
+    url = cf.CFURLCreateFromFileSystemRepresentation(None, data, len(data), False)
+    if not url:
+        return False
+    try:
+        # Scope 1 is kCTFontManagerScopeProcess: no install, no admin rights.
+        return bool(ct.CTFontManagerRegisterFontsForURL(url, 1, None))
+    finally:
+        cf.CFRelease(url)
+
+
+def _register_windows_font(path):
+    import ctypes
+
+    gdi32 = ctypes.windll.gdi32
+    gdi32.AddFontResourceExW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
+    gdi32.AddFontResourceExW.restype = ctypes.c_int
+    # FR_PRIVATE makes the face visible to this process only.
+    return bool(gdi32.AddFontResourceExW(str(path), 0x10, None))
+
+
+def register_bundled_fonts(paths=None, is_mac=None, is_windows=None):
+    """Register the bundled TTFs for this process; returns the accepted paths."""
+    if is_mac is None:
+        from . import config
+
+        is_mac = config.IS_MAC
+    if is_windows is None:
+        from . import config
+
+        is_windows = config.IS_WINDOWS
+    if paths is None:
+        candidates = bundled_font_paths()
+    elif isinstance(paths, (str, bytes, os.PathLike)):
+        candidates = [paths]
+    else:
+        candidates = list(paths)
+    accepted = []
+    for path in candidates:
+        try:
+            if is_mac:
+                ok = _register_mac_font(os.fspath(path))
+            elif is_windows:
+                ok = _register_windows_font(os.fspath(path))
+            else:
+                ok = False
+        except Exception:
+            ok = False
+        if ok:
+            accepted.append(os.fspath(path))
+    return accepted
+
+
+def configure_font_families(available=None, is_mac=None, is_windows=None):
+    """Pick the first available family in each Flight Deck type role."""
+    global _FONT_FAMILIES
+    if available is None:
+        try:
+            import tkinter.font
+
+            available = tkinter.font.families()
+        except Exception:
+            available = ()
+    if is_mac is None:
+        from . import config
+
+        is_mac = config.IS_MAC
+    if is_windows is None:
+        from . import config
+
+        is_windows = config.IS_WINDOWS
+    lookup = {str(name).strip().lower(): str(name) for name in available or ()}
+    selected = dict(_FONT_FAMILIES)
+    for role, candidates in _FONT_CANDIDATES.items():
+        found = next(
+            (lookup[candidate.lower()] for candidate in candidates if candidate.lower() in lookup),
+            None,
+        )
+        if found:
+            selected[role] = found
+        elif is_mac:
+            selected[role] = "Helvetica Neue" if role != "mono" else "Menlo"
+        elif is_windows:
+            selected[role] = "Segoe UI" if role != "mono" else "Consolas"
+        else:
+            selected[role] = candidates[-1]
+    _FONT_FAMILIES = selected
+    return dict(selected)
+
+
+def font_family(role="body"):
+    """Family for ``display``, ``body`` or ``mono`` in the active stack."""
+    return _FONT_FAMILIES.get(str(role), _FONT_FAMILIES["body"])
 
 
 def preferred_font_family(families, is_mac=True, is_windows=False):

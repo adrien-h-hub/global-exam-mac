@@ -899,6 +899,17 @@ def read_engine_error(path=None):
     return payload if isinstance(payload, dict) else None
 
 
+def clear_engine_error(path=None):
+    """Drop the durable failure once a new session starts cleanly or retries."""
+    try:
+        os.unlink(path or ENGINE_ERROR_PATH)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 def clear_singleton_locks(profile_dir):
     """Remove Chromium profile locks left behind by an earlier crash.
 

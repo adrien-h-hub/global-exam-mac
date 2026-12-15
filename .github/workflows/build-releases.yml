@@ -126,6 +126,7 @@ jobs:
             --icon "assets/OrbitAutoPilot.icns" \
             --add-data "ge_secrets.json:." \
             --add-data "client/VERSION:client" \
+            --add-data "client/assets/fonts:client/assets/fonts" \
             --collect-data playwright \
             --collect-submodules playwright \
             main.py
@@ -528,7 +529,11 @@ jobs:
   release:
     name: Publish GitHub release
     needs: smoke
-    if: startsWith(github.ref, 'refs/tags/v')
+    # A version bump pushed to main publishes automatically; a matching v* tag
+    # still publishes and re-uploads its assets.
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
 
     steps:
@@ -550,16 +555,12 @@ jobs:
       # Only publish after both macOS smoke jobs pass, so a broken DMG never
       # becomes the release that every installed client downloads.
       - name: Publish release assets
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           VERSION="$(cat client/VERSION)"
-          TAG="${GITHUB_REF_NAME}"
-          if [ "$TAG" != "v$VERSION" ]; then
-            echo "::error::tag $TAG does not match client/VERSION ($VERSION)"
-            exit 1
-          fi
           DMG="$(find downloaded -name 'OrbitAutoPilot-*.dmg' -print -quit)"
           MANIFEST="downloaded/manifest.json"
           WINDOWS_ZIP="$(find downloaded/windows -name 'OrbitAutoPilot-*-windows-x64.zip' -print -quit)"
@@ -579,10 +580,32 @@ jobs:
           else:
               print(f"OrbitAutoPilot {version}")
           PY
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "OrbitAutoPilot $VERSION" --notes-file "$NOTES"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            TAG="v$VERSION"
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              # A normal commit that does not raise client/VERSION must not
+              # replace the assets of an existing release.
+              echo "Release $TAG already exists; nothing to publish."
+              echo "published=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "OrbitAutoPilot $VERSION" \
+              --notes-file "$NOTES"
+            echo "published=true" >> "$GITHUB_OUTPUT"
           else
-            gh release create "$TAG" --title "OrbitAutoPilot $VERSION" --notes-file "$NOTES"
+            TAG="${GITHUB_REF_NAME}"
+            if [ "$TAG" != "v$VERSION" ]; then
+              echo "::error::tag $TAG does not match client/VERSION ($VERSION)"
+              exit 1
+            fi
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --title "OrbitAutoPilot $VERSION" --notes-file "$NOTES"
+            else
+              gh release create "$TAG" --title "OrbitAutoPilot $VERSION" --notes-file "$NOTES"
+            fi
+            echo "published=true" >> "$GITHUB_OUTPUT"
           fi
           gh release upload "$TAG" \
             "$DMG" \
@@ -591,6 +614,7 @@ jobs:
             --clobber
 
       - name: Refresh the Windows update Gist (optional)
+        if: steps.publish.outputs.published == 'true'
         env:
           GIST_ID: ${{ secrets.WINDOWS_GIST_ID }}
           GIST_TOKEN: ${{ secrets.WINDOWS_GIST_TOKEN }}

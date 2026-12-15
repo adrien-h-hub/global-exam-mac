@@ -54,7 +54,7 @@ Ce guide est interactif : ouvrez les blocs repliables, suivez l’arbre de déci
 3. Ouvrez l’application. Si macOS la bloque, faites un clic droit sur l’application puis choisissez **Ouvrir**. Si SmartScreen apparaît sous Windows, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
 4. Connectez-vous avec le nom d’utilisateur, le mot de passe et la clé de licence de l’application.
 5. Dans la fenêtre du navigateur, connectez-vous manuellement à GlobalExam et ouvrez votre première activité.
-6. Cliquez sur **DÉMARRER** dans le tableau de bord.
+6. Cliquez sur **Démarrer le lot** dans le tableau de bord.
 
 C’est le parcours normal. Les sections suivantes détaillent chaque étape, les contrôles de sécurité et les solutions de secours.
 
@@ -69,11 +69,11 @@ C’est le parcours normal. Les sections suivantes détaillent chaque étape, le
 | **Préréglages** | **Rapide 5**, **Focus 10** et **Marathon 25** règlent le nombre d’activités, les minutes et la précision en un clic. |
 | **Reprise à la diapositive exacte** | Le lot enregistré contient maintenant la dernière question et la dernière partie, pour avancer jusqu’à la bonne diapositive après un relancement. |
 | **Santé des sélecteurs** | Le moteur vérifie les ancres de la page GlobalExam et écrit le résultat dans le journal et l’archive de support. |
-| **Canaux et retour arrière** | Choisissez Stable ou Bêta dans **Préférences**. L’ancien bundle est gardé sous `OrbitAutoPilot.app.previous` ; **Revenir à la version précédente** le restaure. |
+| **Mises à jour automatiques et retour arrière** | Après la connexion, l’application installe seule une version plus récente publiée sur GitHub et redémarre quand aucun lot n’est en cours. Choisissez Stable ou Bêta dans **Préférences**. L’ancien bundle est gardé sous `OrbitAutoPilot.app.previous` ; **Revenir à la version précédente** le restaure. |
 | **Notifications** | Notifications de bureau facultatives pour un lot terminé, un moteur arrêté et une mise à jour prête. macOS utilise `osascript`, Windows utilise un toast natif. |
 | **Accessibilité** | Les contrôles ont des libellés descriptifs et reçoivent le focus clavier, y compris les boutons icônes ; ⌘R démarre ou reprend et ⇧⌘P met en pause. **Réduire les animations** désactive l’animation de progression. |
 
-L’installation ne change pas : DMG vers Applications, connexion, connexion manuelle à GlobalExam, puis **DÉMARRER**.
+L’installation ne change pas : DMG vers Applications, connexion, connexion manuelle à GlobalExam, puis **Démarrer le lot**.
 
 <p align="right"><a href="#sommaire">Retour au sommaire</a></p>
 
@@ -200,13 +200,13 @@ Voir [CONTRACTS.md](CONTRACTS.md) et [.github/workflows/build-releases.yml](.git
 2. Faites un clic droit sur le ZIP et choisissez **Extraire tout**. Ne lancez pas l’exe depuis le ZIP.
 3. Gardez `OrbitAutoPilot.exe` dans un dossier accessible en écriture, par exemple `%LOCALAPPDATA%\OrbitAutoPilot`. Ne le placez pas dans `Program Files` : le programme de mise à jour doit remplacer l’exe.
 4. Lancez `OrbitAutoPilot.exe`. Si SmartScreen apparaît, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
-5. Connectez-vous, connectez-vous manuellement à GlobalExam, puis cliquez sur **DÉMARRER**.
+5. Connectez-vous, connectez-vous manuellement à GlobalExam, puis cliquez sur **Démarrer le lot**.
 
 La version Windows n’est pas signée. Le programme de mise à jour garde l’ancien exe sous `OrbitAutoPilot.exe.previous`, et **Mises à jour → Revenir à la version précédente** le restaure.
 
 ### Étape 4 — Garder l’application à jour
 
-Ouvrez l’application et cliquez sur **Check Updates** dans la barre du haut. Le tableau de bord affiche la progression du téléchargement et les notes de version. Le programme de mise à jour télécharge en HTTPS, vérifie l’empreinte SHA-256, puis remplace l’application installée. Sous Windows, l’assistant attend que l’exe et son chargeur libèrent le fichier, garde une copie de retour arrière et relance le nouvel exe.
+Après la connexion, l’application vérifie seule la dernière version publiée sur GitHub. Quand une version plus récente est publiée sur GitHub, l’application la télécharge en HTTPS, vérifie l’empreinte SHA-256, remplace l’application installée et redémarre. Si un lot est en cours, le redémarrage attend la fin du lot. Le tableau de bord affiche la progression du téléchargement et la première note de version dans le journal. Vous pouvez cliquer sur **Mises à jour** dans la barre d’outils pour vérifier à nouveau. Le workflow de publication publie une nouvelle version quand vous augmentez `client/VERSION` et poussez sur `main` (ou poussez un tag `v<version>` correspondant) et que tous les tests et contrôles passent. Une version installée qui contient ce changement se met à jour seule ; une version plus ancienne doit installer cette mise à jour une fois. Sous Windows, l’assistant attend que l’exe et son chargeur libèrent le fichier, garde une copie de retour arrière et relance le nouvel exe. Sous macOS, l’assistant garde `OrbitAutoPilot.app.previous`, remplace le bundle et retire l’attribut de quarantaine avant de rouvrir l’application.
 
 Vous pouvez aussi lancer la vérification sans ouvrir la fenêtre :
 
@@ -269,7 +269,7 @@ Le temps estimé est indicatif, pas une échéance. Le temps réel dépend de l�
 
 ### 5. Démarrer le lot
 
-Cliquez sur **DÉMARRER**.
+Cliquez sur **Démarrer le lot**.
 
 La première activité doit être ouverte avant le démarrage. Le tableau de bord affiche ensuite la diapositive en cours, la progression du lot et le journal.
 
@@ -282,7 +282,7 @@ La première activité doit être ouverte avant le démarrage. Le tableau de bor
 
 | Bouton ou contrôle | Action |
 | --- | --- |
-| **START BOT** / **RESUME BOT** | Démarre un nouveau lot ou reprend le lot enregistré. |
+| **Démarrer le lot** / **Reprendre le lot** | Démarre un nouveau lot ou reprend le lot enregistré. |
 | **PAUSE** | S’arrête après l’attente en cours. La progression est enregistrée après chaque activité terminée. |
 | **Préréglage** | Applique **Rapide 5**, **Focus 10** ou **Marathon 25** aux trois curseurs et à l’enchaînement. |
 | **Redémarrer** | Ferme et rouvre le navigateur. Si la boucle du moteur est active, un lot en cours est marqué pour reprendre. Après un arrêt complet, cliquez sur **REPRENDRE**. |
@@ -379,7 +379,7 @@ flowchart TD
     F --> G["Le navigateur s’ouvre"]
     G --> H["Se connecter manuellement à GlobalExam"]
     H --> I["Ouvrir la première activité"]
-    I --> J["Cliquer sur START BOT"]
+    I --> J["Cliquer sur Démarrer le lot"]
 ```
 
 <details>
@@ -466,7 +466,7 @@ Les avertissements d’un échec de lancement du navigateur restent maintenant d
 </details>
 
 <details>
-<summary><strong>START BOT indique que le navigateur démarre encore</strong></summary>
+<summary><strong>Démarrer le lot indique que le navigateur démarre encore</strong></summary>
 
 Le clic est mis en attente. Le moteur démarre le lot quand le navigateur est prêt. Si le moteur est arrêté, l’application le redémarre d’abord. Ne cliquez pas plusieurs fois sur START ; un seul démarrage en attente suffit.
 
@@ -703,6 +703,7 @@ python -m PyInstaller --noconfirm --clean --windowed \
   --icon "assets/OrbitAutoPilot.icns" \
   --add-data "ge_secrets.json:." \
   --add-data "client/VERSION:client" \
+  --add-data "client/assets/fonts:client/assets/fonts" \
   --collect-data playwright \
   --collect-submodules playwright \
   main.py
@@ -884,7 +885,7 @@ Quand le propriétaire crée une clé pour un nouveau client, le champ `hwid` do
 <details>
 <summary><strong>L’application démarre-t-elle un lot automatiquement à l’ouverture ?</strong></summary>
 
-Non. Vous devez vous connecter manuellement à GlobalExam, ouvrir la première activité et cliquer sur **START BOT**. Après une reconnexion du navigateur, un lot qui était en cours peut reprendre automatiquement.
+Non. Vous devez vous connecter manuellement à GlobalExam, ouvrir la première activité et cliquer sur **Démarrer le lot**. Après une reconnexion du navigateur, un lot qui était en cours peut reprendre automatiquement.
 
 </details>
 

@@ -54,7 +54,7 @@ This guide is interactive: open the collapsible blocks, follow the decision tree
 3. Open the app. If macOS blocks it, right-click the app and choose **Open**. If Windows SmartScreen appears, click **More info** then **Run anyway**.
 4. Sign in with your app username, app password and licence key.
 5. In the browser window, log in to GlobalExam manually and open your first activity.
-6. Click **START BOT** in the dashboard.
+6. Click **Start batch** in the dashboard.
 
 That is the full happy path. The sections below explain each step, the safety checks and the recovery options.
 
@@ -69,11 +69,11 @@ That is the full happy path. The sections below explain each step, the safety ch
 | **Presets** | **Quick 5**, **Focus 10** and **Marathon 25** set the activity count, minutes and accuracy in one click. |
 | **Exact-slide resume** | The saved batch now includes the last question and part, so a relaunch can fast-forward to the right slide. |
 | **Selector health** | The engine checks the GlobalExam page anchors and writes the result to the log and the support bundle. |
-| **Update channels and rollback** | Choose Stable or Beta in **Preferences**. The previous app bundle is kept as `OrbitAutoPilot.app.previous`; **Roll Back to Previous Version** restores it. |
+| **Automatic updates and rollback** | After sign-in the app installs a newer GitHub release by itself and restarts when no batch is running. Choose Stable or Beta in **Preferences**. The previous app bundle is kept as `OrbitAutoPilot.app.previous`; **Roll Back to Previous Version** restores it. |
 | **Notifications** | Optional desktop notifications for a finished batch, a stopped engine and a ready update. macOS uses `osascript`; Windows uses a native toast. |
 | **Accessibility** | Controls have descriptive labels and keyboard focus, including the icon buttons; ⌘R starts or resumes, and ⇧⌘P pauses. **Reduce motion** turns off the progress animation. |
 
-Installation is unchanged: DMG to Applications, sign in, log in to GlobalExam manually, then **START BOT**.
+Installation is unchanged: DMG to Applications, sign in, log in to GlobalExam manually, then **Start batch**.
 
 <p align="right"><a href="#contents">Back to contents</a></p>
 
@@ -202,13 +202,13 @@ See [CONTRACTS.md](CONTRACTS.md) and [.github/workflows/build-releases.yml](.git
 2. Right-click the ZIP and choose **Extract All**. Do not run the exe from inside the ZIP.
 3. Keep the extracted `OrbitAutoPilot.exe` in a folder you can write to, for example `%LOCALAPPDATA%\OrbitAutoPilot`. Do not put it in `Program Files`; the updater must replace the exe.
 4. Run `OrbitAutoPilot.exe`. If SmartScreen appears, click **More info** then **Run anyway**.
-5. Sign in, log in to GlobalExam manually, then click **START BOT**.
+5. Sign in, log in to GlobalExam manually, then click **Start batch**.
 
 The Windows build is unsigned. The updater keeps the previous exe as `OrbitAutoPilot.exe.previous`, and **Updates → Roll Back to Previous Version** restores it.
 
 ### Step 4 — Keep the app up to date
 
-Open the app and click **Check Updates** in the top bar. The dashboard shows download progress and the release notes. The updater downloads over HTTPS, checks the SHA-256 digest and then replaces the installed app. On Windows, the helper waits for the one-file exe and its bootloader to release the file, keeps a rollback copy and starts the new exe.
+After you sign in, the app checks the newest GitHub release on its own. When a newer version is published on GitHub, the app downloads it over HTTPS, checks the SHA-256 digest, replaces the installed app and restarts. If a batch is running, the restart waits until the batch ends. The dashboard shows the download progress and the first release note in the log. You can click **Updates** in the toolbar to check again. The release workflow publishes a new version when you raise `client/VERSION` and push to `main` (or push a matching `v<version>` tag) and all tests and smoke checks pass. Builds that include this behaviour update themselves; an older build needs this update installed once. On Windows, the helper waits for the one-file exe and its bootloader to release the file, keeps a rollback copy and starts the new exe. On macOS, the helper keeps `OrbitAutoPilot.app.previous`, replaces the bundle and clears the quarantine flag before it reopens the app.
 
 You can also run the check without opening the window:
 
@@ -277,7 +277,7 @@ The estimated time is an estimate, not a deadline. The real time depends on the 
 
 ### 5. Start the batch
 
-Click **START BOT**.
+Click **Start batch**.
 
 The first activity must be open before you start. The dashboard then shows the current slide, the batch progress and the log.
 
@@ -290,17 +290,15 @@ The first activity must be open before you start. The dashboard then shows the c
 
 | Button or control | Action |
 | --- | --- |
-| **START BOT** / **RESUME BOT** | Starts a new batch or resumes the saved batch. |
+| **Start batch** / **Resume batch** | Starts a new batch or resumes the saved batch. |
 | **PAUSE** | Stops after the current wait. Progress is saved after every completed activity except the last, when the batch is cleared. |
 | **Preset** | Applies **Quick 5**, **Focus 10** or **Marathon 25** to the three sliders and Auto-Chain. |
-| **Restart** | Closes and reopens the browser. If the engine loop is alive, a running batch is marked to resume. After a hard stop, click **RESUME BOT**. |
+| **Restart** | Closes and reopens the browser. If the engine loop is alive, a running batch is marked to resume. After a hard stop, click **Resume batch**. |
 | **Updates** | Checks the release manifest and installs a newer release after SHA-256 verification. |
 | **Support** | Writes a redacted ZIP with diagnostics, selector health and the recent log. |
 | **Setup** | Opens the setup checklist and its repair actions. |
 | **History** | Shows the last batches and exports them as CSV. |
 | **⚙ Preferences** | Language, update channel, notifications, reduce motion and data folder. |
-| **STEALTH** | Collapses the dashboard to a small always-on-top window. |
-| **EXPAND** | Restores the full dashboard. |
 
 Keyboard shortcuts follow macOS: <kbd>⌘</kbd>+<kbd>R</kbd> starts or resumes, <kbd>⇧⌘</kbd>+<kbd>P</kbd> pauses, <kbd>⌘</kbd>+<kbd>Q</kbd> quits, <kbd>⌘</kbd>+<kbd>W</kbd> closes, <kbd>⌘</kbd>+<kbd>M</kbd> minimizes, and the standard edit shortcuts work in text fields.
 
@@ -314,7 +312,7 @@ The app saves:
 - the last result URL, so a result page is not counted twice;
 - the last question number and part id, for exact-slide resume.
 
-When you open the app again, the dashboard shows `Batch Progress: 3 / 5 (saved)` and the button becomes **RESUME BOT**. The engine reopens the saved activity and fast-forwards to the saved slide. A manual **Restart** keeps a running batch marked for automatic resume only while the engine loop is alive. If the engine is fully stopped, the app reopens the saved activity and you click **RESUME BOT**.
+When you open the app again, the dashboard shows `Batch Progress: 3 / 5 (saved)` and the button becomes **Resume batch**. The engine reopens the saved activity and fast-forwards to the saved slide. A manual **Restart** keeps a running batch marked for automatic resume only while the engine loop is alive. If the engine is fully stopped, the app reopens the saved activity and you click **Resume batch**.
 
 If you change **Activities to Complete**, the saved batch is discarded because its target no longer matches. Set the same number to keep the saved batch.
 
@@ -393,7 +391,7 @@ flowchart TD
     F --> G["The browser opens"]
     G --> H["Log in to GlobalExam manually"]
     H --> I["Open the first activity"]
-    I --> J["Click START BOT"]
+    I --> J["Click Start batch"]
 ```
 
 <details>
@@ -490,7 +488,7 @@ Warnings from a failed browser launch now stay in the log. The log line `[ENGINE
 </details>
 
 <details>
-<summary><strong>START BOT says the browser is still launching</strong></summary>
+<summary><strong>Start batch says the browser is still launching</strong></summary>
 
 The click is queued. The engine starts the batch when the browser is ready. If the engine is stopped, the app restarts it first. Do not click START many times; one queued start is enough.
 
@@ -728,6 +726,7 @@ python -m PyInstaller --noconfirm --clean --windowed \
   --icon "assets/OrbitAutoPilot.icns" \
   --add-data "ge_secrets.json:." \
   --add-data "client/VERSION:client" \
+  --add-data "client/assets/fonts:client/assets/fonts" \
   --collect-data playwright \
   --collect-submodules playwright \
   main.py
@@ -910,7 +909,7 @@ When the owner creates a key for a new customer, the `hwid` field must be empty.
 <details>
 <summary><strong>Does the app start a batch automatically when it opens?</strong></summary>
 
-No. You must log in to GlobalExam manually, open the first activity and click **START BOT**. After a browser reconnect, a batch that was running can resume automatically.
+No. You must log in to GlobalExam manually, open the first activity and click **Start batch**. After a browser reconnect, a batch that was running can resume automatically.
 
 </details>
 

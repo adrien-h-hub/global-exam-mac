@@ -70,6 +70,17 @@ built from the two per-architecture PyInstaller bundles and merged with `lipo`.
 
 ## Update flow
 
+After sign-in, the dashboard runs a quiet update check at startup. When a newer
+release is published on GitHub, it starts this flow without a dialog. It shows
+the progress in the dashboard and restarts when no batch is running. If a batch
+starts during the download, the restart waits until the batch ends. The
+**Updates** button runs the same flow after a confirmation dialog.
+
+The release job runs for a matching `v<version>` tag. It also runs for a push to
+`main`: if `client/VERSION` has no release yet, the workflow creates the tag and
+release from that commit and uploads the artifacts; if the release already
+exists, it publishes nothing and leaves the current assets in place.
+
 1. Fetch and validate the manifest.
 2. Select the channel release (Stable or Beta).
 3. Download `macos_url` to a temporary directory.

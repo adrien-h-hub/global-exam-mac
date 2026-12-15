@@ -36,6 +36,25 @@ def test_icns_is_a_valid_multi_size_container():
     assert len(types) >= 6
 
 
+def test_bundled_night_orbit_fonts_are_present_licensed_and_packaged():
+    from client.orbit import ui as orbit_ui
+
+    paths = orbit_ui.bundled_font_paths()
+    assert len(paths) == 6
+    for path in paths:
+        header = Path(path).read_bytes()[:4]
+        assert header in (b"\x00\x01\x00\x00", b"true", b"ttcf")
+    fonts = ROOT / "client" / "assets" / "fonts"
+    for licence in (
+        "OFL-BricolageGrotesque.txt",
+        "OFL-AtkinsonHyperlegible.txt",
+        "OFL-JetBrainsMono.txt",
+    ):
+        assert "SIL OPEN FONT LICENSE" in read(fonts / licence).upper()
+    assert 'client/assets/fonts:client/assets/fonts' in read(WORKFLOW)
+    assert "client/assets/fonts" in read(SCRIPTS / "build_windows.py")
+
+
 def test_entitlements_enable_the_jit_and_network():
     with open(ASSETS / "entitlements.plist", "rb") as handle:
         entitlements = plistlib.load(handle)
@@ -129,10 +148,15 @@ def test_workflow_builds_tests_universal2_dmg_and_manifest():
     assert "macos-15-intel" in body and "macos-15" in body
 
 
-def test_workflow_only_releases_when_the_tag_matches_the_version():
+def test_workflow_releases_matching_tags_and_new_versions_on_main():
     body = read(WORKFLOW)
     assert "startsWith(github.ref, 'refs/tags/v')" in body
-    assert 'client/VERSION' in body
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in body
+    assert 'if [ "$TAG" != "v$VERSION" ]' in body
+    assert 'gh release view "$TAG"' in body
+    assert 'echo "published=false" >> "$GITHUB_OUTPUT"' in body
+    assert "steps.publish.outputs.published == 'true'" in body
+    assert '--target "$GITHUB_SHA"' in body
     assert "--clobber" in body
     assert "force" not in body.split("Publish release assets")[1]
 
@@ -265,7 +289,9 @@ def test_workflow_is_valid_yaml_with_the_expected_jobs():
     jobs = workflow["jobs"]
     assert set(jobs) >= {"tests", "build", "universal", "smoke", "release"}
     assert jobs["release"]["needs"] == "smoke"
-    assert jobs["release"]["if"] == "startsWith(github.ref, 'refs/tags/v')"
+    assert "startsWith(github.ref, 'refs/tags/v')" in jobs["release"]["if"]
+    assert "github.ref == 'refs/heads/main'" in jobs["release"]["if"]
+    assert "github.event_name == 'push'" in jobs["release"]["if"]
     smoke_runners = {entry["runner"] for entry in jobs["smoke"]["strategy"]["matrix"]["include"]}
     assert smoke_runners == {"macos-15", "macos-15-intel"}
     assert jobs["smoke"]["needs"] == "universal"

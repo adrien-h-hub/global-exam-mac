@@ -369,6 +369,15 @@ def test_persisting_position_keeps_the_next_unsolved_slide(monkeypatch, tmp_path
     assert saved["part_id"] == 42
 
 
+def test_engine_error_can_be_cleared_after_a_retry(tmp_path):
+    path = tmp_path / "engine_error.json"
+    assert engine.write_engine_error(RuntimeError("boom"), path=str(path)) is True
+    assert engine.read_engine_error(str(path))["message"] == "boom"
+    assert engine.clear_engine_error(str(path)) is True
+    assert engine.read_engine_error(str(path)) is None
+    assert engine.clear_engine_error(str(path)) is True
+
+
 def test_engine_failure_is_persisted_for_a_later_support_bundle(tmp_path, monkeypatch):
     path = tmp_path / "engine_error.json"
     monkeypatch.setattr(engine, "ENGINE_ERROR_PATH", str(path))

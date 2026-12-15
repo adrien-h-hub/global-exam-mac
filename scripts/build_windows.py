@@ -59,6 +59,8 @@ def build(clean=True, icon=True, extra_args=None):
         f"ge_secrets.json{os.pathsep}.",
         "--add-data",
         f"client/VERSION{os.pathsep}client",
+        "--add-data",
+        f"client/assets/fonts{os.pathsep}client/assets/fonts",
         "--collect-data",
         "playwright",
         "--collect-submodules",

@@ -38,8 +38,8 @@ def test_every_badge_state_has_distinct_colours():
 
 
 def test_text_colours_are_readable_per_appearance():
-    assert ui.text_color("success", "dark") == "#34D399"
-    assert ui.text_color("success", "light") == "#047857"
+    assert ui.text_color("success", "dark") == "#5AD6A1"
+    assert ui.text_color("success", "light") == "#0F8A62"
     assert ui.text_color("unknown-role", "light") == ui.text_color("muted", "light")
 
 

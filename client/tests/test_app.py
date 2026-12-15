@@ -1,5 +1,7 @@
 import json
 import sys
+import types
+from types import SimpleNamespace
 
 import pytest
 import tkinter
@@ -174,6 +176,103 @@ def test_main_update_reports_a_failure(monkeypatch, capsys):
     assert "offline" in capsys.readouterr().out
 
 
+def test_main_runs_loading_splash_then_login_and_dashboard(monkeypatch):
+    events = []
+    monkeypatch.setattr(
+        app.orbit_state,
+        "load_settings",
+        lambda _path: dict(app.orbit_state.SETTINGS_DEFAULTS),
+    )
+    monkeypatch.setattr(
+        app,
+        "load_secrets",
+        lambda: (
+            {"SUPABASE_URL": "https://example.test", "SUPABASE_KEY": "test-key"},
+            "",
+        ),
+    )
+    monkeypatch.setattr(
+        app.ui, "register_bundled_fonts", lambda: events.append(("fonts",))
+    )
+
+    class FakeLoading:
+        def __init__(self, **kwargs):
+            events.append(("loading", kwargs))
+            self.kwargs = kwargs
+
+        def run(self):
+            events.append(("loading.run",))
+            return True
+
+    class FakeLogin:
+        authenticated = True
+        authorized_email = "student@example.com"
+        logged_username = "student"
+        licensed_key = "key"
+        db_connected = True
+        supabase = object()
+
+        def __init__(self, url, key, appearance=None):
+            events.append(("login", url, appearance))
+
+        def mainloop(self):
+            events.append(("login.mainloop",))
+
+    class FakeDashboard:
+        def __init__(self, email, supabase, username, db_connected, license_key=""):
+            events.append(("dashboard", email, username))
+
+        def mainloop(self):
+            events.append(("dashboard.mainloop",))
+
+    monkeypatch.setattr(app, "LoadingWindow", FakeLoading)
+    monkeypatch.setattr(app, "LoginWindow", FakeLogin)
+    monkeypatch.setattr(app, "GlobalExamDashboard", FakeDashboard)
+
+    assert app.main([]) == 0
+    assert events[0] == ("fonts",)
+    assert events[1][0] == "loading"
+    assert callable(events[1][1]["browser_probe"])
+    assert events[2] == ("loading.run",)
+    assert events[3][:2] == ("login", "https://example.test")
+    assert events[4] == ("login.mainloop",)
+    assert events[5] == ("dashboard", "student@example.com", "student")
+    assert events[6] == ("dashboard.mainloop",)
+
+
+def test_main_loading_splash_cancel_skips_login(monkeypatch):
+    events = []
+    monkeypatch.setattr(
+        app.orbit_state,
+        "load_settings",
+        lambda _path: dict(app.orbit_state.SETTINGS_DEFAULTS),
+    )
+    monkeypatch.setattr(
+        app,
+        "load_secrets",
+        lambda: (
+            {"SUPABASE_URL": "https://example.test", "SUPABASE_KEY": "test-key"},
+            "",
+        ),
+    )
+    monkeypatch.setattr(app.ui, "register_bundled_fonts", lambda: None)
+
+    class CancelledLoading:
+        def __init__(self, **kwargs):
+            pass
+
+        def run(self):
+            events.append("loading.run")
+            return False
+
+    monkeypatch.setattr(app, "LoadingWindow", CancelledLoading)
+    monkeypatch.setattr(
+        app, "LoginWindow", lambda *args, **kwargs: events.append("login")
+    )
+    assert app.main([]) == 0
+    assert events == ["loading.run"]
+
+
 def test_main_without_secrets_shows_a_fatal_error(monkeypatch):
     shown = []
     monkeypatch.setattr(app, "load_secrets", lambda: (None, "missing secrets"))
@@ -259,6 +358,12 @@ def test_restart_engine_keeps_the_resume_intent_of_a_running_batch():
         def _sync_action_buttons(self):
             pass
 
+        def _clear_engine_failure(self):
+            pass
+
+        def _refresh_next_step(self):
+            pass
+
     dashboard = FakeDashboard()
     app.GlobalExamDashboard.restart_engine(dashboard)
 
@@ -293,6 +398,15 @@ def test_engine_ready_starts_a_batch_flagged_for_auto_resume():
             pass
 
         def _sync_action_buttons(self):
+            pass
+
+        def _clear_engine_failure(self):
+            self._saved_engine_error = None
+
+        def _paint_status(self):
+            pass
+
+        def _refresh_next_step(self):
             pass
 
         def set_badge(self, *args):
@@ -417,3 +531,707 @@ def test_main_health_check_returns_one_on_failure(monkeypatch, capsys):
     )
     assert app.main(["--health-check"]) == 1
     assert json.loads(capsys.readouterr().out)["status"] == "fail"
+
+
+class FakeCardWidget:
+    def __init__(self):
+        self.options = {}
+        self.manager = ""
+        self.pack_options = {}
+
+    def configure(self, **kwargs):
+        self.options.update(kwargs)
+
+    def pack(self, **kwargs):
+        self.manager = "pack"
+        self.pack_options.update(kwargs)
+
+    def pack_forget(self):
+        self.manager = ""
+
+    def winfo_manager(self):
+        return self.manager
+
+
+class FakeNextDashboard:
+    _closed = False
+    appearance = "dark"
+
+    def __init__(self, **settings):
+        values = dict(app.orbit_state.SETTINGS_DEFAULTS)
+        values.update(settings)
+        self.settings = app.orbit_state.normalise_settings(values)
+        self.bot = SimpleNamespace(
+            running=False,
+            engine_error=None,
+            selector_report={},
+            target_activities=self.settings["activities"],
+            time_per_activity_mins=self.settings["minutes"],
+            current_question=0,
+        )
+        self._paused_error = None
+        self._saved_engine_error = None
+        self._start_when_ready = False
+        self._next_step_setup_report = None
+        self.next_frame = FakeCardWidget()
+        self.next_slot = FakeCardWidget()
+        self.plan_head_idle = FakeCardWidget()
+        self.plan_frame = FakeCardWidget()
+        self.next_actions = FakeCardWidget()
+        self.next_primary_row = FakeCardWidget()
+        self.hero_copy = FakeCardWidget()
+        self.hero_copy.manager = "pack"
+        self.btn_frame = FakeCardWidget()
+        self.bottom_frame = FakeCardWidget()
+        self.next_title = FakeCardWidget()
+        self.next_body = FakeCardWidget()
+        self.next_primary_btn = FakeCardWidget()
+        self.next_repair_btn = FakeCardWidget()
+        self.next_secondary_row = FakeCardWidget()
+        self.next_setup_btn = FakeCardWidget()
+        self.next_support_btn = FakeCardWidget()
+        self.started = 0
+        self.repaired = []
+
+    def _tr(self, key, **kwargs):
+        return app.i18n.t(key, **kwargs)
+
+    def _preset_display(self, name):
+        known = ("custom",) + app.orbit_state.PRESET_ORDER
+        return self._tr("preset." + (name if name in known else "custom"))
+
+    def start_bot(self):
+        self.started += 1
+
+    def _run_setup_repair(self, name):
+        self.repaired.append(name)
+
+    def _refresh_next_step(self):
+        app.GlobalExamDashboard._refresh_next_step(self)
+
+    def _fit_hero_wraps(self, event=None):
+        return None
+
+    def _update_orbit_dial(self, done=None, total=None):
+        return None
+
+    def after(self, delay, callback):
+        callback()
+
+    def _sync_action_buttons(self):
+        pass
+
+
+def test_next_step_card_shows_saved_batch_resume(tmp_path, monkeypatch):
+    batch_path = tmp_path / "batch.json"
+    monkeypatch.setattr(app.config, "BATCH_STATE_PATH", str(batch_path))
+    assert app.orbit_state.save_batch(
+        str(batch_path),
+        5,
+        2,
+        url="https://app.global-exam.com/activity/1/content/2",
+        question=4,
+    )
+    dashboard = FakeNextDashboard(activities=5, minutes=10, accuracy=85, auto_chain=True)
+    app.GlobalExamDashboard._refresh_next_step(dashboard)
+
+    assert dashboard.next_frame.manager == "pack"
+    assert dashboard.plan_head_idle.manager == ""
+    assert dashboard.next_actions.manager == "pack"
+    assert dashboard.btn_frame.manager == ""
+    assert dashboard.next_title.options["text"] == "Resume saved batch"
+    body = dashboard.next_body.options["text"]
+    assert "3 of 5 activities left" in body
+    assert "slide #4" in body
+    assert "30m 0s" in body
+    assert dashboard.next_primary_btn.options["text"] == "Resume batch"
+    assert dashboard.next_primary_btn.manager == "pack"
+    assert dashboard.next_setup_btn.manager == ""
+    assert dashboard.next_support_btn.manager == ""
+
+    app.GlobalExamDashboard._next_step_primary(dashboard)
+    assert dashboard.started == 1
+
+
+def test_next_step_hides_duplicate_action_bar_until_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(app.config, "BATCH_STATE_PATH", str(tmp_path / "batch.json"))
+    dashboard = FakeNextDashboard(activities=5, minutes=10)
+    dashboard.btn_frame = FakeCardWidget()
+    dashboard.btn_frame.manager = "pack"
+    dashboard.bottom_frame = FakeCardWidget()
+    dashboard.bottom_frame.manager = "pack"
+    app.GlobalExamDashboard._refresh_next_step(dashboard)
+    assert dashboard.next_frame.manager == "pack"
+    assert dashboard.plan_head_idle.manager == ""
+    assert dashboard.btn_frame.manager == ""
+
+    dashboard.bot.running = True
+    app.GlobalExamDashboard._refresh_next_step(dashboard)
+    assert dashboard.next_frame.manager == ""
+    assert dashboard.plan_head_idle.manager == "pack"
+    assert dashboard.next_actions.manager == ""
+    assert dashboard.btn_frame.manager == "pack"
+
+
+def test_next_step_card_error_offers_retry_repair_setup_and_support(tmp_path, monkeypatch):
+    batch_path = tmp_path / "batch.json"
+    monkeypatch.setattr(app.config, "BATCH_STATE_PATH", str(batch_path))
+    app.orbit_state.save_batch(str(batch_path), 5, 1, question=3)
+    dashboard = FakeNextDashboard(activities=5, minutes=10)
+    dashboard._saved_engine_error = {
+        "message": "No compatible browser could be launched.",
+        "selector_report": {},
+    }
+    dashboard._next_step_setup_report = {
+        "status": "fail",
+        "repairable": 1,
+        "checks": [{"id": "browser", "status": "fail", "repair": "install_chromium"}],
+    }
+    app.GlobalExamDashboard._refresh_next_step(dashboard)
+
+    assert dashboard.next_frame.manager == "pack"
+    assert dashboard.next_title.options["text"] == "Batch stopped"
+    assert "browser did not start" in dashboard.next_body.options["text"]
+    assert dashboard.next_title.options["text_color"] == app.ui.dashboard_style("dark")["danger"]
+    assert dashboard.next_primary_btn.options["text"] == "Retry from saved slide"
+    assert dashboard.next_repair_btn.options["text"] == "Install Chromium"
+    assert dashboard.next_repair_btn.manager == "pack"
+    assert dashboard.next_secondary_row.manager == "pack"
+    assert dashboard.next_secondary_row.pack_options["fill"] == "x"
+    assert dashboard.next_setup_btn.options["text"] == "Run setup check"
+    assert dashboard.next_setup_btn.manager == "pack"
+    assert dashboard.next_setup_btn.pack_options["side"] == "left"
+    assert dashboard.next_support_btn.options["text"] == "Support bundle"
+    assert dashboard.next_support_btn.manager == "pack"
+    assert dashboard.next_support_btn.pack_options["side"] == "left"
+    assert dashboard.next_support_btn.pack_options["padx"] == 0
+
+    app.GlobalExamDashboard._next_step_primary(dashboard)
+    assert dashboard.started == 1
+    app.GlobalExamDashboard._next_step_repair(dashboard)
+    assert dashboard.repaired == ["install_chromium"]
+
+
+def test_next_step_card_idle_french_and_hidden_states(tmp_path, monkeypatch):
+    batch_path = tmp_path / "batch.json"
+    monkeypatch.setattr(app.config, "BATCH_STATE_PATH", str(batch_path))
+    previous = app.i18n.get_language()
+    try:
+        app.i18n.set_language("fr")
+        dashboard = FakeNextDashboard(activities=5, minutes=10, accuracy=85, auto_chain=True)
+        app.GlobalExamDashboard._refresh_next_step(dashboard)
+        assert dashboard.next_title.options["text"] == "Prochain lot"
+        assert dashboard.next_body.options["text"] == "Rapide 5 · 5 activités · environ 50m 0s"
+        assert dashboard.next_primary_btn.options["text"] == "Démarrer le lot"
+        assert dashboard.next_setup_btn.manager == ""
+        app.GlobalExamDashboard._next_step_primary(dashboard)
+        assert dashboard.started == 1
+
+        dashboard.bot.running = True
+        app.GlobalExamDashboard._refresh_next_step(dashboard)
+        assert dashboard.next_frame.manager == ""
+        assert dashboard.plan_head_idle.manager == "pack"
+        dashboard.bot.running = False
+        app.GlobalExamDashboard._refresh_next_step(dashboard)
+        assert dashboard.next_frame.manager == "pack"
+        assert dashboard.plan_head_idle.manager == ""
+    finally:
+        app.i18n.set_language(previous)
+
+
+def test_engine_paused_validation_updates_next_step_card(tmp_path, monkeypatch):
+    batch_path = tmp_path / "batch.json"
+    monkeypatch.setattr(app.config, "BATCH_STATE_PATH", str(batch_path))
+    app.orbit_state.save_batch(str(batch_path), 5, 1, question=5)
+    dashboard = FakeNextDashboard(activities=5, minutes=10)
+    dashboard.countdown_active = True
+    dashboard.bot.running = True
+    dashboard.bot.current_question = 5
+
+    app.GlobalExamDashboard.on_engine_event(
+        dashboard, "engine_paused", {"reason": "validation"}
+    )
+
+    assert dashboard.bot.running is False
+    assert dashboard.countdown_active is False
+    assert dashboard._paused_error == {"reason": "validation", "slide": 5}
+    assert dashboard.next_title.options["text"] == "Batch stopped"
+    assert (
+        dashboard.next_body.options["text"]
+        == "Validation stopped at slide #5. Retry from the saved slide."
+    )
+    assert dashboard.next_primary_btn.options["text"] == "Retry from saved slide"
+
+
+def test_setup_report_callback_adds_the_card_repair_action(tmp_path, monkeypatch):
+    batch_path = tmp_path / "batch.json"
+    monkeypatch.setattr(app.config, "BATCH_STATE_PATH", str(batch_path))
+    app.orbit_state.save_batch(str(batch_path), 5, 1, question=2)
+    dashboard = FakeNextDashboard(activities=5, minutes=10)
+    dashboard._setup_window = None
+    dashboard._saved_engine_error = {"message": "No compatible browser could be launched."}
+
+    app.GlobalExamDashboard._show_setup_report(
+        dashboard,
+        {
+            "status": "fail",
+            "repairable": 1,
+            "checks": [{"id": "browser", "status": "fail", "repair": "install_chromium"}],
+        },
+    )
+
+    assert dashboard._next_step_setup_report["repairable"] == 1
+    assert dashboard.next_repair_btn.options["text"] == "Install Chromium"
+    assert dashboard.next_repair_btn.manager == "pack"
+
+
+def test_next_step_repair_ignores_unknown_repair_names():
+    dashboard = FakeNextDashboard()
+    dashboard._next_step_result = {"repair": "not_a_real_repair"}
+    app.GlobalExamDashboard._next_step_repair(dashboard)
+    assert dashboard.repaired == []
+
+
+def test_start_bot_clears_engine_failure_before_resuming(monkeypatch):
+    cleared = []
+    monkeypatch.setattr(app, "clear_engine_error", lambda: cleared.append(True) or True)
+
+    class FakeBot:
+        running = False
+        browser_ready = True
+        engine_error = "boom"
+        target_activities = 5
+        time_per_activity_mins = 10
+        target_accuracy = 85
+        completed_activities = 0
+
+    class FakeDashboard:
+        _closed = False
+        _start_when_ready = False
+        countdown_active = False
+        _batch_paused_recorded = False
+        _paused_error = {"reason": "validation", "slide": 2}
+        _saved_engine_error = {"message": "boom"}
+        _clear_engine_failure = app.GlobalExamDashboard._clear_engine_failure
+
+        def __init__(self):
+            self.bot = FakeBot()
+            self.badges = []
+            self.logs = []
+            self.statuses = []
+            self.refreshed = 0
+            self.ticks = 0
+
+        def append_log(self, message):
+            self.logs.append(message)
+
+        def update_status(self, message):
+            self.statuses.append(message)
+
+        def set_badge(self, *args):
+            self.badges.append(args)
+
+        def _sync_action_buttons(self):
+            pass
+
+        def _refresh_next_step(self):
+            self.refreshed += 1
+
+        def _tick_timer(self):
+            self.ticks += 1
+
+        def _tr(self, key, **kwargs):
+            return app.i18n.t(key, **kwargs)
+
+    dashboard = FakeDashboard()
+    app.GlobalExamDashboard.start_bot(dashboard)
+
+    assert dashboard.bot.running is True
+    assert dashboard.bot.engine_error is None
+    assert dashboard._saved_engine_error is None
+    assert dashboard._paused_error is None
+    assert cleared == [True]
+    assert dashboard.refreshed >= 1
+
+
+class FakeUpdateButton:
+    def __init__(self):
+        self.kwargs = {}
+
+    def configure(self, **kwargs):
+        self.kwargs.update(kwargs)
+
+
+def update_dashboard(bot_running=False, **overrides):
+    """A dashboard stand-in for the update methods, without a display."""
+
+    class Dashboard:
+        _closed = False
+        _update_checking = False
+        _update_installing = False
+        _update_restart_pending = False
+        _update_restart_job = None
+        _start_when_ready = False
+        _silent_update_check = False
+        _updating_version = ""
+        settings = {"channel": "stable"}
+
+        def __init__(self):
+            self.bot = SimpleNamespace(running=bot_running)
+            self.update_btn = FakeUpdateButton()
+            self.logs = []
+            self.badges = []
+            self.progress = []
+            self.notifications = []
+            self.after_calls = []
+            self.after_cancelled = []
+            self.closed = False
+            self.hidden_progress = 0
+
+        def _tr(self, key, **kwargs):
+            return app.i18n.t(key, **kwargs)
+
+        def append_log(self, message):
+            self.logs.append(message)
+
+        def set_badge(self, *args):
+            self.badges.append(args)
+
+        def _show_update_progress(self, text, ratio):
+            self.progress.append((text, ratio))
+
+        def _hide_update_progress(self):
+            self.hidden_progress += 1
+
+        def _send_notification(self, *args):
+            self.notifications.append(args)
+
+        def after(self, delay, callback):
+            self.after_calls.append((delay, callback))
+            return len(self.after_calls)
+
+        def after_cancel(self, job):
+            self.after_cancelled.append(job)
+
+        def on_close(self):
+            self.closed = True
+
+    dashboard = Dashboard()
+    for name, value in overrides.items():
+        setattr(dashboard, name, value)
+    return dashboard
+
+
+def bind_update_methods(dashboard, *names):
+    for name in names:
+        setattr(
+            dashboard,
+            name,
+            types.MethodType(getattr(app.GlobalExamDashboard, name), dashboard),
+        )
+
+
+def fake_update_thread(monkeypatch):
+    started = []
+
+    class FakeThread:
+        def __init__(self, target, daemon=False):
+            self.target = target
+            self.daemon = daemon
+
+        def start(self):
+            started.append(self.target)
+
+    monkeypatch.setattr(app.threading, "Thread", FakeThread)
+    return started
+
+
+MANIFEST = {
+    "version": "3.6.0",
+    "notes": "Automatic update",
+    "macos_url": "https://example.invalid/OrbitAutoPilot-3.6.0.dmg",
+    "sha256": "a" * 64,
+}
+
+
+def test_silent_update_found_at_startup_installs_without_a_dialog(monkeypatch):
+    started = fake_update_thread(monkeypatch)
+    monkeypatch.setattr(
+        app.tk_messagebox,
+        "askyesno",
+        lambda *args, **kwargs: pytest.fail("automatic update must not ask"),
+    )
+    dashboard = update_dashboard()
+    bind_update_methods(
+        dashboard,
+        "_tool_width",
+        "_reset_update_button",
+        "_update_locked",
+        "_update_checked",
+        "_begin_update_install",
+        "_install_update",
+    )
+
+    app.GlobalExamDashboard._update_checked(dashboard, dict(MANIFEST), silent=True)
+
+    assert len(started) == 1
+    assert started[0].__self__ is dashboard
+    assert started[0].__func__ is app.GlobalExamDashboard._install_update
+    assert dashboard._update_installing is True
+    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["text"] == "Update 3.6.0"
+    assert dashboard.progress[0] == (
+        "Installing update v3.6.0 automatically...",
+        0.0,
+    )
+    assert any("Installing v3.6.0 automatically." in line for line in dashboard.logs)
+    assert dashboard.notifications == []
+    assert dashboard.closed is False
+
+
+def test_manual_update_check_still_asks_before_installing(monkeypatch):
+    started = fake_update_thread(monkeypatch)
+    prompts = []
+    monkeypatch.setattr(
+        app.tk_messagebox,
+        "askyesno",
+        lambda title, detail: prompts.append((title, detail)) or True,
+    )
+    dashboard = update_dashboard()
+    bind_update_methods(
+        dashboard,
+        "_tool_width",
+        "_reset_update_button",
+        "_update_locked",
+        "_update_checked",
+        "_begin_update_install",
+        "_install_update",
+    )
+
+    app.GlobalExamDashboard._update_checked(dashboard, dict(MANIFEST), silent=False)
+
+    assert len(prompts) == 1
+    assert "3.6.0" in prompts[0][1]
+    assert len(started) == 1
+    assert started[0].__func__ is app.GlobalExamDashboard._install_update
+    assert dashboard.update_btn.kwargs["state"] == "disabled"
+
+
+def test_auto_update_downloads_during_a_batch_and_restarts_later(monkeypatch):
+    started = fake_update_thread(monkeypatch)
+    dashboard = update_dashboard(bot_running=True)
+    bind_update_methods(
+        dashboard,
+        "_tool_width",
+        "_reset_update_button",
+        "_update_locked",
+        "_update_checked",
+        "_begin_update_install",
+        "_install_update",
+    )
+
+    app.GlobalExamDashboard._update_checked(dashboard, dict(MANIFEST), silent=True)
+
+    # The download may start while a batch runs; only the restart waits.
+    assert len(started) == 1
+    assert dashboard._update_installing is True
+    assert dashboard.update_btn.kwargs["text"] == "Update 3.6.0"
+    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.progress[0][0] == "Installing update v3.6.0 automatically..."
+
+
+@pytest.mark.parametrize("busy_attribute", ["running", "queued"])
+def test_update_ready_restarts_after_an_active_batch_finishes(busy_attribute):
+    dashboard = update_dashboard()
+    if busy_attribute == "running":
+        dashboard.bot.running = True
+    else:
+        dashboard._start_when_ready = True
+    bind_update_methods(
+        dashboard,
+        "_update_ready",
+        "_wait_for_update_idle",
+        "_finish_update_restart",
+    )
+
+    app.GlobalExamDashboard._update_ready(dashboard, {"version": "3.6.0"})
+
+    assert dashboard._update_restart_pending is True
+    assert dashboard.closed is False
+    assert dashboard.notifications == []
+    assert dashboard.progress[-1] == (
+        "v3.6.0 ready — restarts after the batch.",
+        1.0,
+    )
+    assert any("restart after the batch" in line for line in dashboard.logs)
+    assert len(dashboard.after_calls) == 1
+    assert dashboard.after_calls[0][0] == 1000
+
+    # Still busy: the poll reschedules itself and does not close.
+    dashboard.after_calls[-1][1]()
+    assert dashboard._update_restart_pending is True
+    assert dashboard.closed is False
+    assert len(dashboard.after_calls) == 2
+    assert dashboard.after_calls[-1][0] == 1000
+
+    # Work ended: the app shows the ready message, notifies and closes.
+    dashboard.bot.running = False
+    dashboard._start_when_ready = False
+    dashboard.after_calls[-1][1]()
+    assert dashboard._update_restart_pending is False
+    assert dashboard.progress[-1] == ("v3.6.0 ready — restarting...", 1.0)
+    assert dashboard.notifications == [
+        ("Update ready", "OrbitAutoPilot v3.6.0 will restart now.")
+    ]
+    assert dashboard.after_calls[-1][0] == 300
+    dashboard.after_calls[-1][1]()
+    assert dashboard.closed is True
+
+
+def test_update_check_ignores_a_second_request_while_installing():
+    for attribute in ("_update_checking", "_update_installing", "_update_restart_pending"):
+        dashboard = update_dashboard(**{attribute: True})
+        bind_update_methods(dashboard, "_update_locked")
+        dashboard.update_btn.kwargs["state"] = "untouched"
+        app.GlobalExamDashboard.check_for_updates(dashboard)
+        assert dashboard.update_btn.kwargs["state"] == "untouched"
+        assert dashboard.hidden_progress == 0
+
+
+def test_update_check_cannot_start_twice_in_parallel(monkeypatch):
+    started = fake_update_thread(monkeypatch)
+    dashboard = update_dashboard()
+    bind_update_methods(dashboard, "_tool_width", "_update_locked", "check_for_updates")
+
+    app.GlobalExamDashboard.check_for_updates(dashboard)
+    app.GlobalExamDashboard.check_for_updates(dashboard)
+
+    assert len(started) == 1
+    assert dashboard._update_checking is True
+    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.logs == ["[UPDATE] Checking the release manifest..."]
+    assert dashboard.badges == [("NET", "busy", "CHECK")]
+
+
+def test_update_failure_clears_all_busy_guards_and_restores_the_button():
+    dashboard = update_dashboard(
+        _update_checking=True,
+        _update_installing=True,
+        _update_restart_pending=True,
+        _update_restart_job=7,
+        _silent_update_check=True,
+    )
+    bind_update_methods(
+        dashboard,
+        "_tool_width",
+        "_update_locked",
+        "_reset_update_button",
+        "_update_failed",
+    )
+
+    app.GlobalExamDashboard._update_failed(dashboard, "offline", silent=True)
+
+    assert dashboard._update_checking is False
+    assert dashboard._update_installing is False
+    assert dashboard._update_restart_pending is False
+    assert dashboard._update_restart_job is None
+    assert dashboard.after_cancelled == [7]
+    assert dashboard.update_btn.kwargs["state"] == "normal"
+    assert dashboard.update_btn.kwargs["text"] == "Updates"
+
+
+def test_update_button_stays_disabled_while_an_update_is_installing():
+    dashboard = update_dashboard(_update_installing=True)
+    bind_update_methods(dashboard, "_update_locked", "_reset_update_button")
+
+    app.GlobalExamDashboard._reset_update_button(dashboard)
+
+    assert dashboard.update_btn.kwargs == {}
+
+
+def test_update_check_worker_reports_unexpected_errors(monkeypatch):
+    class ImmediateThread:
+        def __init__(self, target, daemon=False):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    def bad_manifest(**kwargs):
+        raise ValueError("bad manifest")
+
+    monkeypatch.setattr(app.threading, "Thread", ImmediateThread)
+    monkeypatch.setattr(app, "check_for_update", bad_manifest)
+    dashboard = update_dashboard()
+    dashboard._manifest_url = lambda: "https://example.invalid/manifest.json"
+    bind_update_methods(
+        dashboard,
+        "_tool_width",
+        "_update_locked",
+        "check_for_updates",
+        "_reset_update_button",
+        "_update_failed",
+    )
+
+    app.GlobalExamDashboard.check_for_updates(dashboard, silent=True)
+    assert len(dashboard.after_calls) == 1
+    dashboard.after_calls[-1][1]()
+
+    assert dashboard._update_checking is False
+    assert dashboard._update_installing is False
+    assert dashboard.update_btn.kwargs["state"] == "normal"
+    assert "[UPDATE] bad manifest" in dashboard.logs
+
+
+def test_install_worker_reports_unexpected_errors(monkeypatch):
+    def boom(*args, **kwargs):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(app, "run_update", boom)
+    dashboard = update_dashboard(
+        _update_installing=True,
+        _update_restart_pending=False,
+        _silent_update_check=True,
+    )
+    dashboard._manifest_url = lambda: "https://example.invalid/manifest.json"
+    bind_update_methods(
+        dashboard,
+        "_tool_width",
+        "_update_locked",
+        "_reset_update_button",
+        "_update_failed",
+        "_update_progress",
+        "_install_update",
+    )
+
+    app.GlobalExamDashboard._install_update(dashboard)
+    assert len(dashboard.after_calls) == 1
+    dashboard.after_calls[-1][1]()
+
+    assert dashboard._update_installing is False
+    assert dashboard.update_btn.kwargs["state"] == "normal"
+    assert "[UPDATE] no space left" in dashboard.logs
+
+
+def test_startup_timer_uses_the_silent_update_check():
+    calls = []
+    dashboard = SimpleNamespace(
+        _closed=False,
+        check_for_updates=lambda silent=False: calls.append(silent),
+    )
+
+    app.GlobalExamDashboard._run_startup_update_check(dashboard)
+
+    assert calls == [True]
+
+
+def test_startup_timer_skips_a_closed_dashboard():
+    calls = []
+    dashboard = SimpleNamespace(
+        _closed=True,
+        check_for_updates=lambda silent=False: calls.append(silent),
+    )
+
+    app.GlobalExamDashboard._run_startup_update_check(dashboard)
+
+    assert calls == []

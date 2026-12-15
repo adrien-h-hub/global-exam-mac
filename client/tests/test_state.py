@@ -211,3 +211,115 @@ def test_update_url_roundtrips_only_https_values(tmp_path):
     assert state.load_settings(str(path))["update_url"] == wanted["update_url"]
     assert state.save_settings(str(path), {"update_url": "http://insecure"}) is True
     assert state.load_settings(str(path))["update_url"] == ""
+
+
+def test_next_step_hides_while_running_or_queued():
+    hidden = state.resolve_next_step(running=True, engine_error="boom", saved={"target": 5, "completed": 1})
+    assert hidden["kind"] == "hidden"
+    assert hidden["actions"] == []
+    assert state.resolve_next_step(queued=True, engine_error="boom")["kind"] == "hidden"
+
+
+def test_next_step_resumes_the_saved_batch_with_slide_and_eta():
+    saved = {
+        "target": 5,
+        "completed": 2,
+        "question": 4,
+        "url": "https://app.global-exam.com/activity/1/content/2",
+    }
+    result = state.resolve_next_step(saved=saved, minutes=10)
+    assert result["kind"] == "resume"
+    assert result["title_key"] == "next.title.resume"
+    assert result["body_key"] == "next.resume.body_many_slide"
+    assert result["body_params"] == {"left": 3, "total": 5, "slide": 4}
+    assert result["left"] == 3
+    assert result["total"] == 5
+    assert result["duration_seconds"] == 1800
+    assert result["primary_action"] == "resume"
+    assert result["primary_key"] == "next.action.resume"
+    assert result["actions"] == ["resume"]
+
+    singular = state.resolve_next_step(
+        saved={"target": 3, "completed": 2, "question": 0}, minutes=15
+    )
+    assert singular["body_key"] == "next.resume.body_one"
+    assert singular["duration_seconds"] == 900
+
+    singular_slide = state.resolve_next_step(
+        saved={"target": 3, "completed": 2, "question": 7}, minutes=5
+    )
+    assert singular_slide["body_key"] == "next.resume.body_one_slide"
+    assert singular_slide["body_params"]["slide"] == 7
+
+
+def test_next_step_retry_uses_paused_validation_and_selected_slide():
+    saved = {"target": 5, "completed": 1, "question": 6}
+    result = state.resolve_next_step(
+        saved=saved,
+        paused_error={"reason": "validation", "slide": 6},
+        setup_report={"checks": [{"id": "browser", "repair": "install_chromium"}]},
+    )
+    assert result["kind"] == "error"
+    assert result["tone"] == "danger"
+    assert result["body_key"] == "next.error.validation"
+    assert result["body_params"] == {"slide": 6}
+    assert result["primary_action"] == "retry"
+    assert result["primary_key"] == "next.action.retry"
+    assert result["repair"] == "install_chromium"
+    assert result["actions"] == ["retry", "repair", "setup", "support"]
+
+    without_saved = state.resolve_next_step(
+        paused_error={"reason": "validation", "slide": 2}
+    )
+    assert without_saved["primary_key"] == "next.action.retry_plain"
+    assert without_saved["repair"] == ""
+    assert without_saved["actions"] == ["retry", "setup", "support"]
+
+
+def test_next_step_classifies_saved_engine_errors():
+    cases = {
+        "selector": {"message": "waiting for locator('button') timed out"},
+        "login": {"first_line": "HTTP 401 unauthorized"},
+        "browser": {"message": "No compatible browser could be launched."},
+        "generic": {"message": "something odd happened"},
+    }
+    for expected, error in cases.items():
+        result = state.resolve_next_step(engine_error=error)
+        assert result["body_key"] == "next.error." + expected, error
+        assert result["kind"] == "error"
+
+    missing_anchor = state.resolve_next_step(
+        engine_error={"message": "Timeout", "selector_report": {"answers": 0}}
+    )
+    assert missing_anchor["body_key"] == "next.error.selector"
+    assert missing_anchor["error_kind"] == "selector"
+
+    validation_text = state.resolve_next_step(
+        engine_error={"message": "Validation stuck on slide 8"},
+        saved={"target": 5, "completed": 1, "question": 8},
+    )
+    assert validation_text["body_key"] == "next.error.validation"
+    assert validation_text["body_params"] == {"slide": 8}
+
+
+def test_next_step_idle_summarises_preset_and_duration():
+    result = state.resolve_next_step(
+        preset="quick", preset_label="Quick 5", activities=5, minutes=10
+    )
+    assert result["kind"] == "idle"
+    assert result["title_key"] == "next.title.idle"
+    assert result["body_key"] == "next.idle.body_many"
+    assert result["body_params"] == {"preset": "Quick 5", "activities": 5}
+    assert result["duration_seconds"] == 3000
+    assert result["primary_action"] == "start"
+    assert result["primary_key"] == "next.action.start"
+    assert result["actions"] == ["start"]
+
+    one = state.resolve_next_step(activities=1, minutes=5)
+    assert one["body_key"] == "next.idle.body_one"
+    assert one["duration_seconds"] == 300
+
+
+def test_next_step_ignores_malformed_saved_batch():
+    result = state.resolve_next_step(saved={"target": 5, "completed": 5})
+    assert result["kind"] == "idle"

@@ -238,3 +238,233 @@ def clear_batch(path):
     except OSError:
         return False
     return True
+
+
+def _int_value(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _error_text(error):
+    if isinstance(error, dict):
+        pieces = []
+        for key in ("message", "first_line", "type"):
+            value = error.get(key)
+            if value:
+                pieces.append(str(value))
+        return " ".join(pieces).lower()
+    return str(error or "").lower()
+
+
+def _selector_report_missing(report):
+    if not isinstance(report, dict) or not report:
+        return False
+    return any(
+        name in report and not report.get(name)
+        for name in ("app", "buttons", "answers")
+    )
+
+
+def _classify_engine_error(error, selector_report=None):
+    """Map an engine failure to one short, translatable explanation."""
+    text = _error_text(error)
+    report = selector_report
+    if not report and isinstance(error, dict):
+        report = error.get("selector_report")
+    if any(
+        marker in text
+        for marker in ("validation stuck", "could not validate", "validate slide", "validation")
+    ):
+        return "validation"
+    if _selector_report_missing(report) or any(
+        marker in text
+        for marker in (
+            "selector",
+            "locator",
+            "next-step button",
+            "next step button",
+            "strict mode violation",
+        )
+    ):
+        return "selector"
+    if any(
+        marker in text
+        for marker in (
+            "login",
+            "log in",
+            "sign in",
+            "sign-in",
+            "unauthorized",
+            "forbidden",
+            "session expired",
+            "http 401",
+            "http 403",
+            "connexion",
+        )
+    ):
+        return "login"
+    if any(
+        marker in text
+        for marker in (
+            "no compatible browser",
+            "could not be launched",
+            "failed to launch",
+            "launching browser",
+            "chromium",
+            "executable doesn't exist",
+            "playwright install",
+            "browsertype.launch",
+        )
+    ):
+        return "browser"
+    return "generic"
+
+
+def _first_repair(setup_report):
+    if not isinstance(setup_report, dict):
+        return ""
+    for check in setup_report.get("checks") or []:
+        if not isinstance(check, dict):
+            continue
+        repair = check.get("repair")
+        if isinstance(repair, str) and repair.strip():
+            return repair.strip()
+    return ""
+
+
+def resolve_next_step(
+    *,
+    running=False,
+    queued=False,
+    saved=None,
+    engine_error=None,
+    paused_error=None,
+    selector_report=None,
+    setup_report=None,
+    preset="custom",
+    preset_label=None,
+    activities=5,
+    minutes=15,
+):
+    """Choose the single most useful next action for the dashboard card.
+
+    Pure data in, dictionary out: the Tk layer formats text and wires buttons,
+    so every state (resume, retry, idle, hidden) is testable without a display.
+    """
+    hidden = {
+        "kind": "hidden",
+        "tone": "muted",
+        "title_key": "",
+        "body_key": "",
+        "body_params": {},
+        "primary_action": "",
+        "primary_key": "",
+        "actions": [],
+        "repair": "",
+        "duration_seconds": 0,
+        "left": 0,
+        "total": 0,
+    }
+    if running or queued:
+        return hidden
+
+    saved_is_dict = isinstance(saved, dict)
+    saved_target = _int_value(saved.get("target")) if saved_is_dict else 0
+    saved_completed = _int_value(saved.get("completed")) if saved_is_dict else -1
+    saved_valid = saved_is_dict and saved_target > 0 and 0 <= saved_completed < saved_target
+    saved_question = 0
+    if saved_valid:
+        saved_question = max(0, _int_value(saved.get("question"), 0))
+
+    if paused_error or engine_error:
+        paused_reason = ""
+        slide = 0
+        if isinstance(paused_error, dict):
+            paused_reason = str(paused_error.get("reason") or "").strip().lower()
+            slide = max(0, _int_value(paused_error.get("slide"), 0))
+        elif paused_error:
+            paused_reason = str(paused_error).strip().lower()
+        if paused_reason:
+            category = "validation"
+        else:
+            category = _classify_engine_error(engine_error, selector_report)
+        if not slide and isinstance(engine_error, dict):
+            slide = max(0, _int_value(engine_error.get("slide"), 0))
+        if not slide and saved_valid:
+            slide = saved_question
+        repair = _first_repair(setup_report)
+        retry_key = (
+            "next.action.retry"
+            if saved_valid and saved_question > 0
+            else "next.action.retry_plain"
+        )
+        actions = ["retry"]
+        if repair:
+            actions.append("repair")
+        actions.extend(["setup", "support"])
+        return {
+            "kind": "error",
+            "tone": "danger",
+            "title_key": "next.title.error",
+            "body_key": "next.error." + category,
+            "body_params": {"slide": slide} if category == "validation" else {},
+            "primary_action": "retry",
+            "primary_key": retry_key,
+            "actions": actions,
+            "repair": repair,
+            "error_kind": category,
+            "slide": slide,
+            "duration_seconds": 0,
+            "left": 0,
+            "total": 0,
+        }
+
+    if saved_valid:
+        left = saved_target - saved_completed
+        minute_count = max(0, _int_value(minutes, 15))
+        suffix = "one" if left == 1 else "many"
+        body_key = (
+            "next.resume.body_%s_slide" % suffix
+            if saved_question > 0
+            else "next.resume.body_%s" % suffix
+        )
+        return {
+            "kind": "resume",
+            "tone": "accent",
+            "title_key": "next.title.resume",
+            "body_key": body_key,
+            "body_params": {
+                "left": left,
+                "total": saved_target,
+                "slide": saved_question,
+            },
+            "primary_action": "resume",
+            "primary_key": "next.action.resume",
+            "actions": ["resume"],
+            "repair": "",
+            "duration_seconds": left * minute_count * 60,
+            "left": left,
+            "total": saved_target,
+        }
+
+    activity_count = max(1, _int_value(activities, 5))
+    minute_count = max(1, _int_value(minutes, 15))
+    label = str(preset_label or preset or "custom").strip()
+    if not label:
+        label = "Custom"
+    return {
+        "kind": "idle",
+        "tone": "accent",
+        "title_key": "next.title.idle",
+        "body_key": "next.idle.body_one" if activity_count == 1 else "next.idle.body_many",
+        "body_params": {"preset": label, "activities": activity_count},
+        "primary_action": "start",
+        "primary_key": "next.action.start",
+        "actions": ["start"],
+        "repair": "",
+        "duration_seconds": activity_count * minute_count * 60,
+        "left": activity_count,
+        "total": activity_count,
+    }

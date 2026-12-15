@@ -31,9 +31,16 @@ def test_placeholders_match_between_languages():
         assert i18n.placeholders(english) == i18n.placeholders(french), key
 
 
+def test_next_step_copy_has_english_and_french_variants():
+    assert i18n.translate("en", "next.action.resume") == "Resume batch"
+    assert i18n.translate("fr", "next.action.resume") == "Reprendre le lot"
+    assert "Réessayer" in i18n.translate("fr", "next.action.retry")
+    assert i18n.translate("fr", "next.title.idle") == "Prochain lot"
+
+
 def test_translate_formats_and_falls_back_safely():
-    assert i18n.translate("en", "start") == "▶  START BOT"
-    assert i18n.translate("fr", "start") == "▶  DÉMARRER"
+    assert i18n.translate("en", "start") == "Start batch"
+    assert i18n.translate("fr", "start") == "Démarrer le lot"
     assert i18n.translate("en", "progress.status", completed=2, total=5) == "Activity 2 / 5"
     assert i18n.translate("en", "does.not.exist") == "does.not.exist"
     # A missing substitution must not raise inside a Tk callback.
@@ -45,7 +52,7 @@ def test_missing_french_key_falls_back_to_english():
     try:
         assert i18n.translate("fr", "start") == i18n.CATALOG["en"]["start"]
     finally:
-        i18n.CATALOG["fr"]["start"] = "▶  DÉMARRER"
+        i18n.CATALOG["fr"]["start"] = "Démarrer le lot"
 
 
 def test_set_language_only_accepts_known_values():
@@ -57,7 +64,7 @@ def test_set_language_only_accepts_known_values():
 
 def test_t_uses_the_process_language():
     i18n.set_language("fr")
-    assert i18n.t("pause") == "⏹  PAUSE"
+    assert i18n.t("pause") == "Pause"
     assert "Erreur" in i18n.t("engine.error_stopped")
     i18n.set_language("en")
     assert "Restart Engine" in i18n.t("engine.error_stopped")
