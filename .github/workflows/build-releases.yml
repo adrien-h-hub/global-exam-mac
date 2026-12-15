@@ -216,14 +216,42 @@ jobs:
                   return []
               return completed.stdout.split()
 
+          macho_magics = {
+              b"\xfe\xed\xfa\xce",
+              b"\xce\xfa\xed\xfe",
+              b"\xfe\xed\xfa\xcf",
+              b"\xcf\xfa\xed\xfe",
+              b"\xca\xfe\xba\xbe",
+              b"\xbe\xba\xfe\xca",
+              b"\xca\xfe\xba\xbf",
+          }
+
+          def is_macho_file(path):
+              try:
+                  with open(path, "rb") as handle:
+                      return handle.read(4) in macho_magics
+              except OSError:
+                  return False
+
           fixed = 0
           for dist in metadata.distributions():
               name = dist.metadata.get("Name")
               version = dist.version
               if not name or not version:
                   continue
-              wheel = dist.read_text("WHEEL") or ""
-              if "Root-Is-Purelib: true" in wheel:
+              installed = [
+                  pathlib.Path(dist.locate_file(item))
+                  for item in (dist.files or ())
+              ]
+              installed = [
+                  path for path in installed if path.is_file() and is_macho_file(path)
+              ]
+              if not installed:
+                  continue
+              if all(
+                  {"arm64", "x86_64"} <= set(architectures(path))
+                  for path in installed
+              ):
                   continue
               with tempfile.TemporaryDirectory() as temp:
                   download_dir = pathlib.Path(temp) / "wheel"
