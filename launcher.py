@@ -29,7 +29,7 @@ import zipfile
 
 VERSION = "3.5.1"
 APP_VERSION = "3.5.9"
-FALLBACK_VERSION = "3.5.8"
+FALLBACK_VERSION = "3.5.9"
 APP_NAME = "OrbitAutoPilot"
 EXE_NAME = "OrbitAutoPilot.exe"
 MAC_APP_NAME = "OrbitAutoPilot.app"
@@ -42,14 +42,14 @@ REPO = "adrien-h-hub/global-exam-mac"
 RELEASES_API = "https://api.github.com/repos/" + REPO + "/releases?per_page=20"
 ZIP_URL = (
     "https://github.com/" + REPO + "/releases/download/"
-    "v3.5.8/OrbitAutoPilot-3.5.8-windows-x64.zip"
+    "v3.5.9/OrbitAutoPilot-3.5.9-windows-x64.zip"
 )
-ZIP_SHA256 = "793c1306fd35fd34e7905870be8f09a187d0baeccfe2540741c82c49e0f54aa7"
+ZIP_SHA256 = "5827a096836f596403ac32007ade8dcbe7f93ef4b41d570ebf8ad2246858b321"
 MAC_URL = (
     "https://github.com/" + REPO + "/releases/download/"
-    "v3.5.8/OrbitAutoPilot-3.5.8-universal2.dmg"
+    "v3.5.9/OrbitAutoPilot-3.5.9-universal2.dmg"
 )
-MAC_SHA256 = "8d8b9fa79fd055ff95c25aaccb83d37b6144f8a06aba4b614a66798d2f284ae0"
+MAC_SHA256 = "d84b021d410881d2bbfbb3e6c49d92b50bc6b17715268016cd6521782de9f0fc"
 
 # The automated browser engine needs a Chromium that still runs on the Mac.
 # macOS 10.15 and older are refused before anything is downloaded.
