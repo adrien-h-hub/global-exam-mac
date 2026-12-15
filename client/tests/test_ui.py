@@ -1,4 +1,5 @@
 import json
+import stat
 
 import pytest
 
@@ -40,6 +41,13 @@ def test_text_colours_are_readable_per_appearance():
     assert ui.text_color("success", "dark") == "#34D399"
     assert ui.text_color("success", "light") == "#047857"
     assert ui.text_color("unknown-role", "light") == ui.text_color("muted", "light")
+
+
+def test_resolve_appearance_uses_user_choice_then_system():
+    assert ui.resolve_appearance("light", runner=lambda *a, **k: Result("Dark"), is_mac=True) == "light"
+    assert ui.resolve_appearance("dark", runner=lambda *a, **k: Result("Light"), is_mac=True) == "dark"
+    assert ui.resolve_appearance("system", runner=lambda *a, **k: Result("Dark"), is_mac=True) == "dark"
+    assert ui.resolve_appearance("nonsense", runner=lambda *a, **k: Result("Dark"), is_mac=True) == "dark"
 
 
 def test_detect_appearance_prefers_the_environment_override(monkeypatch):
@@ -132,6 +140,7 @@ def test_window_geometry_roundtrip(tmp_path):
     assert ui.save_window_geometry(str(path), "700x800+12+34") is True
     assert ui.load_window_geometry(str(path)) == "700x800+12+34"
     assert json.loads(path.read_text()) == {"geometry": "700x800+12+34"}
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert ui.save_window_geometry(str(path), "not geometry") is False
 
 

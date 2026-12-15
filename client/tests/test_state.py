@@ -38,6 +38,7 @@ def test_settings_roundtrip_and_owner_permissions(tmp_path):
         "accuracy": 88,
         "auto_chain": False,
         "language": "fr",
+        "appearance": "dark",
         "channel": "beta",
         "notifications": False,
                     "reduce_motion": True,
@@ -56,6 +57,11 @@ def test_missing_and_corrupt_settings_use_defaults(tmp_path):
     assert state.load_settings(str(path)) == state.SETTINGS_DEFAULTS
     path.write_text(json.dumps({"settings": {"activities": 7}}), encoding="utf-8")
     assert state.load_settings(str(path))["activities"] == 7
+
+
+def test_appearance_choice_falls_back_to_system():
+    assert state.normalise_settings({"appearance": "DARK"})["appearance"] == "dark"
+    assert state.normalise_settings({"appearance": "sepia"})["appearance"] == "system"
 
 
 def test_nested_settings_file_is_accepted(tmp_path):

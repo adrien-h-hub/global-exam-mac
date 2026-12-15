@@ -257,6 +257,9 @@ def fetch_manifest(
     release rollout is retried with backoff instead of failing the update check.
     """
 
+    if not str(url or "").strip().lower().startswith("https://"):
+        raise UpdateError("manifest invalide : l'URL doit utiliser https.")
+
     def fetch_once():
         with opener(url, timeout=timeout) as response:
             return response.read()
@@ -425,6 +428,14 @@ def has_rollback(target_app=None, exists=os.path.exists):
     return bool(exists(previous_app_path(target_app)))
 
 
+def _shell_quote(value):
+    """Double-quote a path for /bin/sh, escaping every special character."""
+    text = str(value)
+    for char in ("\\", '"', "$", "`"):
+        text = text.replace(char, "\\" + char)
+    return f'"{text}"'
+
+
 def build_helper_script(
     source_app,
     target_app,
@@ -447,24 +458,26 @@ def build_helper_script(
         f"while kill -0 {int(parent_pid)} 2>/dev/null; do sleep 1; done",
         "sleep 1",
     ]
+    target = _shell_quote(target_app)
+    source = _shell_quote(source_app)
     if backup:
-        backup_path = previous_app_path(target_app)
+        backup = _shell_quote(previous_app_path(target_app))
         lines += [
-            f'if [ -d "{target_app}" ]; then',
-            f'  rm -rf "{backup_path}"',
-            f'  ditto "{target_app}" "{backup_path}"',
+            f"if [ -d {target} ]; then",
+            f"  rm -rf {backup}",
+            f"  ditto {target} {backup}",
             "fi",
         ]
     lines += [
-        f'rm -rf "{target_app}"',
-        f'ditto "{source_app}" "{target_app}"',
+        f"rm -rf {target}",
+        f"ditto {source} {target}",
     ]
     if quarantine:
-        lines.append(f'xattr -dr {QUARANTINE_ATTR} "{target_app}" || true')
+        lines.append(f"xattr -dr {QUARANTINE_ATTR} {target} || true")
     if relaunch:
-        lines.append(f'open "{target_app}"')
+        lines.append(f"open {target}")
     if workdir:
-        lines.append(f'rm -rf "{workdir}"')
+        lines.append(f"rm -rf {_shell_quote(workdir)}")
     return "\n".join(lines) + "\n"
 
 
@@ -699,17 +712,19 @@ def apply_update(
 
 def build_rollback_script(backup_app, target_app, parent_pid, relaunch=True):
     """Shell script that puts the saved previous bundle back in place."""
+    backup = _shell_quote(backup_app)
+    target = _shell_quote(target_app)
     lines = [
         "#!/bin/sh",
         "set -eu",
         f"while kill -0 {int(parent_pid)} 2>/dev/null; do sleep 1; done",
         "sleep 1",
-        f'rm -rf "{target_app}"',
-        f'ditto "{backup_app}" "{target_app}"',
-        f'xattr -dr {QUARANTINE_ATTR} "{target_app}" || true',
+        f"rm -rf {target}",
+        f"ditto {backup} {target}",
+        f"xattr -dr {QUARANTINE_ATTR} {target} || true",
     ]
     if relaunch:
-        lines.append(f'open "{target_app}"')
+        lines.append(f"open {target}")
     return "\n".join(lines) + "\n"
 
 

@@ -1,5 +1,26 @@
 # OrbitAutoPilot release notes
 
+## 3.5.7
+
+This release hardens licence login, fixes launcher and update bugs, and adds interface controls.
+
+- **Protected licence login.** The client calls the server functions `login_licence` and `update_licence_heartbeat`. The migration in `supabase/migrations/20261215120000_lock_legacy_licences.sql` enables RLS on the legacy tables, revokes direct access and stores password hashes. **The project owner must run this SQL before the old direct-table access can be locked.** See `SECURITY.md` for the exact steps.
+- **Temporary compatibility.** If the server function is not installed yet, 3.5.7 falls back to the old login path so current licences keep working. After the SQL is applied, the client uses the function and the fallback is never used. Set `ORBIT_DISABLE_LEGACY_LOGIN=1` to turn the fallback off.
+- **Appearance choice.** **Preferences → Appearance** now offers System, Light and Dark. The login screen and dashboard use the same choice.
+- **Copy log.** A new **Copy log** button copies the activity log for support messages.
+- **Quieter update checks.** A background check no longer opens a dialog. When an update is ready, the update button shows the new version.
+- **Password fix.** Leading and trailing spaces in app passwords are no longer removed.
+- **Safer launcher updates.** The root launcher compares the installed version with the release version and replaces old Windows and Mac installs. A Mac app copy is staged first, so a failed copy keeps the previous app. The pinned fallback is now 3.5.6 instead of 3.5.0.
+- **Safer secrets and updates.** The client rejects `service_role` and `sb_secret_` keys, requires an `https://` Supabase URL, and the updater requires an `https://` manifest URL. Shell helper paths are escaped.
+- **Atomic local state.** Window geometry is written atomically with owner-only permissions. The writable-folder probe no longer uses a fixed filename.
+- **Gist installer for Mac and Windows.** The Gist installer now updates both macOS and Windows builds and falls back to the GitHub release manifest if the Gist manifest fails.
+
+**Install on macOS:** download `OrbitAutoPilot-3.5.7-universal2.dmg` below, open it, drag `OrbitAutoPilot.app` to Applications, then open the app. **Install on Windows:** download `OrbitAutoPilot-3.5.7-windows-x64.zip` below, extract it to a writable folder, then run `OrbitAutoPilot.exe`.
+
+**Updating from 3.4.8 or 3.5.6.** Quit the old app, then install the 3.5.7 build. On macOS you can also run `/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --update` after the release appears. macOS 11 or newer is required.
+
+**macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `OrbitAutoPilot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
+
 ## 3.5.6
 
 This release makes the validation button easier to reach when GlobalExam hides it.

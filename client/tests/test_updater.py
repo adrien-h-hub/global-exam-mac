@@ -110,6 +110,18 @@ def test_helper_script_replaces_the_bundle_after_exit():
     assert script.index("kill -0") < script.index("rm -rf")
 
 
+def test_helper_script_escapes_shell_special_characters():
+    script = launcher.build_helper_script(
+        '/tmp/a"$(rm -rf /)`x`.app', "/tmp/b.app", 1
+    )
+    assert '\\"' in script
+    assert "\\$(" in script
+    assert "\\`" in script
+    # The command substitution is present only after a backslash.
+    assert "\\$(rm -rf /)" in script
+    assert '"$(rm' not in script
+
+
 def test_helper_script_can_skip_the_quarantine_reset():
     script = launcher.build_helper_script("/tmp/a.app", "/tmp/b.app", 1, quarantine=False)
     assert "xattr" not in script
@@ -219,6 +231,14 @@ def test_fetch_manifest_wraps_network_errors(monkeypatch):
 
     with pytest.raises(launcher.UpdateError, match="inaccessible"):
         launcher.fetch_manifest("https://example.com/manifest.json", opener=opener)
+
+
+def test_fetch_manifest_rejects_plain_http_without_opening():
+    def opener(*args, **kwargs):
+        raise AssertionError("insecure manifest URL must not be fetched")
+
+    with pytest.raises(launcher.UpdateError, match="https"):
+        launcher.fetch_manifest("http://example.com/manifest.json", opener=opener)
 
 
 def test_fetch_manifest_parses_the_response():

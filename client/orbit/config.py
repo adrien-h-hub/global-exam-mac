@@ -145,10 +145,17 @@ def pick_writable_dir(candidates):
             continue
         try:
             os.makedirs(path, mode=0o700, exist_ok=True)
-            probe_path = os.path.join(path, ".write_probe")
-            with open(probe_path, "w", encoding="utf-8") as probe:
-                probe.write("ok")
-            os.remove(probe_path)
+            handle = tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=path, prefix=".orbit-write-", delete=False
+            )
+            try:
+                with handle:
+                    handle.write("ok")
+            finally:
+                try:
+                    os.remove(handle.name)
+                except OSError:
+                    pass
         except OSError:
             continue
         return path

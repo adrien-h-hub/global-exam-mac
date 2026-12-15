@@ -15,6 +15,7 @@ import json
 import locale
 import os
 import platform
+import plistlib
 import queue
 import re
 import shutil
@@ -27,6 +28,8 @@ import urllib.request
 import zipfile
 
 VERSION = "3.5.1"
+APP_VERSION = "3.5.7"
+FALLBACK_VERSION = "3.5.6"
 APP_NAME = "OrbitAutoPilot"
 EXE_NAME = "OrbitAutoPilot.exe"
 MAC_APP_NAME = "OrbitAutoPilot.app"
@@ -39,14 +42,14 @@ REPO = "adrien-h-hub/global-exam-mac"
 RELEASES_API = "https://api.github.com/repos/" + REPO + "/releases?per_page=20"
 ZIP_URL = (
     "https://github.com/" + REPO + "/releases/download/"
-    "v3.5.0/OrbitAutoPilot-3.5.0-windows-x64.zip"
+    "v3.5.6/OrbitAutoPilot-3.5.6-windows-x64.zip"
 )
-ZIP_SHA256 = "2a59ed86bf55c258952693dc2cdf759b8018da222c7c3ce28971101d98e30775"
+ZIP_SHA256 = "59f8fa2901e092a268f4b8ac0989108dee056f9ad1f7f9ce8d2a596ff5eb5ea8"
 MAC_URL = (
     "https://github.com/" + REPO + "/releases/download/"
-    "v3.5.0/OrbitAutoPilot-3.5.0-universal2.dmg"
+    "v3.5.6/OrbitAutoPilot-3.5.6-universal2.dmg"
 )
-MAC_SHA256 = "cbefb464b08ce6ea185d1e9a8fa06b6293be24c379b764a3799b2bb9f38776a9"
+MAC_SHA256 = "765e30c9b2cbdd272ff5f39f40c13628ef568b1126963bcab3debd8415961e39"
 
 # The automated browser engine needs a Chromium that still runs on the Mac.
 # macOS 10.15 and older are refused before anything is downloaded.
@@ -98,11 +101,11 @@ STRINGS = {
         "version": "Version " + VERSION,
         "platform_windows": "Windows",
         "platform_macos": "macOS",
-        "stage_download": "Downloading OrbitAutoPilot " + VERSION,
+        "stage_download": "Downloading OrbitAutoPilot " + APP_VERSION,
         "detail_download": "OrbitAutoPilot is not installed yet. It will install in your user folder.",
         "stage_check": "Checking the download",
         "detail_check": "The SHA-256 digest must match the official build.",
-        "stage_install": "Installing OrbitAutoPilot " + VERSION,
+        "stage_install": "Installing OrbitAutoPilot " + APP_VERSION,
         "detail_install": "Windows: writing OrbitAutoPilot.exe to your user folder.",
         "stage_copy": "Copying the app to Applications",
         "detail_copy": "macOS: OrbitAutoPilot.app is copied, then opened.",
@@ -129,11 +132,11 @@ STRINGS = {
         "version": "Version " + VERSION,
         "platform_windows": "Windows",
         "platform_macos": "macOS",
-        "stage_download": "Téléchargement d’OrbitAutoPilot " + VERSION,
+        "stage_download": "Téléchargement d’OrbitAutoPilot " + APP_VERSION,
         "detail_download": "OrbitAutoPilot n’est pas encore installé. Il va s’installer dans votre dossier utilisateur.",
         "stage_check": "Vérification du téléchargement",
         "detail_check": "L’empreinte SHA-256 doit correspondre à la version officielle.",
-        "stage_install": "Installation d’OrbitAutoPilot " + VERSION,
+        "stage_install": "Installation d’OrbitAutoPilot " + APP_VERSION,
         "detail_install": "Windows : écriture d’OrbitAutoPilot.exe dans votre dossier utilisateur.",
         "stage_copy": "Copie de l’application dans Applications",
         "detail_copy": "macOS : OrbitAutoPilot.app est copiée, puis ouverte.",
@@ -351,6 +354,54 @@ def macos_target_dir(applications="/Applications", iswritable=os.access):
     return fallback
 
 
+def version_key(value):
+    """A numeric tuple for comparing release versions."""
+    return tuple(int(part) for part in re.findall(r"\d+", str(value or ""))[:4])
+
+
+def version_is_newer(candidate, current):
+    """True when ``candidate`` is newer than ``current`` (or current is unknown)."""
+    candidate_key = version_key(candidate)
+    current_key = version_key(current)
+    return bool(candidate_key) and (not current_key or candidate_key > current_key)
+
+
+def windows_installed_version(exe_path):
+    """Read the version sidecar written by this or the Gist installer."""
+    for sidecar in (exe_path + ".version", os.path.join(os.path.dirname(exe_path), ".version")):
+        try:
+            with open(sidecar, "r", encoding="utf-8") as handle:
+                value = handle.readline().strip()
+            if value:
+                return value
+        except OSError:
+            continue
+    return ""
+
+
+def macos_installed_version(app_path):
+    """Read CFBundleShortVersionString from an installed app bundle."""
+    info = os.path.join(app_path, "Contents", "Info.plist")
+    try:
+        with open(info, "rb") as handle:
+            data = plistlib.load(handle)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return ""
+    return str(
+        data.get("CFBundleShortVersionString") or data.get("CFBundleVersion") or ""
+    ).strip()
+
+
+def write_version_sidecar(exe_path, version):
+    """Remember which release is installed next to a Windows exe."""
+    for sidecar in (exe_path + ".version", os.path.join(os.path.dirname(exe_path), ".version")):
+        try:
+            with open(sidecar, "w", encoding="utf-8") as handle:
+                handle.write(str(version).strip() + "\n")
+        except OSError:
+            continue
+
+
 def installed_app(system=None, folder=None):
     system = system or platform.system()
     if system == "Darwin":
@@ -477,13 +528,15 @@ def extract_exe(archive, folder, on_progress=None):
 
 
 def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, release=None):
-    """Return ``(exe_path, installed_now)``."""
+    """Return ``(exe_path, installed_now)``; old installs are upgraded."""
+    has_release = bool(release)
+    release = release or {}
+    version = str(release.get("version") or FALLBACK_VERSION)
     exe = windows_exe(folder)
     if exe:
-        return exe, False
-
-    release = release or {}
-    version = str(release.get("version") or VERSION)
+        current = windows_installed_version(exe)
+        if not has_release or not version_is_newer(version, current):
+            return exe, False
     url = str(release.get("windows_url") or ZIP_URL)
     expected = str(release.get("windows_sha256") or ZIP_SHA256)
     target = folder or windows_install_dir()
@@ -509,6 +562,7 @@ def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, r
     if on_stage:
         on_stage("install")
     exe = extract_exe(archive, target, report_range(on_progress, 86, 99))
+    write_version_sidecar(exe, version)
     try:
         os.remove(archive)
     except OSError:
@@ -517,16 +571,17 @@ def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, r
 
 
 def copy_app(mount, destination, on_progress=None, on_stage=None, popen=subprocess.Popen):
-    """Copy the .app out of the mounted disk image with ``ditto``."""
+    """Copy the .app with ``ditto`` and swap it in only after the copy succeeds."""
     source = os.path.join(mount, MAC_APP_NAME)
     if not os.path.isdir(source):
         raise InstallError(T["no_app"])
     if on_stage:
         on_stage("copy")
-    if os.path.isdir(destination):
-        shutil.rmtree(destination, ignore_errors=True)
     os.makedirs(os.path.dirname(destination), exist_ok=True)
-    process = popen(["ditto", source, destination])
+    staging = destination + ".new"
+    previous = destination + ".previous"
+    shutil.rmtree(staging, ignore_errors=True)
+    process = popen(["ditto", source, staging])
     step = 0.0
     while process.poll() is None:
         time.sleep(0.25)
@@ -534,18 +589,32 @@ def copy_app(mount, destination, on_progress=None, on_stage=None, popen=subproce
         if on_progress:
             on_progress(80.0 + step * 18.0 / 97.0, "")
     if process.returncode != 0:
+        shutil.rmtree(staging, ignore_errors=True)
         raise InstallError(T["copy"])
+    shutil.rmtree(previous, ignore_errors=True)
+    if os.path.isdir(destination):
+        os.replace(destination, previous)
+    try:
+        os.replace(staging, destination)
+    except OSError:
+        if os.path.isdir(previous) and not os.path.isdir(destination):
+            os.replace(previous, destination)
+        shutil.rmtree(staging, ignore_errors=True)
+        raise InstallError(T["copy"])
+    shutil.rmtree(previous, ignore_errors=True)
     return destination
 
 
 def install_macos(on_progress=None, on_stage=None, opener=None, target_dir=None, release=None):
-    """Return ``(app_path, installed_now)``."""
+    """Return ``(app_path, installed_now)``; old installs are upgraded."""
+    has_release = bool(release)
+    release = release or {}
+    version = str(release.get("version") or FALLBACK_VERSION)
     app = macos_app_path()
     if app:
-        return app, False
-
-    release = release or {}
-    version = str(release.get("version") or VERSION)
+        current = macos_installed_version(app)
+        if not has_release or not version_is_newer(version, current):
+            return app, False
     url = str(release.get("macos_url") or MAC_URL)
     expected = str(release.get("sha256") or MAC_SHA256)
     workroom = tempfile.mkdtemp(prefix="orbit-launcher-")
@@ -918,12 +987,6 @@ def run_gui():
             if platform.system() == "Darwin" and not macos_supported():
                 self.show_unsupported()
                 return
-            existing = installed_app()
-            if existing:
-                self.set_status(T["stage_start"], existing)
-                self.set_progress(100, T["installed"])
-                self.launch(existing)
-                return
             self.begin()
 
         def show_unsupported(self):
@@ -955,13 +1018,12 @@ def run_gui():
             def progress(value, sizes):
                 self.events.put(("progress", value, sizes))
 
-            release = None
             try:
                 release = resolve_release()
             except Exception:
                 # A rate-limited API or a missing manifest must not block the
                 # installer: the pinned build still works.
-                release = None
+                release = {"version": FALLBACK_VERSION, "notes": ""}
             try:
                 if platform.system() == "Darwin":
                     path, _ = install_macos(progress, stage, release=release)
@@ -1090,7 +1152,7 @@ def run_console():
         try:
             release = resolve_release()
         except Exception:
-            release = None
+            release = {"version": FALLBACK_VERSION, "notes": ""}
         if platform.system() == "Darwin":
             path, _ = install_macos(progress, stage, release=release)
         else:

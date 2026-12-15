@@ -15,7 +15,7 @@ import threading
 import time
 import tkinter as tk
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime
 from tkinter import filedialog
 from tkinter import messagebox as tk_messagebox
 
@@ -41,7 +41,12 @@ from .orbit import (
     support,
     ui,
 )
-from .orbit.auth import AuthError, authenticate_with_refresh, load_secrets
+from .orbit.auth import (
+    AuthError,
+    authenticate_with_refresh,
+    load_secrets,
+    report_session_status,
+)
 from .orbit.config import (
     APP_NAME,
     CURRENT_VERSION,
@@ -308,9 +313,9 @@ class StatusBadge:
 # SUPABASE LOGIN GATEWAY
 # =====================================================================
 class LoginWindow(ctk.CTk):
-    def __init__(self, supabase_url, supabase_key, hwids=None, session=None, version=CURRENT_VERSION):
+    def __init__(self, supabase_url, supabase_key, hwids=None, session=None, version=CURRENT_VERSION, appearance=None):
         super().__init__()
-        self.appearance = ui.detect_appearance(is_mac=IS_MAC)
+        self.appearance = ui.resolve_appearance(appearance, is_mac=IS_MAC)
         self.title(i18n.t("login.window_title", version=version))
         self.geometry(
             ui.center_geometry(380, 440, self.winfo_screenwidth(), self.winfo_screenheight())
@@ -321,6 +326,7 @@ class LoginWindow(ctk.CTk):
         self.authenticated = False
         self.authorized_email = ""
         self.logged_username = ""
+        self.licensed_key = ""
         self.show_pass = False
         self._closed = False
         self._verify_inflight = False
@@ -464,7 +470,8 @@ class LoginWindow(ctk.CTk):
             return
 
         username = self.user_entry.get().strip()
-        password = self.pass_entry.get().strip()
+        # Passwords can contain spaces; do not trim them behind the user's back.
+        password = self.pass_entry.get()
         license_key = self.key_entry.get().strip()
 
         if not username or not password or not license_key:
@@ -520,6 +527,7 @@ class LoginWindow(ctk.CTk):
         self.authenticated = True
         self.authorized_email = license_data.get("ge_email") or ""
         self.logged_username = username
+        self.licensed_key = license_key
         if used_hwids:
             # Encrypt the saved session with the fingerprint that matched, not
             # the one from when the login window opened.
@@ -550,10 +558,11 @@ class LoginWindow(ctk.CTk):
 # MAIN DASHBOARD UI
 # =====================================================================
 class GlobalExamDashboard(ctk.CTk):
-    def __init__(self, authorized_email, supabase_client, username, db_connected=False, version=CURRENT_VERSION):
+    def __init__(self, authorized_email, supabase_client, username, db_connected=False, version=CURRENT_VERSION, license_key=""):
         super().__init__()
         self.supabase = supabase_client
         self.username = username
+        self.license_key = license_key
         self.version = version
         self.platform_name = {"Darwin": "macOS", "Windows": "Windows"}.get(
             platform.system(), platform.system()
@@ -594,7 +603,9 @@ class GlobalExamDashboard(ctk.CTk):
         self.bot.authorized_email = authorized_email
 
         self._closed = False
-        self.appearance = ui.detect_appearance(is_mac=IS_MAC)
+        self.appearance = ui.resolve_appearance(
+            self.settings.get("appearance", "system"), is_mac=IS_MAC
+        )
         screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
         self._full_size = fit_window_size(680, 720, screen_width, screen_height)
         minimum = ui.window_minimums(*self._full_size, min_height=620)
@@ -1109,7 +1120,7 @@ class GlobalExamDashboard(ctk.CTk):
         log_toolbar = ctk.CTkFrame(self.log_frame, fg_color="transparent")
         log_toolbar.pack(fill="x", padx=14, pady=(10, 0))
         section_label(log_toolbar, "section.log").pack(side="left")
-        self.history_btn = self._button(
+        self.        self.history_btn = self._button(
             log_toolbar,
             role="outline",
             text="",
@@ -1124,6 +1135,13 @@ class GlobalExamDashboard(ctk.CTk):
         self._tool_buttons.append((self.history_btn, "history.button"))
         ui.describe_widget(
             self.history_btn, self._tr("a11y.history"), self._tr("a11y.history")
+        )
+        self.copy_log_btn = self._tool_button(
+            log_toolbar, "log.copy", self.copy_log
+        )
+        self.copy_log_btn.pack(side="right", padx=(0, 4))
+        ui.describe_widget(
+            self.copy_log_btn, self._tr("a11y.log"), self._tr("log.copy")
         )
 
         self.log_box = ctk.CTkTextbox(
@@ -1631,6 +1649,18 @@ class GlobalExamDashboard(ctk.CTk):
             lambda value: self.set_language_choice(language_values.get(value, "auto")),
         )
 
+        appearance_names = [
+            self._tr("prefs.appearance.system"),
+            self._tr("prefs.appearance.light"),
+            self._tr("prefs.appearance.dark"),
+        ]
+        option_row(
+            "prefs.appearance",
+            appearance_names,
+            self._tr("prefs.appearance." + self.settings.get("appearance", "system")),
+            self.on_appearance_change,
+        )
+
         channel_names = [self._tr("prefs.channel.stable"), self._tr("prefs.channel.beta")]
         option_row(
             "prefs.channel",
@@ -1770,6 +1800,23 @@ class GlobalExamDashboard(ctk.CTk):
         self.settings["channel"] = channel
         self._save_settings_now()
         self.append_log(f"[UPDATE] Channel: {channel}.")
+
+    def on_appearance_change(self, display):
+        values = {
+            self._tr("prefs.appearance.system"): "system",
+            self._tr("prefs.appearance.light"): "light",
+            self._tr("prefs.appearance.dark"): "dark",
+        }
+        choice = values.get(display, "system")
+        self.settings["appearance"] = choice
+        try:
+            ctk.set_appearance_mode(choice)
+        except Exception:
+            pass
+        self.appearance = ui.resolve_appearance(choice, is_mac=IS_MAC)
+        self._save_settings_now()
+        self._apply_appearance()
+        self.append_log(f"[APPEARANCE] Mode: {choice}.")
 
     def on_preferences_toggle(self):
         self.settings["notifications"] = bool(self._notifications_switch.get())
@@ -2182,6 +2229,8 @@ class GlobalExamDashboard(ctk.CTk):
         except tk.TclError:
             pass
 
+        silent_check = bool(silent)
+
         def worker():
             try:
                 manifest = check_for_update(
@@ -2190,9 +2239,9 @@ class GlobalExamDashboard(ctk.CTk):
                     is_windows=IS_WINDOWS,
                 )
             except UpdateError as exc:
-                schedule_ui(self, self._update_failed, str(exc))
+                schedule_ui(self, self._update_failed, str(exc), silent_check)
                 return
-            schedule_ui(self, self._update_checked, manifest)
+            schedule_ui(self, self._update_checked, manifest, silent_check)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -2247,12 +2296,13 @@ class GlobalExamDashboard(ctk.CTk):
             )
         self._show_update_progress(text, ratio)
 
-    def _update_failed(self, message):
+    def _update_failed(self, message, silent=None):
         self._hide_update_progress()
         self.set_badge("NET", "error", "OFFLINE")
         self._reset_update_button()
         self.append_log(f"[UPDATE] {message}")
-        if getattr(self, "_silent_update_check", False):
+        silent = getattr(self, "_silent_update_check", False) if silent is None else silent
+        if silent:
             return
         try:
             tk_messagebox.showwarning(
@@ -2262,13 +2312,14 @@ class GlobalExamDashboard(ctk.CTk):
         except (tk.TclError, RuntimeError):
             pass
 
-    def _update_checked(self, manifest):
+    def _update_checked(self, manifest, silent=None):
         self._reset_update_button()
         self.set_badge("NET", "ok", "ONLINE")
+        silent = getattr(self, "_silent_update_check", False) if silent is None else silent
         if not manifest:
             self._hide_update_progress()
             self.append_log(self._tr("update.log_up_to_date", version=CURRENT_VERSION))
-            if not getattr(self, "_silent_update_check", False):
+            if not silent:
                 try:
                     tk_messagebox.showinfo(
                         self._tr("update.failed_title"),
@@ -2287,6 +2338,18 @@ class GlobalExamDashboard(ctk.CTk):
             self.append_log(
                 self._tr("update.log_notes", notes=notes.splitlines()[0][:200])
             )
+        if silent:
+            self._hide_update_progress()
+            try:
+                self.update_btn.configure(
+                    text=self._tr("tools.update_available", version=manifest["version"]),
+                    width=self._tool_width(
+                        self._tr("tools.update_available", version=manifest["version"])
+                    ),
+                )
+            except (tk.TclError, AttributeError):
+                pass
+            return
         confirm = getattr(tk_messagebox, "askyesno", None)
         if confirm is not None:
             detail = self._tr(
@@ -2543,6 +2606,7 @@ class GlobalExamDashboard(ctk.CTk):
             "accuracy": int(round(self.acc_slider.get())),
             "auto_chain": self.auto_chain_switch.get() == 1,
             "language": self.settings.get("language", "auto"),
+            "appearance": self.settings.get("appearance", "system"),
             "channel": self.settings.get("channel", "stable"),
             "notifications": bool(self.settings.get("notifications", True)),
             "reduce_motion": bool(self.settings.get("reduce_motion", False)),
@@ -2709,6 +2773,19 @@ class GlobalExamDashboard(ctk.CTk):
         except tk.TclError:
             pass
 
+    def copy_log(self):
+        """Copy the visible activity log for a bug report or support message."""
+        try:
+            text = self.log_box.get("1.0", "end-1c")
+            if not text.strip():
+                return
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.update_idletasks()
+        except (tk.TclError, AttributeError):
+            return
+        self.append_log(f"[SYSTEM] {self._tr('log.copied')}")
+
     def append_log(self, msg):
         # Mirror engine lifecycle, warnings and selector probes into the rotating
         # log, so a support bundle contains the real failure without exam content.
@@ -2798,12 +2875,13 @@ class GlobalExamDashboard(ctk.CTk):
             while not self.bot.shutdown_requested:
                 if self.supabase:
                     try:
-                        self.supabase.table("active_sessions").upsert({
-                            "app_username": self.username,
-                            "hwid": candidate_hwids()[0],
-                            "current_status": "FARMING" if self.bot.running else "IDLE",
-                            "last_heartbeat": datetime.now(timezone.utc).isoformat()
-                        }).execute()
+                        report_session_status(
+                            self.supabase,
+                            self.username,
+                            self.license_key,
+                            candidate_hwids()[0],
+                            "FARMING" if self.bot.running else "IDLE",
+                        )
                         self.set_badge("NET", "ok", "ONLINE")
                     except Exception as exc:
                         self.set_badge("NET", "error", "OFFLINE")
@@ -2879,12 +2957,13 @@ class GlobalExamDashboard(ctk.CTk):
         if not self.supabase:
             return
         try:
-            self.supabase.table("active_sessions").upsert({
-                "app_username": self.username,
-                "hwid": candidate_hwids()[0],
-                "current_status": "OFFLINE",
-                "last_heartbeat": datetime.now(timezone.utc).isoformat()
-            }).execute()
+            report_session_status(
+                self.supabase,
+                self.username,
+                self.license_key,
+                candidate_hwids()[0],
+                "OFFLINE",
+            )
         except Exception as exc:
             config.emit(f"[!] Could not report offline status: {exc}")
 
@@ -3331,13 +3410,28 @@ def main(argv=None):
         show_fatal_error(error)
         return 1
 
-    login = LoginWindow(secrets["SUPABASE_URL"], secrets["SUPABASE_KEY"])
+    appearance_setting = saved_settings.get("appearance", "system")
+    try:
+        ctk.set_appearance_mode(
+            appearance_setting if appearance_setting in ("light", "dark") else "system"
+        )
+    except Exception:
+        pass
+    login = LoginWindow(
+        secrets["SUPABASE_URL"],
+        secrets["SUPABASE_KEY"],
+        appearance=appearance_setting,
+    )
     login.mainloop()
     if not login.authenticated:
         return 0
 
     dashboard = GlobalExamDashboard(
-        login.authorized_email, login.supabase, login.logged_username, login.db_connected
+        login.authorized_email,
+        login.supabase,
+        login.logged_username,
+        login.db_connected,
+        license_key=login.licensed_key,
     )
     dashboard.mainloop()
     return 0

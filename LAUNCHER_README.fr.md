@@ -93,10 +93,10 @@ OrbitAutoPilotLauncher.exe --console
 ```
 
 ```text
-[...] Téléchargement d’OrbitAutoPilot 3.5.6
+[...] Téléchargement d’OrbitAutoPilot 3.5.7
 [ 42%] 26.9 MB / 64.0 MB
-[ 84%] OrbitAutoPilot-3.5.6.zip
-[...] Démarrage d’OrbitAutoPilot 3.5.6
+[ 84%] OrbitAutoPilot-3.5.7.zip
+[...] Démarrage d’OrbitAutoPilot 3.5.7
 ```
 
 Une erreur apparaît dans une boîte de dialogue et dans le terminal.
@@ -126,7 +126,7 @@ Si macOS indique que l’application ne peut pas être vérifiée, ouvrez **Rég
 | Étape | Windows | macOS |
 | --- | --- | --- |
 | Trouver l’application | `OrbitAutoPilot.exe` à côté du lanceur ou dans `%LOCALAPPDATA%\OrbitAutoPilot` | `/Applications/OrbitAutoPilot.app` |
-| Télécharger | `OrbitAutoPilot-3.5.6-windows-x64.zip` | `OrbitAutoPilot-3.5.6-universal2.dmg` |
+| Télécharger | `OrbitAutoPilot-3.5.7-windows-x64.zip` | `OrbitAutoPilot-3.5.7-universal2.dmg` |
 | Vérifier | Empreinte SHA-256 du ZIP | Empreinte SHA-256 du DMG |
 | Démarrer | `OrbitAutoPilot.exe` | `OrbitAutoPilot.app` copiée dans **Applications**, puis ouverte |
 
@@ -226,7 +226,7 @@ L’empreinte SHA-256 du ZIP ne correspond pas. Le lanceur a supprimé le fichie
 
 1. Vérifiez votre réseau ou votre VPN. Un proxy peut modifier le fichier.
 2. Relancez le lanceur.
-3. Si l’erreur revient, téléchargez `OrbitAutoPilot-3.5.6-windows-x64.zip` depuis la page des versions, décompressez-le et lancez `OrbitAutoPilot.exe` directement.
+3. Si l’erreur revient, téléchargez `OrbitAutoPilot-3.5.7-windows-x64.zip` depuis la page des versions, décompressez-le et lancez `OrbitAutoPilot.exe` directement.
 
 </details>
 
@@ -263,7 +263,7 @@ Faites un clic droit sur `OrbitAutoPilotLauncher.app` et choisissez **Ouvrir**. 
 <details>
 <summary><strong>Quelle version le lanceur installe-t-il ?</strong></summary>
 
-La 3.5.6, la dernière version publiée. Le lanceur lui-même est en 3.5.1, la version indiquée dans `launcher.py`. Il télécharge la dernière version publiée : une mise à jour normale ne demande donc pas un nouveau lanceur. Pour changer l’étiquette de la fenêtre, modifiez `VERSION`, puis recompilez les binaires. Les valeurs `ZIP_URL`/`ZIP_SHA256` ne servent que de secours si le manifeste ne peut pas être lu ; elles seront mises à jour lors de la prochaine compilation du lanceur.
+La 3.5.7, la dernière version publiée. Le lanceur lui-même est en 3.5.1, la version indiquée dans `launcher.py`. Il télécharge la dernière version publiée : une mise à jour normale ne demande donc pas un nouveau lanceur. Pour changer l’étiquette de la fenêtre, modifiez `VERSION`, puis recompilez les binaires. Les valeurs `ZIP_URL`/`ZIP_SHA256` ne servent que de secours si le manifeste ne peut pas être lu ; elles seront mises à jour lors de la prochaine compilation du lanceur.
 
 </details>
 

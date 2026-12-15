@@ -294,8 +294,18 @@ def test_no_credentials_are_tracked_in_git():
 
     markers = (b"service_role", b"BEGIN PRIVATE KEY", b"SUPABASE_KEY=")
     for name in tracked:
-        # This file contains the markers themselves; it ships no credentials.
-        if name == "client/tests/test_assets.py":
+        # These files contain role names as SQL, code, tests or documentation
+        # markers; they ship no credentials.
+        allowed = {
+            "client/tests/test_assets.py",
+            "client/tests/test_auth.py",
+            "client/orbit/auth.py",
+            "SECURITY.md",
+            "RELEASE_NOTES.md",
+        }
+        if name in allowed or (
+            name.startswith("supabase/migrations/") and name.endswith(".sql")
+        ):
             continue
         path = ROOT / name
         if not path.is_file() or path.stat().st_size > 1_000_000:

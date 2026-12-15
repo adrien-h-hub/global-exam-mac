@@ -11,6 +11,7 @@ import os
 import platform
 import re
 import subprocess
+import tempfile
 
 from . import i18n
 
@@ -223,6 +224,18 @@ def action_states(running, queued=False):
     return {"start": "disabled" if busy else "normal", "pause": "normal" if busy else "disabled"}
 
 
+def resolve_appearance(
+    setting="system", runner=subprocess.run, is_mac=None, environ=None, is_windows=None
+):
+    """User choice wins; ``system`` follows the desktop like before."""
+    value = str(setting or "").strip().lower()
+    if value in APPEARANCES:
+        return value
+    return detect_appearance(
+        runner=runner, is_mac=is_mac, environ=environ, is_windows=is_windows
+    )
+
+
 def detect_appearance(runner=subprocess.run, is_mac=None, environ=None, is_windows=None):
     """Follow the system appearance, with ``ORBIT_APPEARANCE`` as an override.
 
@@ -400,16 +413,32 @@ def load_window_geometry(path):
 
 
 def save_window_geometry(path, geometry):
-    """Persist a window geometry; returns ``True`` when it was written."""
+    """Persist a window geometry atomically with owner-only permissions."""
     if not path or not parse_geometry(geometry):
         return False
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    temporary = None
     try:
-        directory = os.path.dirname(path)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        handle = tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=directory, prefix=".orbit-window-", delete=False
+        )
+        temporary = handle.name
+        with handle:
             json.dump({"geometry": geometry}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
+        os.replace(temporary, path)
     except OSError:
+        if temporary:
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
         return False
     return True
 

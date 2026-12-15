@@ -16,6 +16,7 @@ SETTINGS_DEFAULTS = {
     "accuracy": 85,
     "auto_chain": True,
     "language": "auto",
+    "appearance": "system",
     "channel": "stable",
     "notifications": True,
     "reduce_motion": False,
@@ -32,6 +33,7 @@ BOOL_SETTINGS = ("auto_chain", "notifications", "reduce_motion", "onboarded")
 TEXT_SETTINGS = ("update_url",)
 CHOICES = {
     "language": ("auto", "en", "fr"),
+    "appearance": ("system", "light", "dark"),
     "channel": ("stable", "beta"),
 }
 

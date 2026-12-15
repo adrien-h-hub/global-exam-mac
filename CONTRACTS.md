@@ -9,11 +9,11 @@ The updater (`client/launcher.py`) and the release workflow
 
 ```json
 {
-  "version": "3.5.6",
-  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.5.6/OrbitAutoPilot-3.5.6-universal2.dmg",
+  "version": "3.5.7",
+  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.5.7/OrbitAutoPilot-3.5.7-universal2.dmg",
   "sha256": "<64 hex characters>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.5.6/OrbitAutoPilot-3.5.6-windows-x64.zip",
+  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.5.7/OrbitAutoPilot-3.5.7-windows-x64.zip",
   "windows_sha256": "<64 hex characters>",
   "min_windows": "10",
   "signed": false,

@@ -129,7 +129,7 @@ def test_install_windows_deletes_a_damaged_download(tmp_path, monkeypatch):
     )
     with pytest.raises(launcher.InstallError):
         launcher.install_windows()
-    assert not (tmp_path / (launcher.APP_NAME + "-" + launcher.VERSION + ".zip")).exists()
+    assert not (tmp_path / (launcher.APP_NAME + "-" + launcher.FALLBACK_VERSION + ".zip")).exists()
 
 
 def test_macos_target_dir_falls_back_to_the_home_folder(monkeypatch, tmp_path):
@@ -260,6 +260,77 @@ def test_resolve_release_skips_a_release_without_a_manifest():
     assert seen == [launcher.RELEASES_API, "https://example.test/manifest.json"]
 
 
+def test_version_is_newer_compares_numeric_parts():
+    assert launcher.version_is_newer("3.5.7", "3.5.6")
+    assert launcher.version_is_newer("3.5.7", "")
+    assert launcher.version_is_newer("3.10.0", "3.9.9")
+    assert not launcher.version_is_newer("3.5.6", "3.5.6")
+    assert not launcher.version_is_newer("3.5.6", "3.5.7")
+
+
+def test_windows_version_sidecar_is_read_and_written(tmp_path):
+    exe = tmp_path / launcher.EXE_NAME
+    exe.write_bytes(b"z" * 2048)
+    assert launcher.windows_installed_version(str(exe)) == ""
+    launcher.write_version_sidecar(str(exe), "3.5.7")
+    assert launcher.windows_installed_version(str(exe)) == "3.5.7"
+
+
+def test_install_windows_upgrades_an_old_installed_copy(tmp_path, monkeypatch):
+    exe = tmp_path / launcher.EXE_NAME
+    exe.write_bytes(b"z" * 2048)
+    launcher.write_version_sidecar(str(exe), "3.4.8")
+    downloaded = []
+
+    def fake_download(url, destination, on_progress=None, opener=None):
+        downloaded.append(url)
+        return str(make_zip(Path(destination)))
+
+    monkeypatch.setattr(launcher, "download", fake_download)
+    monkeypatch.setattr(launcher, "sha256_of", lambda path: "a" * 64)
+    release = {
+        "version": "3.5.7",
+        "windows_url": "https://example.test/Orbit-3.5.7.zip",
+        "windows_sha256": "a" * 64,
+    }
+    path, installed = launcher.install_windows(folder=str(tmp_path), release=release)
+    assert path == str(exe)
+    assert installed is True
+    assert downloaded == [release["windows_url"]]
+    assert launcher.windows_installed_version(str(exe)) == "3.5.7"
+
+
+def test_install_windows_keeps_a_current_installed_copy(tmp_path, monkeypatch):
+    exe = tmp_path / launcher.EXE_NAME
+    exe.write_bytes(b"z" * 2048)
+    launcher.write_version_sidecar(str(exe), "3.5.7")
+    monkeypatch.setattr(
+        launcher,
+        "download",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not download")),
+    )
+    release = {
+        "version": "3.5.7",
+        "windows_url": "https://example.test/Orbit-3.5.7.zip",
+        "windows_sha256": "a" * 64,
+    }
+    path, installed = launcher.install_windows(folder=str(tmp_path), release=release)
+    assert path == str(exe)
+    assert installed is False
+
+
+def test_macos_installed_version_reads_info_plist(tmp_path):
+    import plistlib
+
+    app = tmp_path / launcher.MAC_APP_NAME
+    contents = app / "Contents"
+    contents.mkdir(parents=True)
+    with open(contents / "Info.plist", "wb") as handle:
+        plistlib.dump({"CFBundleShortVersionString": "3.5.7"}, handle)
+    assert launcher.macos_installed_version(str(app)) == "3.5.7"
+    assert launcher.macos_installed_version(str(tmp_path / "missing.app")) == ""
+
+
 def test_pinned_fallbacks_are_sha256_checked():
     for digest in (launcher.ZIP_SHA256, launcher.MAC_SHA256):
         assert re.fullmatch(r"[0-9a-f]{64}", digest), digest
@@ -311,4 +382,4 @@ def test_install_windows_reports_the_three_stages(tmp_path, monkeypatch):
     assert stages == ["download", "check", "install"]
     assert installed is True
     assert Path(exe).is_file()
-    assert not (tmp_path / (launcher.APP_NAME + "-" + launcher.VERSION + ".zip")).exists()
+    assert not (tmp_path / (launcher.APP_NAME + "-" + launcher.FALLBACK_VERSION + ".zip")).exists()

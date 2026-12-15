@@ -348,49 +348,31 @@ class _Result:
         self.data = data
 
 
-class _Table:
-    """Minimal Supabase table stand-in with filtering and updates."""
+class FakeRPC:
+    """Minimal Supabase RPC stand-in for the two server functions."""
 
-    def __init__(self, client, name):
+    def __init__(self, client, name, params):
         self.client = client
         self.name = name
-        self.filters = {}
-        self.values = None
-
-    def select(self, *columns):
-        return self
-
-    def eq(self, column, value):
-        self.filters[column] = value
-        return self
-
-    def update(self, values):
-        self.values = dict(values)
-        return self
+        self.params = params
 
     def execute(self):
-        rows = self.client.blacklist if self.name == "hwid_blacklist" else self.client.licenses
-        matched = [
-            row for row in rows if all(row.get(k) == v for k, v in self.filters.items())
-        ]
-        if self.values is not None:
-            self.client.updates.append((self.name, dict(self.values), dict(self.filters)))
-            for row in matched:
-                row.update(self.values)
-        return _Result(matched)
+        self.client.calls.append((self.name, dict(self.params)))
+        if self.name == "update_licence_heartbeat":
+            return _Result({"ok": True})
+        return _Result(self.client.login_response)
 
 
 class FakeSupabase:
-    def __init__(self, licenses=None, blacklist=None):
-        self.licenses = licenses or []
-        self.blacklist = blacklist or []
-        self.updates = []
+    def __init__(self, login_response):
+        self.login_response = login_response
+        self.calls = []
 
-    def table(self, name):
-        return _Table(self, name)
+    def rpc(self, name, params):
+        return FakeRPC(self, name, params)
 
 
-def test_legacy_login_migrates_the_hwid_and_the_session_survives_corruption(sim):
+def test_login_uses_the_server_function_and_the_session_survives_corruption(sim):
     data_dir = config.pick_writable_dir(config.candidate_data_dirs())
     primary = hwid.compute_hwid(is_mac=True)
     legacy = hwid.legacy_hwid()
@@ -398,18 +380,18 @@ def test_legacy_login_migrates_the_hwid_and_the_session_survives_corruption(sim)
     row = {
         "license_key": "KEY-1",
         "app_username": "student",
-        "app_password": "pw",
-        "hwid": legacy,
+        "hwid": primary,
         "expires_at": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat(),
         "ge_email": "student@example.com",
     }
-    client = FakeSupabase([row])
+    client = FakeSupabase({"ok": True, "license": row})
     license_data = auth.authenticate_license(
         client, "student", "pw", "KEY-1", hwid.candidate_hwids(is_mac=True)
     )
     assert license_data["ge_email"] == "student@example.com"
-    assert row["hwid"] == primary
-    assert client.updates == [("licenses", {"hwid": primary}, {"license_key": "KEY-1"})]
+    assert client.calls[0][0] == "login_licence"
+    assert client.calls[0][1]["p_hwids"][0] == primary
+    assert legacy in client.calls[0][1]["p_hwids"]
 
     session_path = os.path.join(data_dir, "session.bin")
     payload = {"username": "student", "license_key": "KEY-1"}

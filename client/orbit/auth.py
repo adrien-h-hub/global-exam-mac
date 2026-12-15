@@ -1,6 +1,13 @@
-"""Licence verification against Supabase."""
+"""Licence verification through the Supabase server functions.
 
+The client never reads or writes the licence tables. Login and heartbeat are
+server-side functions. The publishable key in the build can call only those
+functions.
+"""
+
+import base64
 import json
+import os
 from datetime import datetime, timezone
 
 from . import config, i18n
@@ -13,6 +20,42 @@ class AuthError(Exception):
 
 class MachineMismatchError(AuthError):
     """The licence is bound to a different hardware fingerprint."""
+
+
+_ERROR_KEYS = {
+    "no_hwid": "auth.no_hwid",
+    "banned": "auth.banned",
+    "invalid": "auth.invalid",
+    "bad_expiry": "auth.bad_expiry",
+    "expired": "auth.expired",
+    "binding_failed": "auth.binding_failed",
+    "rate_limited": "auth.rate_limited",
+}
+
+
+def _text(value):
+    """Normalise a value for comparison; never crash on a number."""
+    return "" if value is None else str(value).strip()
+
+
+def _candidate_list(hwids):
+    """Keep the probe order and drop empty or duplicate values."""
+    candidates = []
+    seen = set()
+    for item in hwids or []:
+        value = _text(item)
+        if value and value not in seen:
+            seen.add(value)
+            candidates.append(value)
+    return candidates
+
+
+def _short_hwid(value):
+    """A short, non-sensitive form for the support log."""
+    text = _text(value)
+    if len(text) <= 12:
+        return text or "?"
+    return f"{text[:8]}…{text[-4:]}"
 
 
 def parse_expiry(value):
@@ -31,11 +74,6 @@ def parse_expiry(value):
     return parsed
 
 
-def _text(value):
-    """Normalise a database value for comparison; never crash on a number."""
-    return "" if value is None else str(value).strip()
-
-
 def _same(value, other):
     """Case-insensitive comparison, so text and numeric rows both match."""
     return bool(_text(value)) and _text(value).lower() == _text(other).lower()
@@ -46,34 +84,13 @@ def _matches(value, candidates):
 
 
 def _legacy_binding(value):
-    """True for a bare MAC/node value.
-
-    Before 3.4.8 the licence stored the MAC address as digits. A fallback probe
-    can also store such a node. Both are unstable: a private Wi-Fi address or a
-    random fallback node changes without the customer touching the app. Once the
-    username, password and key are verified, moving this weak binding to the
-    strong fingerprint is safe and stops a false "other computer" lockout.
-    """
+    """True for a bare MAC/node value from releases before 3.4.8."""
     text = _text(value)
     return bool(text) and text.isdigit()
 
 
-def _short_hwid(value):
-    """A short, non-sensitive form for the support log."""
-    text = _text(value)
-    if len(text) <= 12:
-        return text or "?"
-    return f"{text[:8]}…{text[-4:]}"
-
-
 def _save_binding(client, license_key, hwid):
-    """Write the machine binding; return False when the service refuses it.
-
-    The caller decides whether a failed write can be ignored. A key with no
-    binding, or one that must move from an unstable legacy value, is rejected.
-    A failed migration from a binding that already matched this computer does
-    not weaken that binding and may continue.
-    """
+    """Write the machine binding; return False when the service refuses it."""
     try:
         (
             client.table("licenses")
@@ -81,24 +98,32 @@ def _save_binding(client, license_key, hwid):
             .eq("license_key", license_key)
             .execute()
         )
-    except Exception as exc:  # network, permissions or a database error
+    except Exception as exc:
         config.emit(f"[WARNING] Could not save the machine binding: {str(exc)[:160]}")
         return False
     return True
 
 
-def authenticate_license(client, username, password, license_key, hwids):
-    """Validate credentials; raise AuthError on failure.
+def _is_missing_rpc(exc):
+    """True only when the server has not installed our login function yet."""
+    text = " ".join(
+        str(part or "")
+        for part in (exc, getattr(exc, "code", ""), getattr(exc, "message", ""))
+    ).lower()
+    return "login_licence" in text and (
+        "pgrst202" in text
+        or "could not find the function" in text
+        or "schema cache" in text
+    )
 
-    ``hwids`` is ordered most-authoritative first. A licence bound to a weaker
-    fingerprint from an older release is migrated to the primary one on login so
-    existing users are not locked out.
+
+def _legacy_login(client, username, password, license_key, candidates):
+    """Transitional table login for databases without login_licence yet.
+
+    It is used only when the RPC function is missing. Once the lock-down SQL is
+    applied, the RPC exists and this path is never reached.
     """
-    candidates = [value for value in (_text(item) for item in hwids) if value]
-    if not candidates:
-        raise AuthError(i18n.t("auth.no_hwid"))
     primary = candidates[0]
-
     for hwid in candidates:
         blacklist = client.table("hwid_blacklist").select("*").eq("hwid", hwid).execute()
         if blacklist.data:
@@ -114,7 +139,6 @@ def authenticate_license(client, username, password, license_key, hwids):
     )
     if not response.data:
         raise AuthError(i18n.t("auth.invalid"))
-
     license_data = response.data[0]
 
     expires_at = parse_expiry(license_data.get("expires_at"))
@@ -125,9 +149,6 @@ def authenticate_license(client, username, password, license_key, hwids):
 
     db_hwid = license_data.get("hwid")
     if not _text(db_hwid):
-        # A key with no binding must be locked to this computer before it can
-        # be used. Fail closed: swallowing this error would make the key work on
-        # every Mac while the write keeps failing.
         if not _save_binding(client, license_key, primary):
             raise AuthError(i18n.t("auth.binding_failed"))
     elif not _matches(db_hwid, candidates):
@@ -147,11 +168,104 @@ def authenticate_license(client, username, password, license_key, hwids):
                 i18n.t("auth.other_machine", code=_short_hwid(primary))
             )
     elif not _same(db_hwid, primary):
-        # The key already matched this computer (for example through its MAC
-        # address). A failed move to the strong fingerprint does not weaken
-        # that binding, so the login can continue.
         _save_binding(client, license_key, primary)
+    return license_data
 
+
+def _jwt_role(token):
+    """Return the unverified JWT role claim, or an empty string."""
+    parts = str(token or "").split(".")
+    if len(parts) != 3:
+        return ""
+    try:
+        payload = parts[1] + "=" * (-len(parts[1]) % 4)
+        data = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
+    except (ValueError, TypeError, OSError):
+        return ""
+    return str(data.get("role") or "") if isinstance(data, dict) else ""
+
+
+def _privileged_key(key):
+    """Reject server keys that must never ship inside a desktop build."""
+    text = str(key or "").strip()
+    return text.startswith("sb_secret_") or _jwt_role(text) == "service_role"
+
+
+def _rpc_payload(response):
+    """Return the JSON object from a Supabase RPC response, or None."""
+    data = getattr(response, "data", response)
+    if isinstance(data, dict):
+        return data
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+        item = data[0]
+        if "ok" in item:
+            return item
+        if len(item) == 1:
+            value = next(iter(item.values()))
+            if isinstance(value, dict):
+                return value
+    return None
+
+
+def _raise_login_error(payload, primary):
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if error == "other_machine":
+        stored = _text(payload.get("stored_code")) or "?"
+        config.emit(
+            "[AUTH] Machine mismatch: this computer "
+            f"{_short_hwid(primary)}, licence bound to {stored}."
+        )
+        raise MachineMismatchError(
+            i18n.t("auth.other_machine", code=_short_hwid(primary))
+        )
+    key = _ERROR_KEYS.get(error)
+    if key:
+        raise AuthError(i18n.t(key))
+    raise AuthError(i18n.t("auth.server_error"))
+
+
+def authenticate_license(client, username, password, license_key, hwids):
+    """Validate credentials through the server function.
+
+    The server checks the blacklist, password hash, expiry and machine binding.
+    It also moves a legacy binding to the primary fingerprint when needed.
+    """
+    candidates = _candidate_list(hwids)
+    if not candidates:
+        raise AuthError(i18n.t("auth.no_hwid"))
+    primary = candidates[0]
+
+    try:
+        response = client.rpc(
+            "login_licence",
+            {
+                "p_username": username,
+                "p_password": password,
+                "p_license_key": license_key,
+                "p_hwids": candidates,
+            },
+        ).execute()
+    except Exception as exc:
+        if _is_missing_rpc(exc) and os.environ.get("ORBIT_DISABLE_LEGACY_LOGIN") != "1":
+            config.emit(
+                "[AUTH] login_licence is not installed yet; using the legacy login "
+                "until the database lock is applied."
+            )
+            return _legacy_login(client, username, password, license_key, candidates)
+        raise
+    payload = _rpc_payload(response)
+    if not isinstance(payload, dict):
+        raise AuthError(i18n.t("auth.server_error"))
+    if not payload.get("ok"):
+        _raise_login_error(payload, primary)
+
+    license_data = payload.get("license")
+    if not isinstance(license_data, dict) or not license_data:
+        raise AuthError(i18n.t("auth.server_error"))
+    if payload.get("binding_warning"):
+        config.emit(
+            "[WARNING] Could not update the machine binding; login continues."
+        )
     return license_data
 
 
@@ -173,6 +287,41 @@ def authenticate_with_refresh(client, username, password, license_key, hwids, re
     return data, refreshed
 
 
+def report_session_status(client, username, license_key, hwid, status):
+    """Send IDLE, FARMING or OFFLINE through the server heartbeat function."""
+    try:
+        response = client.rpc(
+            "update_licence_heartbeat",
+            {
+                "p_username": username,
+                "p_license_key": license_key,
+                "p_hwid": hwid,
+                "p_status": status,
+            },
+        ).execute()
+    except Exception as exc:
+        text = f"{exc} {getattr(exc, 'code', '')} {getattr(exc, 'message', '')}".lower()
+        if (
+            "update_licence_heartbeat" in text
+            and ("pgrst202" in text or "could not find the function" in text or "schema cache" in text)
+            and os.environ.get("ORBIT_DISABLE_LEGACY_LOGIN") != "1"
+        ):
+            client.table("active_sessions").upsert(
+                {
+                    "app_username": username,
+                    "hwid": hwid,
+                    "current_status": status,
+                    "last_heartbeat": datetime.now(timezone.utc).isoformat(),
+                }
+            ).execute()
+            return True
+        raise
+    payload = _rpc_payload(response)
+    if not isinstance(payload, dict) or not payload.get("ok"):
+        raise AuthError(i18n.t("login.network_error"))
+    return True
+
+
 def load_secrets(filename="ge_secrets.json"):
     """Read the bundled Supabase credentials; return ``(data, error)``."""
     path = resolve_resource_path(filename)
@@ -190,4 +339,8 @@ def load_secrets(filename="ge_secrets.json"):
         return None, i18n.t(
             "auth.secrets_incomplete", filename=filename, missing=", ".join(missing)
         )
+    if not str(data.get("SUPABASE_URL") or "").strip().lower().startswith("https://"):
+        return None, i18n.t("auth.secrets_insecure", filename=filename)
+    if _privileged_key(data.get("SUPABASE_KEY")):
+        return None, i18n.t("auth.secrets_privileged", filename=filename)
     return data, None
