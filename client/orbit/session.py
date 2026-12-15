@@ -14,7 +14,7 @@ import subprocess
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from . import config
+from . import config, proc
 
 KEYCHAIN_SERVICE = "OrbitAutoPilot"
 KEYCHAIN_ACCOUNT = "session"
@@ -43,6 +43,7 @@ def keychain_probe(runner=subprocess.run, is_mac=None, timeout=KEYCHAIN_TIMEOUT)
             text=True,
             check=False,
             timeout=timeout,
+            **proc.hidden_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -123,6 +124,7 @@ class SessionStore:
                 text=True,
                 check=False,
                 timeout=KEYCHAIN_TIMEOUT,
+                **proc.hidden_kwargs(),
             )
         except (OSError, subprocess.SubprocessError):
             return None
@@ -150,6 +152,7 @@ class SessionStore:
                 text=True,
                 check=False,
                 timeout=KEYCHAIN_TIMEOUT,
+                **proc.hidden_kwargs(),
             )
         except (OSError, subprocess.SubprocessError):
             return False
@@ -168,10 +171,11 @@ class SessionStore:
                     "-a",
                     self.account,
                 ],
-                                capture_output=True,
+                capture_output=True,
                 text=True,
                 check=False,
                 timeout=KEYCHAIN_TIMEOUT,
+                **proc.hidden_kwargs(),
             )
         except (OSError, subprocess.SubprocessError):
             return

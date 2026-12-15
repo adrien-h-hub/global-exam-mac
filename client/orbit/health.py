@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+from . import proc
+
 CHECK_IDS = ("data_dir", "browser", "driver", "keychain", "disk", "signature")
 REPAIRS = ("install_chromium", "clear_locks", "open_data_dir")
 
@@ -69,6 +71,7 @@ def _signature_check(is_mac, runner=None, is_windows=False):
                 text=True,
                 check=False,
                 timeout=8,
+                **proc.hidden_kwargs(is_windows=True),
             )
         except (OSError, subprocess.SubprocessError):
             return _check("signature", "unknown", "PowerShell unavailable")
@@ -85,6 +88,7 @@ def _signature_check(is_mac, runner=None, is_windows=False):
             text=True,
             check=False,
             timeout=5,
+            **proc.hidden_kwargs(is_windows=False),
         )
     except (OSError, subprocess.SubprocessError):
         return _check("signature", "unknown", "codesign unavailable")
@@ -278,7 +282,11 @@ def run_repair(name, log=None):
         if not config.IS_MAC:
             return False, "not macOS"
         try:
-            subprocess.run(["open", config.DATA_DIR], check=False)
+            subprocess.run(
+                ["open", config.DATA_DIR],
+                check=False,
+                **proc.hidden_kwargs(is_windows=False),
+            )
         except OSError as exc:
             return False, str(exc)
         return True, config.DATA_DIR

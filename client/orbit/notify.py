@@ -10,6 +10,8 @@ import platform
 import re
 import subprocess
 
+from . import proc
+
 DEFAULT_TITLE = "OrbitAutoPilot"
 MAX_TEXT = 300
 
@@ -130,6 +132,7 @@ def send_notification(
             text=True,
             check=False,
             timeout=timeout,
+            **proc.hidden_kwargs(is_windows=is_windows),
         )
     except Exception:
         return False

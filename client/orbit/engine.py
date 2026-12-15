@@ -22,6 +22,7 @@ from bs4 import BeautifulSoup
 
 from . import i18n
 from . import pacing
+from . import proc
 from . import progress
 from . import resolver
 from . import state as orbit_state
@@ -962,6 +963,7 @@ def install_playwright_chromium(log_callback, timeout=1800, runner=subprocess.ru
             text=True,
             timeout=timeout,
             check=False,
+            **proc.hidden_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log_callback("[WARNING] " + i18n.t("engine.chromium_impossible", error=exc))

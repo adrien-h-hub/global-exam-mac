@@ -600,6 +600,11 @@ class FakeNextDashboard:
         known = ("custom",) + app.orbit_state.PRESET_ORDER
         return self._tr("preset." + (name if name in known else "custom"))
 
+    def _stable_button_width(self, keys, minimum=64, padding=28):
+        return app.GlobalExamDashboard._stable_button_width(
+            self, keys, minimum=minimum, padding=padding
+        )
+
     def start_bot(self):
         self.started += 1
 
@@ -643,7 +648,7 @@ def test_next_step_card_shows_saved_batch_resume(tmp_path, monkeypatch):
     body = dashboard.next_body.options["text"]
     assert "3 of 5 activities left" in body
     assert "slide #4" in body
-    assert "30m 0s" in body
+    assert "34m 45s" in body
     assert dashboard.next_primary_btn.options["text"] == "Resume batch"
     assert dashboard.next_primary_btn.manager == "pack"
     assert dashboard.next_setup_btn.manager == ""
@@ -721,7 +726,7 @@ def test_next_step_card_idle_french_and_hidden_states(tmp_path, monkeypatch):
         dashboard = FakeNextDashboard(activities=5, minutes=10, accuracy=85, auto_chain=True)
         app.GlobalExamDashboard._refresh_next_step(dashboard)
         assert dashboard.next_title.options["text"] == "Prochain lot"
-        assert dashboard.next_body.options["text"] == "Rapide 5 · 5 activités · environ 50m 0s"
+        assert dashboard.next_body.options["text"] == "Rapide 5 · 5 activités · environ 57m 55s"
         assert dashboard.next_primary_btn.options["text"] == "Démarrer le lot"
         assert dashboard.next_setup_btn.manager == ""
         app.GlobalExamDashboard._next_step_primary(dashboard)
@@ -965,6 +970,7 @@ def update_dashboard(bot_running=False, **overrides):
         _start_when_ready = False
         _silent_update_check = False
         _updating_version = ""
+        _available_update = None
         settings = {"channel": "stable"}
 
         def __init__(self):
@@ -985,6 +991,12 @@ def update_dashboard(bot_running=False, **overrides):
 
         def _manifest_urls(self):
             return [self._manifest_url()]
+
+        def _stable_tool_width(self, key, **kwargs):
+            return 160
+
+        def _update_button_width(self):
+            return 160
 
         def _current_settings(self):
             return dict(self.settings)
@@ -1072,6 +1084,7 @@ def _bind_update_flow(dashboard):
         "_set_update_button_available",
         "_begin_update_install",
         "_install_update",
+        "on_update_press",
     )
     return dashboard
 
@@ -1235,7 +1248,7 @@ def test_update_check_ignores_a_second_request_while_installing():
 def test_update_check_cannot_start_twice_in_parallel(monkeypatch):
     started = fake_update_thread(monkeypatch)
     dashboard = update_dashboard()
-    bind_update_methods(dashboard, "_tool_width", "_update_locked", "check_for_updates")
+    bind_update_methods(dashboard, "_tool_width", "_update_button_width", "_update_locked", "check_for_updates")
 
     app.GlobalExamDashboard.check_for_updates(dashboard)
     app.GlobalExamDashboard.check_for_updates(dashboard)
@@ -1258,6 +1271,7 @@ def test_update_failure_clears_all_busy_guards_and_restores_the_button():
     bind_update_methods(
         dashboard,
         "_tool_width",
+        "_update_button_width",
         "_update_locked",
         "_reset_update_button",
         "_update_failed",
@@ -1270,8 +1284,8 @@ def test_update_failure_clears_all_busy_guards_and_restores_the_button():
     assert dashboard._update_restart_pending is False
     assert dashboard._update_restart_job is None
     assert dashboard.after_cancelled == [7]
-    assert dashboard.update_btn.kwargs["state"] == "normal"
-    assert dashboard.update_btn.kwargs["text"] == "Updates"
+    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["text"] == f"Version {app.CURRENT_VERSION}"
 
 
 def test_update_button_stays_disabled_while_an_update_is_installing():
@@ -1292,7 +1306,12 @@ def test_failed_update_shows_a_clear_message_in_english_and_french(monkeypatch):
     dashboard._update_checking = True
     dashboard._update_installing = True
     bind_update_methods(
-        dashboard, "_tool_width", "_update_failed", "_update_locked", "_reset_update_button"
+        dashboard,
+        "_tool_width",
+        "_update_button_width",
+        "_update_failed",
+        "_update_locked",
+        "_reset_update_button",
     )
 
     app.GlobalExamDashboard._update_failed(
@@ -1303,7 +1322,7 @@ def test_failed_update_shows_a_clear_message_in_english_and_french(monkeypatch):
     assert "still works" in prompts[-1][1]
     assert dashboard._update_checking is False
     assert dashboard._update_installing is False
-    assert dashboard.update_btn.kwargs["state"] == "normal"
+    assert dashboard.update_btn.kwargs["state"] == "disabled"
     assert dashboard.closed is False
     assert any("Update download failed" in line for line in dashboard.logs)
 
@@ -1343,6 +1362,7 @@ def test_update_check_worker_reports_unexpected_errors(monkeypatch):
     bind_update_methods(
         dashboard,
         "_tool_width",
+        "_update_button_width",
         "_update_locked",
         "check_for_updates",
         "_reset_update_button",
@@ -1355,7 +1375,8 @@ def test_update_check_worker_reports_unexpected_errors(monkeypatch):
 
     assert dashboard._update_checking is False
     assert dashboard._update_installing is False
-    assert dashboard.update_btn.kwargs["state"] == "normal"
+    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["text"] == f"Version {app.CURRENT_VERSION}"
     assert "[UPDATE] bad manifest" in dashboard.logs
 
 
@@ -1373,6 +1394,7 @@ def test_install_worker_reports_unexpected_errors(monkeypatch):
     bind_update_methods(
         dashboard,
         "_tool_width",
+        "_update_button_width",
         "_update_locked",
         "_reset_update_button",
         "_update_failed",
@@ -1385,7 +1407,8 @@ def test_install_worker_reports_unexpected_errors(monkeypatch):
     dashboard.after_calls[-1][1]()
 
     assert dashboard._update_installing is False
-    assert dashboard.update_btn.kwargs["state"] == "normal"
+    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["text"] == f"Version {app.CURRENT_VERSION}"
     assert "[UPDATE] no space left" in dashboard.logs
 
 

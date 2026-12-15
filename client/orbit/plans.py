@@ -1,4 +1,4 @@
-"""Pure plan, licence-date and discount-code rules.
+"""Pure plan and licence-date rules.
 
 The server SQL is the source of truth. These helpers keep the desktop UI and
 the tests aligned with the same small rules, without Tk or network access.
@@ -9,13 +9,6 @@ from datetime import date, datetime, timedelta, timezone
 PLANS = {"week": 7, "month": 30, "exam": None}
 PLAN_ORDER = ("week", "month", "exam")
 LICENCE_STATUSES = ("active", "expired", "blocked")
-DISCOUNT_ERRORS = (
-    "invalid",
-    "inactive",
-    "expired",
-    "exhausted",
-    "already_redeemed",
-)
 
 
 def parse_date(value):
@@ -116,43 +109,3 @@ def evaluate_licence(licence, today=None):
         "days_left": days_left(end, current),
         "status": status,
     }
-
-
-def discount_validity(
-    code,
-    percent,
-    max_uses,
-    used_count,
-    expires_at,
-    active=True,
-    already_redeemed=False,
-    today=None,
-):
-    """Validate a discount-code row before a server redemption is attempted."""
-    if not str(code or "").strip():
-        return {"ok": False, "error": "invalid", "percent": None}
-    try:
-        percent_value = int(percent)
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "invalid", "percent": None}
-    if not 1 <= percent_value <= 100:
-        return {"ok": False, "error": "invalid", "percent": None}
-    if not active:
-        return {"ok": False, "error": "inactive", "percent": None}
-    expiry = parse_date(expires_at)
-    if expiry is None:
-        return {"ok": False, "error": "invalid", "percent": None}
-    if today_date(today) > expiry:
-        return {"ok": False, "error": "expired", "percent": None}
-    try:
-        max_value = int(max_uses)
-        used_value = int(used_count)
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "invalid", "percent": None}
-    if max_value < 0 or used_value < 0:
-        return {"ok": False, "error": "invalid", "percent": None}
-    if max_value > 0 and used_value >= max_value:
-        return {"ok": False, "error": "exhausted", "percent": None}
-    if already_redeemed:
-        return {"ok": False, "error": "already_redeemed", "percent": None}
-    return {"ok": True, "error": None, "percent": percent_value}

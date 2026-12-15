@@ -27,6 +27,24 @@ import time
 import urllib.request
 import zipfile
 
+def _hidden_kwargs(detached=False):
+    """Keep every child process windowless on Windows."""
+    if platform.system() != "Windows":
+        return {}
+    try:
+        startupinfo = subprocess.STARTUPINFO()
+    except AttributeError:
+        startupinfo = type(
+            "StartupInfo", (), {"dwFlags": 0, "wShowWindow": 0}
+        )()
+    startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+    startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    if detached:
+        flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    return {"creationflags": flags, "startupinfo": startupinfo}
+
+
 VERSION = "3.5.1"
 APP_VERSION = "3.7.1"
 FALLBACK_VERSION = "3.5.9"
@@ -192,6 +210,7 @@ def _system_appearance(system):
                 capture_output=True,
                 text=True,
                 check=False,
+                **_hidden_kwargs(),
             )
             return "dark" if "dark" in result.stdout.lower() else "light"
         if system == "Windows":
@@ -595,7 +614,7 @@ def copy_app(mount, destination, on_progress=None, on_stage=None, popen=subproce
     staging = destination + ".new"
     previous = destination + ".previous"
     shutil.rmtree(staging, ignore_errors=True)
-    process = popen(["ditto", source, staging])
+    process = popen(["ditto", source, staging], **_hidden_kwargs())
     step = 0.0
     while process.poll() is None:
         time.sleep(0.25)
@@ -659,6 +678,7 @@ def install_macos(on_progress=None, on_stage=None, opener=None, target_dir=None,
         check=False,
         capture_output=True,
         text=True,
+        **_hidden_kwargs(),
     )
     if attach.returncode != 0:
         shutil.rmtree(workroom, ignore_errors=True)
@@ -681,7 +701,11 @@ def install_macos(on_progress=None, on_stage=None, opener=None, target_dir=None,
             destination = fallback
     finally:
         subprocess.run(
-            ["hdiutil", "detach", mount, "-quiet"], check=False, capture_output=True, text=True
+            ["hdiutil", "detach", mount, "-quiet"],
+            check=False,
+            capture_output=True,
+            text=True,
+            **_hidden_kwargs(),
         )
         shutil.rmtree(workroom, ignore_errors=True)
     return destination, True
@@ -690,11 +714,11 @@ def install_macos(on_progress=None, on_stage=None, opener=None, target_dir=None,
 def start_app(path):
     system = platform.system()
     if system == "Windows":
-        subprocess.Popen([path], close_fds=True)
+        subprocess.Popen([path], close_fds=True, **_hidden_kwargs())
     elif system == "Darwin":
-        subprocess.Popen(["open", path])
+        subprocess.Popen(["open", path], **_hidden_kwargs())
     else:
-        subprocess.Popen([path])
+        subprocess.Popen([path], **_hidden_kwargs())
 
 
 # --------------------------------------------------------------------------

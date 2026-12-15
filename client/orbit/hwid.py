@@ -20,6 +20,8 @@ import re
 import subprocess
 import uuid
 
+from . import proc
+
 IOREG_COMMAND = ("ioreg", "-rd1", "-c", "IOPlatformExpertDevice")
 SYSTEM_PROFILER_COMMAND = ("system_profiler", "SPHardwareDataType")
 MULTICAST_BIT = 1 << 40
@@ -33,7 +35,12 @@ _PROFILER_UUID = re.compile(r"Hardware UUID:\s*([0-9A-Fa-f][0-9A-Fa-f-]{34,})")
 
 def _run(argv, timeout=10):
     return subprocess.run(
-        list(argv), capture_output=True, text=True, timeout=timeout, check=False
+        list(argv),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        **proc.hidden_kwargs(),
     )
 
 

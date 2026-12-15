@@ -189,7 +189,7 @@ def test_list_commands_and_fake_execution(capsys):
     assert '"ok": true' in capsys.readouterr().out
 
 
-def test_auth_checks_saved_licence_plan_state_and_calls_redeem():
+def test_auth_checks_saved_licence_plan_state_without_redeem_call():
     class Result:
         def __init__(self, data):
             self.data = data
@@ -238,17 +238,7 @@ def test_auth_checks_saved_licence_plan_state_and_calls_redeem():
     expired = Client({"ok": False, "error": "expired"})
     assert auth.check_saved_licence_details(expired, "u", "k", "h")[0] == "expired"
 
-    redeem_client = Client({"ok": True}, {"ok": True, "percent": 20})
-    assert auth.redeem_discount_code(redeem_client, "WELCOME20", "u", "k") == {
-        "ok": True,
-        "percent": 20,
-    }
-    assert redeem_client.calls == [
-        (
-            "redeem_discount_code",
-            {"p_code": "WELCOME20", "p_username": "u", "p_license_key": "k"},
-        )
-    ]
+    assert not hasattr(auth, "redeem_discount_code")
 
 
 def test_sql_migration_has_unique_redemption_and_server_checks():

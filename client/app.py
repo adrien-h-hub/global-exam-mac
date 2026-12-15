@@ -170,6 +170,21 @@ def _fit_button_width(text, minimum, padding=28):
     return max(minimum, len(str(text)) * 6 + padding)
 
 
+def _stable_width_for(keys, minimum=64, padding=28, **kwargs):
+    """Widest label width across both languages so a switch never moves a button."""
+    if isinstance(keys, str):
+        keys = [keys]
+    widths = [minimum]
+    for key in keys:
+        for language in ("en", "fr"):
+            try:
+                text = i18n.translate(language, key, **kwargs)
+            except Exception:
+                continue
+            widths.append(_fit_button_width(text, minimum, padding=padding))
+    return max(widths)
+
+
 def _eyebrow_row(parent, text, style, font_size=8, pad=0):
     """Sky overline label used above Night Orbit headings."""
     row = ctk.CTkFrame(parent, fg_color="transparent")
@@ -699,6 +714,9 @@ class OrbitDial(tk.Canvas):
 class LanguageSwitch(ctk.CTkFrame):
     """The Night Orbit EN/FR switch: rounded border, amber active pill."""
 
+    HALF_WIDTH = 32
+    TOTAL_WIDTH = 72
+
     def __init__(self, parent, command=None, appearance="light"):
         self.appearance = ui.normalise_appearance(appearance)
         self.command = command
@@ -710,14 +728,17 @@ class LanguageSwitch(ctk.CTkFrame):
             border_width=1,
             fg_color="transparent",
             border_color=colors["line"],
+            width=self.TOTAL_WIDTH,
+            height=26,
         )
+        self.pack_propagate(False)
         self.buttons = {}
         for code in ("EN", "FR"):
             button = ctk.CTkButton(
                 self,
                 text=code,
-                width=25,
-                height=19,
+                width=self.HALF_WIDTH,
+                height=20,
                 corner_radius=5,
                 border_width=0,
                 font=_font("mono", 7, "bold"),
@@ -1143,7 +1164,6 @@ class LoginWindow(ctk.CTk):
         self.show_pass = False
         self._closed = False
         self._verify_inflight = False
-        self._discount_inflight = False
         self._approval_inflight = False
         self._renew_url = ""
 
@@ -1307,47 +1327,6 @@ class LoginWindow(ctk.CTk):
         )
         if saved_key:
             self.key_entry.insert(0, saved_key)
-
-        field_label(form, "login.field.discount")
-        discount_row = ctk.CTkFrame(form, fg_color="transparent")
-        discount_row.pack(fill="x", pady=(0, 14))
-        self.discount_entry = ctk.CTkEntry(
-            discount_row,
-            placeholder_text=i18n.t("login.discount_placeholder"),
-            **{**field_style(), "width": 220, "height": 34},
-        )
-        self.discount_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        ui.describe_widget(
-            self.discount_entry,
-            i18n.t("login.a11y_discount"),
-            i18n.t("login.a11y_discount"),
-        )
-        self.discount_btn = ctk.CTkButton(
-            discount_row,
-            text=i18n.t("login.apply_discount"),
-            width=94,
-            height=34,
-            corner_radius=ui.BUTTON_RADIUS,
-            font=_font("body", 8, "bold"),
-            command=getattr(self, "apply_discount_code", lambda: None),
-            **ui.button_style("outline", self.appearance),
-        )
-        self.discount_btn.pack(side="right")
-        ui.describe_widget(
-            self.discount_btn,
-            i18n.t("login.apply_discount"),
-            i18n.t("login.apply_discount"),
-        )
-        self.discount_lbl = ctk.CTkLabel(
-            form,
-            text="",
-            text_color=style["muted"],
-            font=_font("body", 8),
-            wraplength=310,
-            justify="left",
-            anchor="w",
-        )
-        self.discount_lbl.pack(fill="x", pady=(0, 6))
 
         self.login_btn = ctk.CTkButton(
             form,
@@ -1572,57 +1551,6 @@ class LoginWindow(ctk.CTk):
                 )
 
         threading.Thread(target=worker, daemon=True).start()
-
-    def apply_discount_code(self):
-        """Ask the server to validate and record this code before payment."""
-        if self._closed or self._discount_inflight:
-            return
-        if not self.supabase:
-            self._show_discount(i18n.t("discount.error.server_error"), "danger")
-            return
-        username = self.user_entry.get().strip()
-        license_key = self.key_entry.get().strip()
-        code = self.discount_entry.get().strip()
-        if not username or not license_key or not code:
-            self._show_discount(i18n.t("discount.need_fields"), "warn")
-            return
-        self._discount_inflight = True
-        self.discount_btn.configure(state="disabled")
-
-        def worker():
-            try:
-                result = auth.redeem_discount_code(
-                    self.supabase, code, username, license_key
-                )
-            except Exception:
-                result = {"ok": False, "error": "server_error"}
-            schedule_ui(self, self._finish_discount, result)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _show_discount(self, text, role="muted"):
-        try:
-            self.discount_lbl.configure(
-                text=text,
-                text_color=ui.text_color(role, self.appearance),
-            )
-        except tk.TclError:
-            pass
-
-    def _finish_discount(self, result):
-        self._discount_inflight = False
-        try:
-            self.discount_btn.configure(state="normal")
-        except tk.TclError:
-            pass
-        if isinstance(result, dict) and result.get("ok"):
-            percent = result.get("percent", "?")
-            self._show_discount(i18n.t("discount.applied", percent=percent), "success")
-            return
-        error = str((result or {}).get("error") or "invalid").lower()
-        known = ("inactive", "expired", "exhausted", "already_redeemed", "server_error")
-        key = "discount.error." + (error if error in known else "invalid")
-        self._show_discount(i18n.t(key), "warn")
 
     def _finish_error(self, message):
         self._verify_inflight = False
@@ -2099,6 +2027,9 @@ class GlobalExamDashboard(ctk.CTk):
         self.rhythm_name = pacing.normalise_rhythm(
             self.settings.get("rhythm", pacing.DEFAULT_RHYTHM)
         )
+        self.question_count = int(
+            self.settings.get("questions", orbit_state.DEFAULT_QUESTIONS)
+        )
         i18n.set_language(i18n.resolve_language(self.settings["language"]))
         self.exit_code = keepalive.EXIT_OK
         self._auto_resume_pending = False
@@ -2118,6 +2049,7 @@ class GlobalExamDashboard(ctk.CTk):
         self._update_restart_pending = False
         self._update_restart_job = None
         self._update_prompt_window = None
+        self._available_update = None
         self._static_texts = []
         self._updating_controls = False
         self._batch_paused_recorded = False
@@ -2224,7 +2156,6 @@ class GlobalExamDashboard(ctk.CTk):
             on_start=self.start_bot,
             on_pause=self.stop_bot,
         )
-        self._install_menu()
         self._start_background_thread()
         self._start_heartbeat()
         self._watch_scaling()
@@ -2360,6 +2291,28 @@ class GlobalExamDashboard(ctk.CTk):
         """A width that fits the current label, without measuring the font."""
         return max(36, len(str(text)) * 7 + 18)
 
+    def _stable_tool_width(self, key, **kwargs):
+        """Fixed rail/header width from the wider EN and FR label."""
+        widths = [36]
+        for language in ("en", "fr"):
+            try:
+                widths.append(self._tool_width(i18n.translate(language, key, **kwargs)))
+            except Exception:
+                continue
+        return max(widths)
+
+    def _stable_button_width(self, keys, minimum=64, padding=28):
+        """Fixed dialog button width from the wider EN and FR label."""
+        return _stable_width_for(keys, minimum=minimum, padding=padding)
+
+    def _update_button_width(self):
+        """Fixed width for every state of the one header update control."""
+        return max(
+            self._stable_tool_width("tools.update_available", version="0.0.0"),
+            self._stable_tool_width("tools.current_version", version=CURRENT_VERSION),
+            self._stable_tool_width("tools.checking"),
+        )
+
     def _tool_button(
         self,
         parent,
@@ -2377,7 +2330,7 @@ class GlobalExamDashboard(ctk.CTk):
             parent,
             role=role,
             text="",
-            width=self._tool_width(self._tr(key)),
+            width=self._stable_tool_width(key),
             height=height,
             corner_radius=ui.NAV_RADIUS if corner_radius is None else corner_radius,
             font=_font(font_role, font_size),
@@ -2389,9 +2342,10 @@ class GlobalExamDashboard(ctk.CTk):
         return button
 
     def _fit_tool_widths(self):
+        """Keep widths fixed: they already cover both languages."""
         for button, key in self._tool_buttons:
             try:
-                button.configure(width=self._tool_width(self._tr(key)))
+                button.configure(width=self._stable_tool_width(key))
             except tk.TclError:
                 continue
 
@@ -2715,6 +2669,8 @@ class GlobalExamDashboard(ctk.CTk):
     def _build_ui(self):
         self._themed_buttons = []
         self._tool_buttons = []
+        self.QUESTION_BUTTON_WIDTH = 168
+        self.CUSTOM_LINK_WIDTH = 124
         self._appearance_frames = []
         self._appearance_labels = []
         self._appearance_lines = []
@@ -2804,9 +2760,9 @@ class GlobalExamDashboard(ctk.CTk):
         console_lbl.pack(side="left")
         self._appearance_labels.append((console_lbl, "text"))
 
-        self.history_btn = self._tool_button(
+        self.activities_btn = self._tool_button(
             rail,
-            "nav.history",
+            "nav.activities",
             self.open_history,
             role="ghost",
             height=34,
@@ -2815,22 +2771,10 @@ class GlobalExamDashboard(ctk.CTk):
             font_size=10,
             anchor="w",
         )
-        self.history_btn.pack(fill="x", padx=12, pady=(0, 3))
-        self.setup_btn = self._tool_button(
+        self.activities_btn.pack(fill="x", padx=12, pady=(0, 3))
+        self.settings_btn = self._tool_button(
             rail,
-            "nav.setup",
-            self.open_setup_check,
-            role="ghost",
-            height=34,
-            corner_radius=ui.NAV_RADIUS,
-            font_role="body",
-            font_size=10,
-            anchor="w",
-        )
-        self.setup_btn.pack(fill="x", padx=12, pady=(0, 3))
-        self.prefs_btn = self._tool_button(
-            rail,
-            "nav.preferences",
+            "nav.settings",
             self.open_preferences,
             role="ghost",
             height=34,
@@ -2839,33 +2783,7 @@ class GlobalExamDashboard(ctk.CTk):
             font_size=10,
             anchor="w",
         )
-        self.prefs_btn.pack(fill="x", padx=12, pady=(0, 3))
-        self.devices_btn = self._tool_button(
-            rail,
-            "devices.button",
-            self.open_devices,
-            role="ghost",
-            height=34,
-            corner_radius=ui.NAV_RADIUS,
-            font_role="body",
-            font_size=10,
-            anchor="w",
-        )
-        self.devices_btn.pack(fill="x", padx=12, pady=(0, 3))
-        self.owner_btn = None
-        if plans.is_owner(getattr(self, "license_data", {})):
-            self.owner_btn = self._tool_button(
-                rail,
-                "nav.owner",
-                self.open_owner_panel,
-                role="ghost",
-                height=34,
-                corner_radius=ui.NAV_RADIUS,
-                font_role="body",
-                font_size=10,
-                anchor="w",
-            )
-            self.owner_btn.pack(fill="x", padx=12, pady=(0, 3))
+        self.settings_btn.pack(fill="x", padx=12, pady=(0, 3))
 
         sensors = ctk.CTkFrame(rail, fg_color="transparent")
         sensors.pack(fill="x", padx=16, pady=(20, 0))
@@ -2903,12 +2821,27 @@ class GlobalExamDashboard(ctk.CTk):
         self.badges["ENG"].set("idle", "IDLE")
 
         rail_footer = ctk.CTkFrame(rail, fg_color="transparent")
+        self.rail_footer = rail_footer
         rail_footer.pack(side="bottom", fill="x", padx=16, pady=(0, 16))
         footer_line = ctk.CTkFrame(
             rail_footer, height=1, corner_radius=0, fg_color=colors["line"]
         )
         footer_line.pack(fill="x", pady=(0, 12))
         self._appearance_lines.append(footer_line)
+        self.owner_btn = None
+        if plans.is_owner(getattr(self, "license_data", {})):
+            self.owner_btn = self._tool_button(
+                rail_footer,
+                "nav.owner",
+                self.open_owner_panel,
+                role="ghost",
+                height=32,
+                corner_radius=ui.NAV_RADIUS,
+                font_role="body",
+                font_size=9,
+                anchor="w",
+            )
+            self.owner_btn.pack(fill="x", pady=(0, 10))
         licence_title_row = ctk.CTkFrame(rail_footer, fg_color="transparent")
         licence_title_row.pack(fill="x")
         licence_dot = _dot(licence_title_row, colors["ok"], 5)
@@ -2978,13 +2911,7 @@ class GlobalExamDashboard(ctk.CTk):
         )
         lang_line.pack(fill="x", pady=(12, 10))
         self._appearance_lines.append(lang_line)
-        self.language_switch = LanguageSwitch(
-            rail_footer, command=self.on_language_toggle, appearance=self.appearance
-        )
-        self.language_switch.pack(anchor="w")
-        self.language_switch.set("FR" if i18n.get_language() == "fr" else "EN")
-
-        # -- main column: top bar, hero, plan, progress, log --------------
+        # -- main column: top bar, hero, questions, plan, progress, log --
         self.main_frame = ctk.CTkFrame(self, fg_color=colors["bg"], corner_radius=0)
         self.main_frame.pack(side="left", fill="both", expand=True)
         self._appearance_frames.append((self.main_frame, "bg", None))
@@ -3009,27 +2936,22 @@ class GlobalExamDashboard(ctk.CTk):
         self._appearance_labels.append((self.breadcrumb_lbl, "sky"))
         self.tools_row = ctk.CTkFrame(self.header_frame, fg_color="transparent")
         self.tools_row.pack(side="right")
-        self.restart_btn = self._tool_button(
-            self.tools_row, "tools.restart", self.restart_engine
-        )
-        self.support_btn = self._tool_button(
+        self.update_btn = self._button(
             self.tools_row,
-            "tools.support",
-            getattr(self, "create_support_report", self.export_support_bundle),
+            role="outline",
+            text="",
+            width=self._update_button_width(),
+            height=28,
+            corner_radius=ui.NAV_RADIUS,
+            font=_font("body", 9),
+            command=self.on_update_press,
         )
-        self.update_btn = self._tool_button(
-            self.tools_row, "tools.updates", self.check_for_updates
+        self.update_btn.pack(side="right", padx=(8, 0))
+        self.language_switch = LanguageSwitch(
+            self.tools_row, command=self.on_language_toggle, appearance=self.appearance
         )
-        self.click_test_btn = self._tool_button(
-            self.tools_row, "tools.click_test", self.test_validation_click
-        )
-        for button in (
-            self.restart_btn,
-            self.support_btn,
-            self.update_btn,
-            self.click_test_btn,
-        ):
-            button.pack(side="right", padx=(8, 0))
+        self.language_switch.pack(side="right")
+        self.language_switch.set("FR" if i18n.get_language() == "fr" else "EN")
 
         # Renewal banner: shown when 5 days or less remain, or when expired.
         self.renew_frame = ctk.CTkFrame(
@@ -3189,6 +3111,125 @@ class GlobalExamDashboard(ctk.CTk):
         self.hero_dial.pack(side="right", padx=(14, 2), pady=(4, 0))
         self.hero_copy.pack(side="left", fill="both", expand=True)
         self.hero_frame.bind("<Configure>", self._fit_hero_wraps)
+
+        # -- question length card: variant A, three fixed choices --------
+        self.questions_frame = ctk.CTkFrame(
+            self.main_frame,
+            fg_color=colors["surface"],
+            border_width=1,
+            border_color=colors["line"],
+            corner_radius=ui.CARD_RADIUS,
+        )
+        self.questions_frame.pack(fill="x", padx=28, pady=(10, 0))
+        self._appearance_frames.append((self.questions_frame, "surface", "line"))
+        q_inner = ctk.CTkFrame(self.questions_frame, fg_color="transparent")
+        q_inner.pack(fill="x", padx=20, pady=(10, 12))
+        q_head = ctk.CTkFrame(q_inner, fg_color="transparent")
+        q_head.pack(fill="x")
+        q_title = self._static(
+            ctk.CTkLabel(
+                q_head,
+                text="",
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                anchor="w",
+                height=14,
+            ),
+            "questions.label",
+        )
+        q_title.pack(side="left")
+        self._appearance_labels.append((q_title, "muted"))
+        q_hint = self._static(
+            ctk.CTkLabel(
+                q_head,
+                text="",
+                text_color=colors["faint"],
+                font=_font("mono", 7),
+                anchor="e",
+                height=12,
+            ),
+            "questions.hint",
+        )
+        q_hint.pack(side="right")
+        self._appearance_labels.append((q_hint, "faint"))
+        q_row = ctk.CTkFrame(q_inner, fg_color="transparent")
+        q_row.pack(fill="x", pady=(8, 0))
+        self.question_buttons = {}
+        for code in ("short", "normal", "all"):
+            button = self._button(
+                q_row,
+                role="outline",
+                text="",
+                width=self.QUESTION_BUTTON_WIDTH,
+                height=32,
+                corner_radius=ui.BUTTON_RADIUS,
+                font=_font("body", 9, "bold"),
+                command=lambda value=orbit_state.QUESTION_CHOICES[code]: self.on_questions_change(
+                    value
+                ),
+            )
+            self._static(button, "questions." + code)
+            button.pack(side="left", padx=(0, 8))
+            self.question_buttons[code] = button
+        self.question_custom_btn = self._tool_button(
+            q_row,
+            "questions.other",
+            self.toggle_custom_questions,
+            role="ghost",
+            height=30,
+            corner_radius=ui.NAV_RADIUS,
+            font_role="body",
+            font_size=9,
+        )
+        self.question_custom_btn.configure(width=self.CUSTOM_LINK_WIDTH)
+        self.question_custom_btn.pack(side="right")
+        self.question_custom_row = ctk.CTkFrame(q_inner, fg_color="transparent")
+        self.question_custom_lbl = self._static(
+            ctk.CTkLabel(
+                self.question_custom_row,
+                text="",
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                anchor="w",
+                height=16,
+            ),
+            "questions.custom_label",
+        )
+        self.question_custom_lbl.pack(side="left", padx=(0, 8))
+        self._appearance_labels.append((self.question_custom_lbl, "muted"))
+        self.question_custom_entry = ctk.CTkEntry(
+            self.question_custom_row,
+            width=88,
+            height=30,
+            corner_radius=ui.INPUT_RADIUS,
+            border_width=1,
+            border_color=colors["line"],
+            fg_color=colors["bg"],
+            text_color=colors["text"],
+            font=_font("mono", 9),
+        )
+        self.question_custom_entry.pack(side="left")
+        self.question_custom_ok = self._button(
+            self.question_custom_row,
+            role="primary",
+            text="",
+            width=56,
+            height=30,
+            corner_radius=ui.BUTTON_RADIUS,
+            font=_font("body", 9, "bold"),
+            command=self.save_custom_questions,
+        )
+        self._static(self.question_custom_ok, "questions.custom_ok")
+        self.question_custom_ok.pack(side="left", padx=(8, 0))
+        self.question_custom_msg = ctk.CTkLabel(
+            self.question_custom_row,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 8),
+            anchor="w",
+            height=14,
+        )
+        self.question_custom_msg.pack(side="left", padx=(8, 0))
 
         # -- plan card: next batch, sliders, auto-chain and actions ------
         self.plan_frame = ctk.CTkFrame(
@@ -3566,7 +3607,7 @@ class GlobalExamDashboard(ctk.CTk):
             log_toolbar,
             role="on_ink_ghost",
             text="",
-            width=self._tool_width(self._tr("history.button")),
+            width=self._stable_tool_width("history.button"),
             height=24,
             corner_radius=8,
             font=_font("mono", 8),
@@ -3617,23 +3658,35 @@ class GlobalExamDashboard(ctk.CTk):
             self.update_btn, self._tr("a11y.updates"), self._tr("a11y.updates")
         )
         ui.describe_widget(
-            self.support_btn, self._tr("a11y.support"), self._tr("a11y.support")
+            self.activities_btn, self._tr("a11y.history"), self._tr("a11y.history")
         )
         ui.describe_widget(
-            self.setup_btn, self._tr("a11y.setup"), self._tr("a11y.setup")
+            self.settings_btn, self._tr("a11y.preferences"), self._tr("a11y.preferences")
+        )
+        for code, button in self.question_buttons.items():
+            ui.describe_widget(
+                button,
+                self._tr("questions." + code),
+                self._tr("a11y.questions"),
+            )
+        ui.describe_widget(
+            self.question_custom_btn,
+            self._tr("questions.other"),
+            self._tr("a11y.questions_other"),
         )
         ui.describe_widget(
-            self.restart_btn, self._tr("a11y.restart"), self._tr("a11y.restart")
+            self.question_custom_entry,
+            self._tr("questions.custom_label"),
+            self._tr("questions.custom_label"),
         )
         ui.describe_widget(
-            self.click_test_btn,
-            self._tr("a11y.click_test"),
-            self._tr("a11y.click_test"),
-        )
-        ui.describe_widget(
-            self.prefs_btn, self._tr("a11y.preferences"), self._tr("a11y.preferences")
+            self.question_custom_ok,
+            self._tr("questions.custom_ok"),
+            self._tr("questions.custom_ok"),
         )
 
+        self._sync_question_buttons()
+        self._reset_update_button()
         self.on_settings_change()
         self._sync_action_buttons()
 
@@ -3659,6 +3712,10 @@ class GlobalExamDashboard(ctk.CTk):
         self._updating_controls = True
         try:
             self.act_slider.set(values["activities"])
+            self.question_count = int(
+                values.get("questions", orbit_state.DEFAULT_QUESTIONS)
+            )
+            self._sync_question_buttons()
             self.time_slider.set(values["minutes"])
             self.acc_slider.set(values["accuracy"])
             if values["auto_chain"]:
@@ -3719,6 +3776,7 @@ class GlobalExamDashboard(ctk.CTk):
             self.language_switch.set("FR" if i18n.get_language() == "fr" else "EN")
             self.preset_menu.configure(values=self._preset_menu_values())
             self._sync_preset()
+            self._sync_question_buttons()
             self._fit_tool_widths()
         except (tk.TclError, AttributeError):
             pass
@@ -3748,7 +3806,6 @@ class GlobalExamDashboard(ctk.CTk):
             pass
 
         openers = self._take_open_dialog_openers()
-        self._install_menu()
         self.on_settings_change()
         for opener in openers:
             try:
@@ -4186,7 +4243,7 @@ class GlobalExamDashboard(ctk.CTk):
             parent,
             role=role,
             text=text,
-            width=_fit_button_width(text, 64, padding=18),
+            width=self._stable_button_width(key, minimum=64, padding=18),
             height=26,
             corner_radius=8,
             font=_font("body", 8, "bold"),
@@ -4986,7 +5043,7 @@ class GlobalExamDashboard(ctk.CTk):
                 row,
                 role="outline",
                 text=self._tr("setup.repair"),
-                width=_fit_button_width(self._tr("setup.repair"), 80, padding=22),
+                width=self._stable_button_width("setup.repair", minimum=80, padding=22),
                 height=28,
                 corner_radius=8,
                 font=_font("body", 9, "bold"),
@@ -5112,7 +5169,11 @@ class GlobalExamDashboard(ctk.CTk):
                     repair_label = self._tr("setup.repair." + check["repair"])
                     row["repair"].configure(
                         text=repair_label,
-                        width=_fit_button_width(repair_label, 80, padding=22),
+                        width=self._stable_button_width(
+                            "setup.repair." + check["repair"],
+                            minimum=80,
+                            padding=22,
+                        ),
                     )
                     if not row["repair"].winfo_manager():
                         row["repair"].pack(side="right", padx=8)
@@ -5166,7 +5227,7 @@ class GlobalExamDashboard(ctk.CTk):
     # -- preferences -----------------------------------------------------
     def open_preferences(self):
         window, close, container, footer, colors = self._open_dialog(
-            "_prefs_window", "prefs", 600, 660, 540, 590
+            "_prefs_window", "prefs", 640, 740, 560, 620
         )
         if window is None:
             return
@@ -5355,16 +5416,26 @@ class GlobalExamDashboard(ctk.CTk):
             or getattr(self, "export_support_bundle", None)
             or (lambda: None)
         )
+        action_rows = (
+            ("prefs.history", self.open_history),
+            ("prefs.setup", self.open_setup_check),
+            ("prefs.devices", self.open_devices),
+            ("prefs.restart", self.restart_engine),
+            ("prefs.click_test", self.test_validation_click),
+            ("prefs.rollback", self.rollback_app),
+            ("prefs.about", self.show_about),
+            ("prefs.support_report", support_command),
+            ("prefs.open_data", lambda: self._run_setup_repair("open_data_dir")),
+        )
         action_buttons = [
             self._dialog_button(
-                actions, key, command, width=124, height=30
+                actions,
+                key,
+                command,
+                width=max(124, self._stable_button_width(key, minimum=124, padding=24)),
+                height=30,
             )
-            for key, command in (
-                ("prefs.history", self.open_history),
-                ("prefs.setup", self.open_setup_check),
-                ("prefs.support_report", support_command),
-                ("prefs.open_data", lambda: self._run_setup_repair("open_data_dir")),
-            )
+            for key, command in action_rows
         ]
         close_button = self._dialog_button(
             footer, "common.close", close, width=76, height=30
@@ -6197,47 +6268,6 @@ class GlobalExamDashboard(ctk.CTk):
             tk_messagebox.showinfo(self._tr("setup.open_data"), detail)
 
     # -- native menu, diagnostics and updates -----------------------------
-    def _install_menu(self):
-        """Attach the native menu bar (macOS app menu or Windows window menu)."""
-        callbacks = {
-            "about": self.show_about,
-            "check-updates": self.check_for_updates,
-            "restart-engine": self.restart_engine,
-            "export-support": getattr(
-                self, "create_support_report", self.export_support_bundle
-            ),
-            "preferences": self.open_preferences,
-            "setup-check": self.open_setup_check,
-            "history": self.open_history,
-            "rollback": self.rollback_app,
-            "start-bot": self.start_bot,
-            "pause-bot": self.stop_bot,
-            "quit": self.on_close,
-            "close": self.on_close,
-            "minimize": self.iconify,
-            "zoom": self._toggle_zoom,
-            "hide": self.iconify,
-            "cut": lambda: dispatch_virtual_event(self, "<<Cut>>"),
-            "copy": lambda: dispatch_virtual_event(self, "<<Copy>>"),
-            "paste": lambda: dispatch_virtual_event(self, "<<Paste>>"),
-            "select-all": lambda: dispatch_virtual_event(self, "<<SelectAll>>"),
-            "undo": lambda: dispatch_virtual_event(self, "<<Undo>>"),
-            "redo": lambda: dispatch_virtual_event(self, "<<Redo>>"),
-        }
-        try:
-            self.option_add("*tearOff", False)
-            bar, cascades = ui.build_menu(
-                lambda **kwargs: tk.Menu(self, **kwargs),
-                ui.menu_spec(APP_NAME, CURRENT_VERSION, is_mac=IS_MAC, language=i18n.get_language()),
-                callbacks,
-            )
-            self.configure(menu=bar)
-            self._menu_bar = bar
-            self._menu_cascades = cascades
-        except tk.TclError:
-            self._menu_bar = None
-            self._menu_cascades = []
-
     def _toggle_zoom(self):
         try:
             self.attributes("-zoomed", not bool(self.attributes("-zoomed")))
@@ -6603,6 +6633,36 @@ class GlobalExamDashboard(ctk.CTk):
         except Exception:
             pass
 
+    def on_update_press(self):
+        """The one update control: offer an available update, else check."""
+        if self._update_locked():
+            return
+        manifest = getattr(self, "_available_update", None)
+        if not manifest:
+            self.check_for_updates()
+            return
+        version = str(manifest.get("version") or "")
+        notes = (manifest.get("notes") or "").strip()
+        choice = self._update_prompt_choice(version, notes)
+        if choice == "now":
+            self._save_update_settings(
+                orbit_state.accept_update_settings(self.settings, version)
+            )
+            self._begin_update_install(manifest)
+            return
+        self._save_update_settings(
+            orbit_state.snooze_update_settings(self.settings, version)
+        )
+        self._hide_update_progress()
+        until = int(self.settings.get("update_snooze_until") or 0)
+        self.append_log(
+            self._tr(
+                "update.log_snoozed",
+                version=version,
+                until=time.strftime("%Y-%m-%d %H:%M", time.localtime(until)),
+            )
+        )
+
     def check_for_updates(self, silent=False):
         """Query the signed manifest without blocking the Tk thread.
 
@@ -6621,7 +6681,7 @@ class GlobalExamDashboard(ctk.CTk):
             self.update_btn.configure(
                 state="disabled",
                 text=self._tr("tools.checking"),
-                width=self._tool_width(self._tr("tools.checking")),
+                width=self._update_button_width(),
             )
         except tk.TclError:
             pass
@@ -6669,11 +6729,15 @@ class GlobalExamDashboard(ctk.CTk):
     def _reset_update_button(self):
         if self._update_locked():
             return
+        manifest = getattr(self, "_available_update", None)
+        if manifest:
+            self._set_update_button_available(manifest.get("version", ""))
+            return
         try:
             self.update_btn.configure(
-                state="normal",
-                text=self._tr("tools.updates"),
-                width=self._tool_width(self._tr("tools.updates")),
+                state="disabled",
+                text=self._tr("tools.current_version", version=CURRENT_VERSION),
+                width=self._update_button_width(),
             )
         except (tk.TclError, AttributeError):
             pass
@@ -6754,8 +6818,9 @@ class GlobalExamDashboard(ctk.CTk):
         label = self._tr("tools.update_available", version=version)
         try:
             self.update_btn.configure(
+                state="normal",
                 text=label,
-                width=self._tool_width(label),
+                width=self._update_button_width(),
             )
         except (tk.TclError, AttributeError):
             pass
@@ -6840,6 +6905,7 @@ class GlobalExamDashboard(ctk.CTk):
 
     def _update_checked(self, manifest, silent=None):
         self._update_checking = False
+        self._available_update = manifest or None
         self._reset_update_button()
         self.set_badge("NET", "ok", "ONLINE")
         silent = getattr(self, "_silent_update_check", False) if silent is None else silent
@@ -7231,6 +7297,7 @@ class GlobalExamDashboard(ctk.CTk):
         self.bot.target_activities = acts
         self.bot.target_accuracy = acc
         self.bot.time_per_activity_mins = mins
+        self.bot.question_count = int(getattr(self, "question_count", 20))
         self.bot.auto_chain = auto_chain
         setter = getattr(self.bot, "set_rhythm", None)
         if callable(setter):
@@ -7314,10 +7381,127 @@ class GlobalExamDashboard(ctk.CTk):
                 for item, item_role in self._themed_buttons
             ]
 
+    def _sync_question_buttons(self):
+        """Show the chosen length as the filled button."""
+        buttons = getattr(self, "question_buttons", None)
+        if not buttons:
+            return
+        current = int(getattr(self, "question_count", 20))
+        for code, button in buttons.items():
+            value = orbit_state.QUESTION_CHOICES.get(code)
+            role = "primary" if value == current else "outline"
+            try:
+                button.configure(**ui.button_style(role, self.appearance))
+            except (tk.TclError, AttributeError):
+                continue
+            self._themed_buttons = [
+                (item, role if item is button else item_role)
+                for item, item_role in self._themed_buttons
+            ]
+        custom = getattr(self, "question_custom_btn", None)
+        if custom is not None:
+            is_custom = current not in tuple(orbit_state.QUESTION_CHOICES.values())
+            role = "primary" if is_custom else "ghost"
+            try:
+                custom.configure(**ui.button_style(role, self.appearance))
+            except (tk.TclError, AttributeError):
+                pass
+            self._themed_buttons = [
+                (item, role if item is custom else item_role)
+                for item, item_role in self._themed_buttons
+            ]
+
+    def _store_question_choice(self):
+        self.settings = orbit_state.normalise_settings(self._current_settings())
+        self._refresh_estimate()
+        self._refresh_next_step()
+        if not getattr(self, "_initialising_settings", True):
+            self._schedule_settings_save()
+
+    def on_questions_change(self, value):
+        """Pick one of the three fixed lengths."""
+        try:
+            self.question_count = max(0, min(999, int(value)))
+        except (TypeError, ValueError):
+            return
+        row = getattr(self, "question_custom_row", None)
+        if row is not None:
+            try:
+                if row.winfo_manager():
+                    row.pack_forget()
+            except (tk.TclError, AttributeError):
+                pass
+        self._sync_question_buttons()
+        self._store_question_choice()
+
+    def toggle_custom_questions(self):
+        """Open or close the small exact-number field."""
+        row = getattr(self, "question_custom_row", None)
+        entry = getattr(self, "question_custom_entry", None)
+        if row is None or entry is None:
+            return
+        try:
+            if row.winfo_manager():
+                row.pack_forget()
+                return
+            entry.delete(0, "end")
+            current = int(getattr(self, "question_count", 20))
+            if current not in tuple(orbit_state.QUESTION_CHOICES.values()):
+                entry.insert(0, str(current))
+            row.pack(fill="x", pady=(8, 0))
+            msg = getattr(self, "question_custom_msg", None)
+            if msg is not None:
+                msg.configure(text="")
+            entry.focus_set()
+        except (tk.TclError, AttributeError):
+            pass
+
+    def save_custom_questions(self):
+        """Store an exact number from 1 to 999."""
+        entry = getattr(self, "question_custom_entry", None)
+        msg = getattr(self, "question_custom_msg", None)
+        try:
+            raw = entry.get().strip() if entry is not None else ""
+        except (tk.TclError, AttributeError):
+            raw = ""
+        parts = raw.split()
+        if len(parts) != 1:
+            value = None
+        else:
+            try:
+                value = int(parts[0])
+            except ValueError:
+                value = None
+        if value is None or not 1 <= value <= 999:
+            if msg is not None:
+                try:
+                    msg.configure(
+                        text=self._tr("questions.invalid"),
+                        text_color=ui.text_color("warn", self.appearance),
+                    )
+                except (tk.TclError, AttributeError):
+                    pass
+            return
+        self.question_count = value
+        row = getattr(self, "question_custom_row", None)
+        try:
+            if row is not None and row.winfo_manager():
+                row.pack_forget()
+        except (tk.TclError, AttributeError):
+            pass
+        self._sync_question_buttons()
+        self._store_question_choice()
+
     def _estimated_remaining(self, acts, completed=0):
         """Seconds left: questions left x average time per question, pauses included."""
         left = max(0, int(acts or 0) - int(completed or 0))
-        questions = max(1, int(getattr(self.bot, "current_total_questions", 0) or 0))
+        chosen = int(getattr(self, "question_count", 20) or 0)
+        if chosen > 0:
+            questions = chosen
+        else:
+            questions = max(
+                1, int(getattr(self.bot, "current_total_questions", 0) or 0) or 20
+            )
         minutes = int(getattr(self.bot, "time_per_activity_mins", 15) or 15)
         per_activity = minutes * 60.0 + pacing.average_pause(self.rhythm_name) * questions
         return int(round(left * per_activity))
@@ -7350,6 +7534,7 @@ class GlobalExamDashboard(ctk.CTk):
     def _current_settings(self):
         return {
             "activities": int(round(self.act_slider.get())),
+            "questions": int(getattr(self, "question_count", 20)),
             "minutes": int(round(self.time_slider.get())),
             "accuracy": int(round(self.acc_slider.get())),
             "rhythm": getattr(self, "rhythm_name", pacing.DEFAULT_RHYTHM),
@@ -7525,6 +7710,16 @@ class GlobalExamDashboard(ctk.CTk):
         minutes = int(
             settings.get("minutes", getattr(bot, "time_per_activity_mins", 15)) or 15
         )
+        chosen_questions = int(
+            settings.get("questions", getattr(self, "question_count", 20)) or 0
+        )
+        pause_seconds = (
+            pacing.average_pause(
+                getattr(self, "rhythm_name", pacing.DEFAULT_RHYTHM)
+            )
+            if chosen_questions > 0
+            else 0.0
+        )
         preset_name = orbit_state.match_preset(settings) if settings else "custom"
         paused_error = self._paused_error
         error = None
@@ -7542,6 +7737,8 @@ class GlobalExamDashboard(ctk.CTk):
             preset_label=self._preset_display(preset_name),
             activities=activities,
             minutes=minutes,
+            questions=chosen_questions,
+            pause_seconds=pause_seconds,
         )
         self._next_step_result = result
         visible = result.get("kind") != "hidden"
@@ -7605,7 +7802,9 @@ class GlobalExamDashboard(ctk.CTk):
             primary_label = self._tr(result["primary_key"])
             self.next_primary_btn.configure(
                 text=primary_label,
-                width=_fit_button_width(primary_label, 120, padding=30),
+                width=self._stable_button_width(
+                    result["primary_key"], minimum=120, padding=30
+                ),
                 state="normal",
             )
             show_action(self.next_primary_btn)
@@ -7617,7 +7816,9 @@ class GlobalExamDashboard(ctk.CTk):
                 repair_label = self._tr("setup.repair." + repair)
                 self.next_repair_btn.configure(
                     text=repair_label,
-                    width=_fit_button_width(repair_label, 100),
+                    width=self._stable_button_width(
+                        "setup.repair." + repair, minimum=100
+                    ),
                     state="normal",
                 )
                 show_action(self.next_repair_btn)
@@ -7643,7 +7844,7 @@ class GlobalExamDashboard(ctk.CTk):
                     label = self._tr(key)
                     button.configure(
                         text=label,
-                        width=_fit_button_width(label, min_width),
+                        width=self._stable_button_width(key, minimum=min_width),
                         state="normal",
                     )
                     if not button.winfo_manager():
@@ -8230,10 +8431,12 @@ class GlobalExamDashboard(ctk.CTk):
         self.append_log("[ENGINE] " + self._tr("engine.restarting"))
         self.update_status(self._tr("engine.restarting"))
         self.set_badge("ENG", "busy", "RESTART")
-        try:
-            self.restart_btn.configure(state="disabled")
-        except tk.TclError:
-            pass
+        restart_button = getattr(self, "restart_btn", None)
+        if restart_button is not None:
+            try:
+                restart_button.configure(state="disabled")
+            except tk.TclError:
+                pass
         if self.bot.engine_alive:
             self.bot.request_restart()
             # request_restart() saw running=False; keep the batch intent from
@@ -8262,8 +8465,11 @@ class GlobalExamDashboard(ctk.CTk):
         self._start_background_thread()
 
     def _reset_restart_button(self):
+        button = getattr(self, "restart_btn", None)
+        if button is None:
+            return
         try:
-            self.restart_btn.configure(state="normal")
+            button.configure(state="normal")
         except tk.TclError:
             pass
 
@@ -8871,19 +9077,13 @@ def smoke_test(report_path=None):
     guarded("ui_polish", ui_polish_check)
 
     def native_menu_check():
-        spec = ui.menu_spec(APP_NAME, config.CURRENT_VERSION, is_mac=True)
-        titles = [section["title"] for section in spec]
-        commands = {item.get("command") for section in spec for item in section["items"]}
-        ok = titles[0] == APP_NAME and {"Edit", "Window"} <= set(titles)
-        ok = ok and {
-            "quit",
-            "close",
-            "copy",
-            "paste",
-            "export-support",
-            "restart-engine",
-        } <= commands
-        return ok, f"menus={','.join(titles)}"
+        """The 3.7.2 interface has no native menu bar and no menu helpers."""
+        ok = (
+            not hasattr(ui, "menu_spec")
+            and not hasattr(ui, "build_menu")
+            and not hasattr(GlobalExamDashboard, "_install_menu")
+        )
+        return ok, "menus=removed"
 
     guarded("native_menu", native_menu_check)
 

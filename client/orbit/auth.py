@@ -384,22 +384,6 @@ def request_account(client, username, email, password, license_key, message=""):
     return payload
 
 
-def redeem_discount_code(client, code, username, license_key):
-    """Ask the server to validate and record one discount-code redemption."""
-    response = client.rpc(
-        "redeem_discount_code",
-        {
-            "p_code": code,
-            "p_username": username,
-            "p_license_key": license_key,
-        },
-    ).execute()
-    payload = _rpc_payload(response)
-    if not isinstance(payload, dict):
-        return {"ok": False, "error": "server_error"}
-    return payload
-
-
 def load_secrets(filename="ge_secrets.json"):
     """Read the bundled Supabase credentials; return ``(data, error)``."""
     path = resolve_resource_path(filename)

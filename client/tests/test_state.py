@@ -34,6 +34,7 @@ def test_settings_roundtrip_and_owner_permissions(tmp_path):
     path = tmp_path / "settings.json"
     wanted = {
         "activities": 12,
+        "questions": 15,
         "minutes": 30,
         "accuracy": 88,
         "rhythm": "prudent",

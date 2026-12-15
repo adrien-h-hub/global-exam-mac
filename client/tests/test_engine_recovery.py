@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from client.orbit import engine, i18n, ui
+from client.orbit import engine, i18n
 
 
 def make_controller(ready=None, logs=None, statuses=None, events=None):
@@ -240,14 +240,6 @@ def test_a_long_lived_session_gets_a_fresh_retry_budget(monkeypatch):
     # budget; shutdown ends the test instead of the retry limit.
     assert len(attempts) == 3
     assert "after 2 automatic restarts" not in " ".join(logs)
-
-
-def test_menu_offers_the_engine_restart_command():
-    spec = ui.menu_spec("OrbitAutoPilot", "3.4.8", is_mac=True)
-    items = {
-        item["label"]: item for section in spec for item in section["items"] if "label" in item
-    }
-    assert items["Restart Browser Engine"]["command"] == "restart-engine"
 
 
 class FakePage:

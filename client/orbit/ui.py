@@ -11,9 +11,10 @@ import os
 import platform
 import re
 import subprocess
+
+from . import proc
 import tempfile
 
-from . import i18n
 
 APPEARANCES = ("dark", "light")
 
@@ -368,6 +369,7 @@ def detect_appearance(runner=subprocess.run, is_mac=None, environ=None, is_windo
                 capture_output=True,
                 text=True,
                 check=False,
+                **proc.hidden_kwargs(is_windows=True),
             )
         except (OSError, subprocess.SubprocessError):
             return "dark"
@@ -380,6 +382,7 @@ def detect_appearance(runner=subprocess.run, is_mac=None, environ=None, is_windo
             capture_output=True,
             text=True,
             check=False,
+            **proc.hidden_kwargs(is_windows=False),
         )
     except (OSError, subprocess.SubprocessError):
         return "dark"
@@ -727,125 +730,3 @@ def refresh_description(widget, description):
     except Exception:
         pass
     return widget
-
-
-def menu_spec(app_name, version="", is_mac=True, language="en"):
-    """Native menu bar definition, localised and testable as data.
-
-    Command identifiers map to callbacks in ``client.app``. ``language``
-    defaults to English so callers that do not care keep the old contract.
-    """
-
-    def tr(key, **kwargs):
-        return i18n.translate(language, key, **kwargs)
-
-    if not is_mac:
-        # Windows shows this menu bar inside the window. Keep the same commands
-        # as macOS, with Ctrl accelerators instead of Command glyphs.
-        return [
-            {
-                "title": tr("menu.file"),
-                "items": [
-                    {"label": tr("menu.setup"), "command": "setup-check"},
-                    {"label": tr("menu.history"), "command": "history"},
-                    {"label": tr("menu.preferences"), "command": "preferences"},
-                    {"separator": True},
-                    {"label": tr("menu.support"), "command": "export-support"},
-                    {"separator": True},
-                    {"label": tr("menu.quit_plain"), "command": "quit", "accelerator": "Ctrl+Q"},
-                ],
-            },
-            {
-                "title": tr("menu.automation"),
-                "items": [
-                    {"label": tr("menu.start"), "command": "start-bot", "accelerator": "Ctrl+R"},
-                    {"label": tr("menu.pause"), "command": "pause-bot", "accelerator": "Ctrl+Shift+P"},
-                ],
-            },
-            {
-                "title": tr("tools.updates").rstrip("…"),
-                "items": [
-                    {"label": tr("menu.check_updates"), "command": "check-updates"},
-                    {"label": tr("menu.restart"), "command": "restart-engine"},
-                    {"label": tr("rollback.menu"), "command": "rollback"},
-                    {"separator": True},
-                    {"label": tr("menu.about", app=app_name, version=version).strip(), "command": "about"},
-                ],
-            },
-        ]
-    return [
-        {
-            "title": app_name,
-            "items": [
-                {"label": tr("menu.about", app=app_name, version=version).strip(), "command": "about"},
-                {"separator": True},
-                {"label": tr("menu.preferences"), "command": "preferences", "accelerator": "⌘,"},
-                {"label": tr("menu.check_updates"), "command": "check-updates", "accelerator": "⌘U"},
-                {"label": tr("menu.setup"), "command": "setup-check", "accelerator": "⇧⌘K"},
-                {"label": tr("menu.history"), "command": "history", "accelerator": "⌘Y"},
-                {"label": tr("menu.restart"), "command": "restart-engine"},
-                {
-                    "label": tr("menu.support"),
-                    "command": "export-support",
-                    "accelerator": "⇧⌘D",
-                },
-                {"label": tr("rollback.menu"), "command": "rollback"},
-                {"separator": True},
-                {"label": tr("menu.hide", app=app_name), "command": "hide", "accelerator": "⌘H"},
-                {"label": tr("menu.quit", app=app_name), "command": "quit", "accelerator": "⌘Q"},
-            ],
-        },
-        {
-            "title": tr("menu.automation"),
-            "items": [
-                {"label": tr("menu.start"), "command": "start-bot", "accelerator": "⌘R"},
-                {"label": tr("menu.pause"), "command": "pause-bot", "accelerator": "⇧⌘P"},
-            ],
-        },
-        {
-            "title": tr("menu.edit"),
-            "items": [
-                {"label": tr("menu.undo"), "command": "undo", "accelerator": "⌘Z"},
-                {"label": tr("menu.redo"), "command": "redo", "accelerator": "⇧⌘Z"},
-                {"separator": True},
-                {"label": tr("menu.cut"), "command": "cut", "accelerator": "⌘X"},
-                {"label": tr("menu.copy"), "command": "copy", "accelerator": "⌘C"},
-                {"label": tr("menu.paste"), "command": "paste", "accelerator": "⌘V"},
-                {"label": tr("menu.select_all"), "command": "select-all", "accelerator": "⌘A"},
-            ],
-        },
-        {
-            "title": tr("menu.window"),
-            "items": [
-                {"label": tr("menu.minimize"), "command": "minimize", "accelerator": "⌘M"},
-                {"label": tr("menu.zoom"), "command": "zoom"},
-                {"separator": True},
-                {"label": tr("menu.close"), "command": "close", "accelerator": "⌘W"},
-            ],
-        },
-    ]
-
-
-def build_menu(menu_factory, spec, callbacks, tearoff=False):
-    """Instantiate ``menu_factory`` into a menu bar; returns ``(bar, cascades)``.
-
-    ``callbacks`` maps command identifiers from :func:`menu_spec` to callables.
-    Missing identifiers become no-ops so a menu never fails to build.
-    """
-    bar = menu_factory(tearoff=tearoff)
-    cascades = []
-    for section in spec:
-        menu = menu_factory(tearoff=tearoff)
-        for item in section.get("items", []):
-            if item.get("separator"):
-                menu.add_separator()
-                continue
-            command = callbacks.get(item.get("command")) or (lambda: None)
-            menu.add_command(
-                label=item.get("label", ""),
-                command=command,
-                accelerator=item.get("accelerator", ""),
-            )
-        bar.add_cascade(label=section.get("title", ""), menu=menu)
-        cascades.append(menu)
-    return bar, cascades

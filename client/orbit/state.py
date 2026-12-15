@@ -13,6 +13,8 @@ from urllib.parse import urlparse
 
 SETTINGS_DEFAULTS = {
     "activities": 5,
+    # Questions per activity: 10, 20, 0 (the full exam) or an exact number.
+    "questions": 20,
     "minutes": 15,
     "accuracy": 85,
     # Human rhythm: fast, normal or prudent. Normal is the default.
@@ -38,9 +40,12 @@ UPDATE_SNOOZE_SECONDS = 24 * 60 * 60
 _UPDATE_VERSION_RE = re.compile(r"^\d+(\.\d+)*([.-][0-9A-Za-z]+)*$")
 SETTINGS_LIMITS = {
     "activities": (1, 25),
+    "questions": (0, 999),
     "minutes": (5, 60),
     "accuracy": (75, 95),
 }
+QUESTION_CHOICES = {"short": 10, "normal": 20, "all": 0}
+DEFAULT_QUESTIONS = 20
 BOOL_SETTINGS = ("auto_chain", "notifications", "reduce_motion", "auto_start", "onboarded")
 TEXT_SETTINGS = ("update_url",)
 CHOICES = {
@@ -427,6 +432,8 @@ def resolve_next_step(
     preset_label=None,
     activities=5,
     minutes=15,
+    questions=0,
+    pause_seconds=0.0,
 ):
     """Choose the single most useful next action for the dashboard card.
 
@@ -508,6 +515,12 @@ def resolve_next_step(
     if saved_valid:
         left = saved_target - saved_completed
         minute_count = max(0, _int_value(minutes, 15))
+        question_count = max(0, _int_value(questions, 0))
+        try:
+            pause_value = max(0.0, float(pause_seconds or 0.0))
+        except (TypeError, ValueError):
+            pause_value = 0.0
+        extra_pause = pause_value * question_count
         suffix = "one" if left == 1 else "many"
         body_key = (
             "next.resume.body_%s_slide" % suffix
@@ -528,13 +541,19 @@ def resolve_next_step(
             "primary_key": "next.action.resume",
             "actions": ["resume"],
             "repair": "",
-            "duration_seconds": left * minute_count * 60,
+            "duration_seconds": int(round(left * (minute_count * 60 + extra_pause))),
             "left": left,
             "total": saved_target,
         }
 
     activity_count = max(1, _int_value(activities, 5))
     minute_count = max(1, _int_value(minutes, 15))
+    question_count = max(0, _int_value(questions, 0))
+    try:
+        pause_value = max(0.0, float(pause_seconds or 0.0))
+    except (TypeError, ValueError):
+        pause_value = 0.0
+    extra_pause = pause_value * question_count
     label = str(preset_label or preset or "custom").strip()
     if not label:
         label = "Custom"
@@ -548,7 +567,9 @@ def resolve_next_step(
         "primary_key": "next.action.start",
         "actions": ["start"],
         "repair": "",
-        "duration_seconds": activity_count * minute_count * 60,
+        "duration_seconds": int(
+            round(activity_count * (minute_count * 60 + extra_pause))
+        ),
         "left": activity_count,
         "total": activity_count,
     }

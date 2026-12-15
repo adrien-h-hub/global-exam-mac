@@ -83,23 +83,6 @@ def test_dashboard_plan_label_shows_plan_days_and_clear_states():
     assert dashboard.licence_plan_lbl.text == i18n.t("licence.expired")
 
 
-def test_discount_validity_checks_active_expiry_uses_and_duplicate():
-    today = date(2026, 12, 15)
-    base = {
-        "code": "WELCOME20",
-        "percent": 20,
-        "max_uses": 5,
-        "used_count": 2,
-        "expires_at": "2026-12-31",
-        "active": True,
-        "already_redeemed": False,
-        "today": today,
-    }
-    assert plans.discount_validity(**base) == {"ok": True, "error": None, "percent": 20}
-    assert plans.discount_validity(**{**base, "active": False})["error"] == "inactive"
-    assert plans.discount_validity(**{**base, "expires_at": "2026-12-14"})["error"] == "expired"
-    assert plans.discount_validity(**{**base, "used_count": 5})["error"] == "exhausted"
-    assert plans.discount_validity(**{**base, "already_redeemed": True})["error"] == "already_redeemed"
-    assert plans.discount_validity(**{**base, "percent": 0})["error"] == "invalid"
-    assert plans.discount_validity(**{**base, "code": " "})["error"] == "invalid"
-    assert plans.discount_validity(**{**base, "expires_at": None})["error"] == "invalid"
+def test_discount_rules_are_gone_from_the_client():
+    assert not hasattr(plans, "discount_validity")
+    assert not hasattr(plans, "DISCOUNT_ERRORS")

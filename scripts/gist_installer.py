@@ -18,6 +18,25 @@ import time
 import urllib.request
 import zipfile
 
+
+def _hidden_kwargs():
+    """Keep a Windows child process windowless."""
+    if platform.system() != "Windows":
+        return {}
+    try:
+        startupinfo = subprocess.STARTUPINFO()
+    except AttributeError:
+        startupinfo = type(
+            "StartupInfo", (), {"dwFlags": 0, "wShowWindow": 0}
+        )()
+    startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+    startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+    return {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+        "startupinfo": startupinfo,
+    }
+
+
 MANIFEST_URLS = (
     "https://gist.githubusercontent.com/adrien-h-hub/c0333051233f4eb61308631ab2efce0c/raw/manifest.json",
     "https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json",
@@ -320,9 +339,9 @@ def install_macos(manifest, opener=urllib.request.urlopen):
 def start_app(path, system=None):
     system = system or platform.system()
     if system == "Windows":
-        subprocess.Popen([path], close_fds=True)
+        subprocess.Popen([path], close_fds=True, **_hidden_kwargs())
     elif system == "Darwin":
-        subprocess.Popen(["open", path])
+        subprocess.Popen(["open", path], **_hidden_kwargs())
     else:
         raise RuntimeError("This installer supports Windows and macOS only.")
 

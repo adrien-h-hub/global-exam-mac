@@ -14,7 +14,7 @@ import plistlib
 import subprocess
 import sys
 
-from . import config, i18n
+from . import config, i18n, proc
 
 LABEL = config.BUNDLE_IDENTIFIER
 LAUNCH_AGENT_NAME = LABEL + ".plist"
@@ -166,7 +166,14 @@ def windows_run_value(command):
 def _run_launchctl(argv, runner=None):
     runner = runner or subprocess.run
     try:
-        runner(argv, capture_output=True, text=True, check=False, timeout=10)
+        runner(
+            argv,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+            **proc.hidden_kwargs(),
+        )
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -294,7 +301,9 @@ def spawn_child(command=None):
     environment["ORBIT_SUPERVISED"] = "1"
     environment["ORBIT_INSTANCE_LOCK_HELD"] = "1"
     try:
-        completed = subprocess.run(argv, env=environment)
+        completed = subprocess.run(
+            argv, env=environment, **proc.hidden_kwargs()
+        )
         return int(completed.returncode)
     except Exception as exc:
         config.emit(f"[24-7] Could not start the app: {exc}")

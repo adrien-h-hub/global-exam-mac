@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from .orbit import config, i18n, net
+from .orbit import config, i18n, net, proc
 
 # Public file names come from config; the old names stay accepted so an install
 # made before the rename still updates itself in place.
@@ -1194,9 +1194,6 @@ def apply_update(
             result_path=result_path,
         )
         path = write_windows_helper(script, workdir=workdir)
-        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-        )
         try:
             process = spawn(
                 [
@@ -1208,8 +1205,8 @@ def apply_update(
                     "-File",
                     path,
                 ],
-                creationflags=creationflags,
                 close_fds=True,
+                **proc.detached_kwargs(is_windows=True),
             )
         except OSError as exc:
             raise UpdateError(
@@ -1227,7 +1224,15 @@ def apply_update(
     )
     path = write_helper(script, workdir=workdir)
     try:
-        process = spawn(["/bin/sh", path], start_new_session=True, close_fds=True)
+        process = spawn(
+            ["/bin/sh", path],
+            start_new_session=True,
+            close_fds=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **proc.detached_kwargs(is_windows=False),
+        )
     except OSError as exc:
         raise UpdateError(
             f"impossible de lancer le programme d'installation: {exc}", kind="install"
@@ -1271,9 +1276,6 @@ def rollback(
     if is_windows:
         script = build_windows_rollback_script(backup, target, parent_pid)
         path = write_windows_helper(script, workdir=workdir)
-        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-        )
         try:
             process = spawn(
                 [
@@ -1285,8 +1287,8 @@ def rollback(
                     "-File",
                     path,
                 ],
-                creationflags=creationflags,
                 close_fds=True,
+                **proc.detached_kwargs(is_windows=True),
             )
         except OSError as exc:
             raise UpdateError(
@@ -1296,7 +1298,15 @@ def rollback(
     script = build_rollback_script(backup, target, parent_pid)
     path = write_helper(script, workdir=workdir)
     try:
-        process = spawn(["/bin/sh", path], start_new_session=True, close_fds=True)
+        process = spawn(
+            ["/bin/sh", path],
+            start_new_session=True,
+            close_fds=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **proc.detached_kwargs(is_windows=False),
+        )
     except OSError as exc:
         raise UpdateError(
             f"impossible de lancer le programme d'installation: {exc}", kind="install"

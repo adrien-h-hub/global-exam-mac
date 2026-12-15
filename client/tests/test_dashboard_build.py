@@ -136,6 +136,7 @@ class FakeWidget:
         return None
 
     def pack_propagate(self, value):
+        self.propagate = value
         return None
 
 
@@ -197,6 +198,9 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
         "_button",
         "_tool_button",
         "_tool_width",
+        "_stable_tool_width",
+        "_stable_button_width",
+        "_update_button_width",
         "_preset_display",
         "_preset_menu_values",
         "_short_licence",
@@ -204,8 +208,17 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
         "open_devices",
         "open_renew_url",
         "_sync_rhythm_buttons",
+        "_sync_question_buttons",
+        "_reset_update_button",
+        "_update_locked",
     ):
         _bind(dashboard, name)
+    for name in (
+        "on_questions_change",
+        "toggle_custom_questions",
+        "save_custom_questions",
+    ):
+        setattr(dashboard, name, lambda *args, **kwargs: None)
     _bind(dashboard, "_build_next_step_card")
     for name in (
         "on_settings_change",
@@ -216,6 +229,7 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
         "open_history",
         "copy_log",
         "check_for_updates",
+        "on_update_press",
         "export_support_bundle",
         "open_setup_check",
         "restart_engine",
@@ -242,9 +256,24 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
     assert dashboard.log_frame.kwargs["corner_radius"] == app.ui.LOG_RADIUS
     # The toolbar lives in the main top bar; navigation and licence live in
     # the left rail, not a footer or a status column.
-    assert dashboard.update_btn in [button for button, _key in dashboard._tool_buttons]
+    assert dashboard.update_btn.args[0] is dashboard.tools_row
+    assert dashboard.language_switch.args[0] is dashboard.tools_row
     assert dashboard.history_btn in [button for button, _key in dashboard._tool_buttons]
+    assert dashboard.update_btn.kwargs["state"] == "disabled"
     assert dashboard.email_lbl.kwargs["text"] == "test@example.com"
+    assert dashboard.activities_btn.kwargs["text"] == i18n.t("nav.activities")
+    assert dashboard.settings_btn.kwargs["text"] == i18n.t("nav.settings")
+    assert dashboard.activities_btn.args[0] is dashboard.rail_frame
+    assert dashboard.settings_btn.args[0] is dashboard.rail_frame
+    assert dashboard.language_switch is not None
+    assert not hasattr(dashboard, "setup_btn")
+    assert not hasattr(dashboard, "devices_btn")
+    assert not hasattr(dashboard, "prefs_btn")
+    assert len(dashboard.question_buttons) == 3
+    assert set(dashboard.question_buttons) == {"short", "normal", "all"}
+    for button in dashboard.question_buttons.values():
+        assert button.kwargs["width"] == dashboard.QUESTION_BUTTON_WIDTH
+    assert dashboard.questions_frame.kwargs["corner_radius"] == app.ui.CARD_RADIUS
     assert dashboard.owner_btn is None
 
     dashboard.license_data = {"is_owner": True}
@@ -252,6 +281,7 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
     app.GlobalExamDashboard._build_ui(dashboard)
     assert dashboard.owner_btn is not None
     assert dashboard.owner_btn.kwargs["text"] == i18n.t("nav.owner")
+    assert dashboard.owner_btn.args[0] is dashboard.rail_footer
 
 
 class FakeSession:
@@ -461,6 +491,7 @@ def _dialog_dashboard(monkeypatch):
         "_static",
         "_button",
         "_dialog_button",
+        "_stable_button_width",
         "_dialog_frame",
         "_open_dialog",
         "_fit_dialog_footer",
@@ -480,6 +511,11 @@ def _dialog_dashboard(monkeypatch):
         "clear_history",
         "open_history",
         "open_setup_check",
+        "open_devices",
+        "restart_engine",
+        "test_validation_click",
+        "rollback_app",
+        "show_about",
         "_refresh_next_step",
     ):
         setattr(dashboard, name, lambda *args, **kwargs: None)

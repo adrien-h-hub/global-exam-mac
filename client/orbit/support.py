@@ -10,6 +10,8 @@ import os
 import platform
 import re
 import subprocess
+
+from . import proc
 import sys
 import tempfile
 import zipfile
@@ -57,7 +59,12 @@ def redact_home(path, home=None):
 def _run(runner, argv, timeout=5):
     try:
         completed = runner(
-            argv, capture_output=True, text=True, check=False, timeout=timeout
+            argv,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+            **proc.hidden_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -455,9 +462,11 @@ def open_folder(path, runner=None, is_mac=None, is_windows=None):
         if is_windows:
             os.startfile(target)  # type: ignore[attr-defined]
         elif is_mac:
-            runner(["open", target], check=False)
+            runner(["open", target], check=False, **proc.hidden_kwargs(is_windows=False))
         else:
-            runner(["xdg-open", target], check=False)
+            runner(
+                ["xdg-open", target], check=False, **proc.hidden_kwargs(is_windows=False)
+            )
     except (OSError, AttributeError) as exc:
         return False, str(exc)
     return True, target
