@@ -28,7 +28,7 @@ import urllib.request
 import zipfile
 
 VERSION = "3.5.1"
-APP_VERSION = "3.5.8"
+APP_VERSION = "3.5.9"
 FALLBACK_VERSION = "3.5.8"
 APP_NAME = "OrbitAutoPilot"
 EXE_NAME = "OrbitAutoPilot.exe"

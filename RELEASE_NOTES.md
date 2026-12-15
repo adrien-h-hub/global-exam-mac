@@ -1,5 +1,19 @@
 # OrbitAutoPilot release notes
 
+## 3.5.9
+
+This hotfix fixes a crash when the dashboard opens in 3.5.8.
+
+- **Dashboard crash fixed.** A stray `self.` in the dashboard code made the app fail after login with `AttributeError: '_tkinter.tkapp' object has no attribute 'self'` on Windows and macOS. The line is corrected, and a new test builds the dashboard widgets in CI so this cannot reach a release again.
+- **Login unchanged.** The secure licence login and heartbeat from 3.5.8 are unchanged.
+- **Update from older versions.** Users on 3.5.6 or older still need this build because the old database tables are locked. Users on 3.5.8 must replace it with 3.5.9.
+
+**Install on macOS:** download `OrbitAutoPilot-3.5.9-universal2.dmg` below, open it, drag `OrbitAutoPilot.app` to Applications, then open the app. **Install on Windows:** download `OrbitAutoPilot-3.5.9-windows-x64.zip` below, extract it to a writable folder, then run `OrbitAutoPilot.exe`.
+
+**Updating from an older build.** Quit the old app, then install the 3.5.9 build. On macOS you can also run `/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --update` after the release appears. macOS 11 or newer is required.
+
+**macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `OrbitAutoPilot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
+
 ## 3.5.8
 
 This release follows the Supabase licence database lock and updates the launcher fallback to 3.5.8.

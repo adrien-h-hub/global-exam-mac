@@ -1120,7 +1120,7 @@ class GlobalExamDashboard(ctk.CTk):
         log_toolbar = ctk.CTkFrame(self.log_frame, fg_color="transparent")
         log_toolbar.pack(fill="x", padx=14, pady=(10, 0))
         section_label(log_toolbar, "section.log").pack(side="left")
-        self.        self.history_btn = self._button(
+        self.history_btn = self._button(
             log_toolbar,
             role="outline",
             text="",
