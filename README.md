@@ -452,7 +452,7 @@ Ask the maintainer for the values and create `ge_secrets.json` in the repository
 }
 ```
 
-Use the project's publishable key (`sb_publishable_...`). Legacy anon keys are disabled. Never use a `service_role` JWT or an `sb_secret_...` key here.
+Use the project's publishable key (`sb_publishable_...`). Legacy anon keys are disabled. Never use a privileged server key or a secret key here.
 
 Never commit this file. It is already listed in `.gitignore`. The packaged DMG includes its own copy during the build.
 
@@ -682,7 +682,7 @@ Create `ge_secrets.json` in the repository root. Ask the maintainer for the endp
 }
 ```
 
-Use the project's publishable key (`sb_publishable_...`). Legacy anon keys are disabled. Never use a `service_role` JWT or an `sb_secret_...` key here.
+Use the project's publishable key (`sb_publishable_...`). Legacy anon keys are disabled. Never use a privileged server key or a secret key here.
 
 ### Start the app
 

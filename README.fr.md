@@ -428,7 +428,7 @@ Demandez les valeurs au mainteneur et créez `ge_secrets.json` à la racine du d
 }
 ```
 
-Utilisez la clé publishable du projet (`sb_publishable_...`). Les anciennes clés anon sont désactivées. N’utilisez jamais une clé `service_role` ni une clé `sb_secret_...` ici.
+Utilisez la clé publishable du projet (`sb_publishable_...`). Les anciennes clés anon sont désactivées. N’utilisez jamais une clé serveur privilégiée ni une clé secrète ici.
 
 Ne validez jamais ce fichier dans Git. Il est déjà présent dans `.gitignore`. Le DMG publié contient sa propre copie pendant la compilation.
 
@@ -657,7 +657,7 @@ Créez `ge_secrets.json` à la racine du dépôt. Demandez l’adresse et la cl�
 }
 ```
 
-Utilisez la clé publishable du projet (`sb_publishable_...`). Les anciennes clés anon sont désactivées. N’utilisez jamais une clé `service_role` ni une clé `sb_secret_...` ici.
+Utilisez la clé publishable du projet (`sb_publishable_...`). Les anciennes clés anon sont désactivées. N’utilisez jamais une clé serveur privilégiée ni une clé secrète ici.
 
 ### Démarrer l’application
 
