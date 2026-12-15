@@ -31,6 +31,7 @@ from .launcher import (
 )
 from .orbit import config
 from .orbit import (
+    auth,
     health,
     history,
     i18n,
@@ -38,6 +39,7 @@ from .orbit import (
     logging_setup,
     macos as macos_module,
     notify,
+    plans,
     progress,
     state as orbit_state,
     support,
@@ -46,7 +48,7 @@ from .orbit import (
 from .orbit.auth import (
     AuthError,
     authenticate_with_refresh,
-    check_saved_licence,
+    check_saved_licence_details,
     load_secrets,
     report_session_status,
 )
@@ -1099,7 +1101,7 @@ class LoginWindow(ctk.CTk):
         self.version = version
         self.title(i18n.t("login.window_title", version=version))
         screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
-        width, height = fit_window_size(860, 600, screen_width, screen_height)
+        width, height = fit_window_size(860, 650, screen_width, screen_height)
         self.geometry(ui.center_geometry(width, height, screen_width, screen_height))
         self.resizable(True, True)
         self.minsize(min(width, 760), min(height, 540))
@@ -1108,9 +1110,11 @@ class LoginWindow(ctk.CTk):
         self.authorized_email = ""
         self.logged_username = ""
         self.licensed_key = ""
+        self.license_data = {}
         self.show_pass = False
         self._closed = False
         self._verify_inflight = False
+        self._discount_inflight = False
 
         self.hwids = hwids or candidate_hwids()
         self.session = session or SessionStore(hwid=self.hwids[0])
@@ -1273,6 +1277,47 @@ class LoginWindow(ctk.CTk):
         if saved_key:
             self.key_entry.insert(0, saved_key)
 
+        field_label(form, "login.field.discount")
+        discount_row = ctk.CTkFrame(form, fg_color="transparent")
+        discount_row.pack(fill="x", pady=(0, 14))
+        self.discount_entry = ctk.CTkEntry(
+            discount_row,
+            placeholder_text=i18n.t("login.discount_placeholder"),
+            **{**field_style(), "width": 220, "height": 34},
+        )
+        self.discount_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        ui.describe_widget(
+            self.discount_entry,
+            i18n.t("login.a11y_discount"),
+            i18n.t("login.a11y_discount"),
+        )
+        self.discount_btn = ctk.CTkButton(
+            discount_row,
+            text=i18n.t("login.apply_discount"),
+            width=94,
+            height=34,
+            corner_radius=ui.BUTTON_RADIUS,
+            font=_font("body", 8, "bold"),
+            command=getattr(self, "apply_discount_code", lambda: None),
+            **ui.button_style("outline", self.appearance),
+        )
+        self.discount_btn.pack(side="right")
+        ui.describe_widget(
+            self.discount_btn,
+            i18n.t("login.apply_discount"),
+            i18n.t("login.apply_discount"),
+        )
+        self.discount_lbl = ctk.CTkLabel(
+            form,
+            text="",
+            text_color=style["muted"],
+            font=_font("body", 8),
+            wraplength=310,
+            justify="left",
+            anchor="w",
+        )
+        self.discount_lbl.pack(fill="x", pady=(0, 6))
+
         self.login_btn = ctk.CTkButton(
             form,
             text=i18n.t("login.authenticate"),
@@ -1375,6 +1420,57 @@ class LoginWindow(ctk.CTk):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def apply_discount_code(self):
+        """Ask the server to validate and record this code before payment."""
+        if self._closed or self._discount_inflight:
+            return
+        if not self.supabase:
+            self._show_discount(i18n.t("discount.error.server_error"), "danger")
+            return
+        username = self.user_entry.get().strip()
+        license_key = self.key_entry.get().strip()
+        code = self.discount_entry.get().strip()
+        if not username or not license_key or not code:
+            self._show_discount(i18n.t("discount.need_fields"), "warn")
+            return
+        self._discount_inflight = True
+        self.discount_btn.configure(state="disabled")
+
+        def worker():
+            try:
+                result = auth.redeem_discount_code(
+                    self.supabase, code, username, license_key
+                )
+            except Exception:
+                result = {"ok": False, "error": "server_error"}
+            schedule_ui(self, self._finish_discount, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_discount(self, text, role="muted"):
+        try:
+            self.discount_lbl.configure(
+                text=text,
+                text_color=ui.text_color(role, self.appearance),
+            )
+        except tk.TclError:
+            pass
+
+    def _finish_discount(self, result):
+        self._discount_inflight = False
+        try:
+            self.discount_btn.configure(state="normal")
+        except tk.TclError:
+            pass
+        if isinstance(result, dict) and result.get("ok"):
+            percent = result.get("percent", "?")
+            self._show_discount(i18n.t("discount.applied", percent=percent), "success")
+            return
+        error = str((result or {}).get("error") or "invalid").lower()
+        known = ("inactive", "expired", "exhausted", "already_redeemed", "server_error")
+        key = "discount.error." + (error if error in known else "invalid")
+        self._show_discount(i18n.t(key), "warn")
+
     def _finish_error(self, message):
         self._verify_inflight = False
         self._show_error(message)
@@ -1383,6 +1479,7 @@ class LoginWindow(ctk.CTk):
     def _finish_success(self, license_data, username, license_key, used_hwids=None):
         self.authenticated = True
         self.authorized_email = license_data.get("ge_email") or ""
+        self.license_data = dict(license_data or {})
         self.logged_username = username
         self.licensed_key = license_key
         if used_hwids:
@@ -1415,12 +1512,13 @@ class LoginWindow(ctk.CTk):
 # MAIN DASHBOARD UI
 # =====================================================================
 class GlobalExamDashboard(ctk.CTk):
-    def __init__(self, authorized_email, supabase_client, username, db_connected=False, version=CURRENT_VERSION, license_key=""):
+    def __init__(self, authorized_email, supabase_client, username, db_connected=False, version=CURRENT_VERSION, license_key="", license_data=None):
         super().__init__()
         _prepare_ctk_trackers(self)
         self.supabase = supabase_client
         self.username = username
         self.license_key = license_key
+        self.license_data = dict(license_data or {})
         self.version = version
         self.platform_name = {"Darwin": "macOS", "Windows": "Windows"}.get(
             platform.system(), platform.system()
@@ -1586,6 +1684,33 @@ class GlobalExamDashboard(ctk.CTk):
         text = str(getattr(self.bot, "authorized_email", "") or "")
         return text if len(text) <= 34 else text[:33] + "…"
 
+    def _refresh_licence_plan(self):
+        """Show the plan name and days left in the licence column."""
+        label = getattr(self, "licence_plan_lbl", None)
+        if label is None:
+            return
+        info = plans.evaluate_licence(getattr(self, "license_data", {}))
+        plan_name = self._tr(
+            "plan." + info["plan"]
+            if info["plan"] in plans.PLAN_ORDER
+            else "plan.unknown"
+        )
+        if info["status"] == "blocked":
+            text = self._tr("licence.blocked")
+        elif info["status"] == "expired":
+            text = self._tr("licence.expired")
+        elif info["days_left"] is None:
+            text = self._tr("licence.plan_only", plan=plan_name)
+        elif info["days_left"] == 0:
+            text = self._tr("licence.plan_last_day", plan=plan_name)
+        else:
+            text = self._tr(
+                "licence.plan_summary", plan=plan_name, days=info["days_left"]
+            )
+        try:
+            label.configure(text=text)
+        except (tk.TclError, AttributeError):
+            pass
     def _tool_width(self, text):
         """A width that fits the current label, without measuring the font."""
         return max(36, len(str(text)) * 7 + 18)
@@ -2143,6 +2268,21 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.email_lbl.pack(fill="x", pady=(4, 2))
         self._appearance_labels.append((self.email_lbl, "text"))
+        self.licence_plan_lbl = ctk.CTkLabel(
+            rail_footer,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 8),
+            anchor="w",
+            justify="left",
+            wraplength=172,
+            height=14,
+        )
+        self.licence_plan_lbl.pack(fill="x", pady=(0, 2))
+        self._appearance_labels.append((self.licence_plan_lbl, "muted"))
+        refresh_plan = getattr(self, "_refresh_licence_plan", None)
+        if callable(refresh_plan):
+            refresh_plan()
         meta_row = ctk.CTkFrame(rail_footer, fg_color="transparent")
         meta_row.pack(fill="x")
         licence_square = _dot(meta_row, colors["faint"], 4)
@@ -2814,6 +2954,7 @@ class GlobalExamDashboard(ctk.CTk):
             self.wordmark_lbl.configure(text=first)
             self.wordmark_accent_lbl.configure(text=rest)
             self.email_lbl.configure(text=self._short_licence())
+            self._refresh_licence_plan()
             self.licence_meta_lbl.configure(
                 text=self._tr(
                     "licence.meta", version=self.version, platform=self.platform_name
@@ -5426,14 +5567,21 @@ class GlobalExamDashboard(ctk.CTk):
         except tk.TclError:
             pass
 
-    def _stop_for_invalid_licence(self):
+    def _stop_for_invalid_licence(self, reason="invalid"):
         """Log why 24-7 mode stops and close with the licence exit code."""
         self._licence_invalid = True
         setter = getattr(self, "_set_live_progress_state", None)
         if callable(setter):
             setter(progress.STATE_LICENCE_INVALID)
         self.exit_code = keepalive.EXIT_LICENCE_INVALID
-        message = self._tr("keepalive.log.licence_invalid")
+        if reason in ("blocked", "expired"):
+            message = self._tr("auth." + reason)
+            try:
+                self.update_status(message)
+            except Exception:
+                pass
+        else:
+            message = self._tr("keepalive.log.licence_invalid")
         try:
             self.append_log(message)
         except Exception:
@@ -5445,21 +5593,32 @@ class GlobalExamDashboard(ctk.CTk):
             while not self.bot.shutdown_requested:
                 if self.supabase:
                     try:
-                        status = check_saved_licence(
+                        status, license_data = check_saved_licence_details(
                             self.supabase,
                             self.username,
                             self.license_key,
                             candidate_hwids()[0],
                         )
                     except Exception as exc:
-                        status = "unavailable"
+                        status, license_data = "unavailable", None
                         config.emit(f"[!] Heartbeat failed: {exc}")
                     if status == "valid":
+                        if license_data:
+                            self.license_data = {
+                                **getattr(self, "license_data", {}),
+                                **license_data,
+                            }
+                            schedule_ui(self, self._refresh_licence_plan)
                         self.set_badge("NET", "ok", "ONLINE")
-                    elif status == "invalid":
+                    elif status in ("invalid", "blocked", "expired"):
                         self.set_badge("NET", "error", "AUTH")
-                        config.emit(i18n.t("keepalive.log.licence_invalid"))
-                        schedule_ui(self, self._stop_for_invalid_licence)
+                        message = (
+                            i18n.t("auth." + status)
+                            if status in ("blocked", "expired")
+                            else i18n.t("keepalive.log.licence_invalid")
+                        )
+                        config.emit(message)
+                        schedule_ui(self, self._stop_for_invalid_licence, status)
                         return
                     else:
                         self.set_badge("NET", "error", "OFFLINE")
@@ -5937,14 +6096,17 @@ def resume_saved_session(secrets, hwids=None):
         client = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_KEY"])
     except Exception:
         return "unavailable", None
-    status = check_saved_licence(client, username, license_key, hwids[0])
+    status, license_data = check_saved_licence_details(
+        client, username, license_key, hwids[0]
+    )
     if status == "valid":
         return "valid", {
-            "email": "",
+            "email": (license_data or {}).get("ge_email") or "",
             "supabase": client,
             "username": username,
             "db_connected": True,
             "license_key": license_key,
+            "license_data": license_data or {},
         }
     return status, None
 
@@ -6088,10 +6250,19 @@ def _run_gui(saved_settings, argv):
                     resumed["db_connected"],
                     license_key=resumed["license_key"],
                 )
+                dashboard.license_data = resumed.get("license_data") or {}
+                refresh_plan = getattr(dashboard, "_refresh_licence_plan", None)
+                if callable(refresh_plan):
+                    refresh_plan()
                 dashboard.mainloop()
                 return getattr(dashboard, "exit_code", keepalive.EXIT_OK)
-            if status == "invalid":
-                config.emit(i18n.t("keepalive.log.licence_invalid"))
+            if status in ("invalid", "blocked", "expired"):
+                message = (
+                    i18n.t("auth." + status)
+                    if status in ("blocked", "expired")
+                    else i18n.t("keepalive.log.licence_invalid")
+                )
+                config.emit(message)
                 return keepalive.EXIT_LICENCE_INVALID
             if (
                 status == "unavailable"
@@ -6116,6 +6287,10 @@ def _run_gui(saved_settings, argv):
         login.db_connected,
         license_key=login.licensed_key,
     )
+    dashboard.license_data = dict(getattr(login, "license_data", {}) or {})
+    refresh_plan = getattr(dashboard, "_refresh_licence_plan", None)
+    if callable(refresh_plan):
+        refresh_plan()
     dashboard.mainloop()
     return getattr(dashboard, "exit_code", keepalive.EXIT_OK)
 

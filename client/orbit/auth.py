@@ -26,6 +26,7 @@ _ERROR_KEYS = {
     "invalid": "auth.invalid",
     "bad_expiry": "auth.bad_expiry",
     "expired": "auth.expired",
+    "blocked": "auth.blocked",
     "binding_failed": "auth.binding_failed",
     "rate_limited": "auth.rate_limited",
 }
@@ -179,8 +180,12 @@ def report_session_status(client, username, license_key, hwid, status):
     return True
 
 
-def check_saved_licence(client, username, license_key, hwid):
-    """Check a saved session without the password: valid, invalid or unavailable."""
+def check_saved_licence_details(client, username, license_key, hwid):
+    """Check a saved session and return ``(status, licence_data)``.
+
+    Status is ``valid``, ``invalid``, ``blocked``, ``expired`` or
+    ``unavailable``. The licence data carries plan and end date when valid.
+    """
     try:
         response = client.rpc(
             "update_licence_heartbeat",
@@ -192,16 +197,43 @@ def check_saved_licence(client, username, license_key, hwid):
             },
         ).execute()
     except Exception:
-        return "unavailable"
+        return "unavailable", None
     payload = _rpc_payload(response)
     if not isinstance(payload, dict):
-        return "unavailable"
+        return "unavailable", None
     if payload.get("ok"):
-        return "valid"
+        license_data = payload.get("license")
+        return "valid", license_data if isinstance(license_data, dict) else {}
     error = str(payload.get("error") or "").strip().lower()
+    if error in ("blocked", "expired"):
+        return error, {"error": error}
     if error in ("invalid", "not_authorised", "invalid_status"):
-        return "invalid"
-    return "unavailable"
+        return "invalid", {"error": error}
+    return "unavailable", {"error": error}
+
+
+def check_saved_licence(client, username, license_key, hwid):
+    """Check a saved session without the password: valid, invalid or unavailable."""
+    status, _details = check_saved_licence_details(
+        client, username, license_key, hwid
+    )
+    return "invalid" if status in ("blocked", "expired") else status
+
+
+def redeem_discount_code(client, code, username, license_key):
+    """Ask the server to validate and record one discount-code redemption."""
+    response = client.rpc(
+        "redeem_discount_code",
+        {
+            "p_code": code,
+            "p_username": username,
+            "p_license_key": license_key,
+        },
+    ).execute()
+    payload = _rpc_payload(response)
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "server_error"}
+    return payload
 
 
 def load_secrets(filename="ge_secrets.json"):

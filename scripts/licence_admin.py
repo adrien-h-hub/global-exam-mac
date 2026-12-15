@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Small owner-only CLI for licences, plans and discount codes.
+
+Credentials come from a file or environment variables. No key is hard-coded.
+The SQL migration must be applied before these commands can work.
+"""
+
+import argparse
+import json
+import os
+import sys
+from datetime import date
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from client.orbit import plans  # noqa: E402
+
+
+class AdminError(Exception):
+    """A safe error shown to the owner without printing a secret key."""
+
+
+def _credential_file(path):
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise AdminError(f"Cannot read key file: {exc}") from exc
+    stripped = text.strip()
+    if not stripped:
+        raise AdminError("Key file is empty.")
+    try:
+        data = json.loads(stripped)
+    except ValueError:
+        data = {}
+        for line in stripped.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            data[key.strip()] = value.strip().strip("'\"")
+    if not isinstance(data, dict):
+        raise AdminError("Key file must hold a JSON object or KEY=value lines.")
+    return {str(key).upper(): value for key, value in data.items()}
+
+
+def load_credentials(env=None, key_file=None, url=None):
+    """Return ``(supabase_url, service_key)`` from a file or environment."""
+    env = os.environ if env is None else env
+    file_data = _credential_file(key_file) if key_file else {}
+    env_data = {str(key).upper(): value for key, value in env.items()}
+    resolved_url = (
+        url
+        or file_data.get("SUPABASE_URL")
+        or env_data.get("SUPABASE_URL")
+        or env_data.get("SUPABASE_PROJECT_URL")
+    )
+    key = None
+    for name in (
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "SUPABASE_SERVICE_KEY",
+        "SERVICE_ROLE_KEY",
+        "SUPABASE_KEY",
+    ):
+        key = file_data.get(name) or env_data.get(name)
+        if key:
+            break
+    resolved_url = str(resolved_url or "").strip()
+    key = str(key or "").strip()
+    if not resolved_url or not key:
+        raise AdminError(
+            "Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or pass --key-file)."
+        )
+    if not resolved_url.lower().startswith("https://"):
+        raise AdminError("SUPABASE_URL must start with https://.")
+    return resolved_url, key
+
+
+def _common_options(parser):
+    parser.add_argument(
+        "--url",
+        default=argparse.SUPPRESS,
+        help="Supabase project URL (otherwise SUPABASE_URL or key file).",
+    )
+    parser.add_argument(
+        "--key-file",
+        default=argparse.SUPPRESS,
+        help="JSON or KEY=value file with SUPABASE_URL and a service key.",
+    )
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        description=(
+            "Manage OrbitAutoPilot licences and discount codes. "
+            "Use a service_role key from the environment or --key-file."
+        )
+    )
+    _common_options(parser)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    create = sub.add_parser("create-licence", help="Create one licence row.")
+    _common_options(create)
+    create.add_argument("--username", required=True, help="GlobalExam app username.")
+    create.add_argument("--password", required=True, help="Login password.")
+    create.add_argument("--license-key", required=True, help="Licence key.")
+    create.add_argument("--plan", required=True, choices=plans.PLAN_ORDER)
+    create.add_argument("--start", default=None, help="Start date YYYY-MM-DD (default today).")
+    create.add_argument(
+        "--end",
+        default=None,
+        help="End date YYYY-MM-DD. Required for exam; optional for week/month.",
+    )
+    create.add_argument("--device-limit", type=int, default=1)
+    create.add_argument("--ge-email", default="", help="GlobalExam account email.")
+
+    extend = sub.add_parser("extend-licence", help="Move a licence end date.")
+    _common_options(extend)
+    extend.add_argument("--license-key", required=True)
+    extend.add_argument("--end", required=True, help="New end date YYYY-MM-DD.")
+
+    block = sub.add_parser("block-licence", help="Block a licence.")
+    _common_options(block)
+    block.add_argument("--license-key", required=True)
+
+    unblock = sub.add_parser("unblock-licence", help="Make a licence active again.")
+    _common_options(unblock)
+    unblock.add_argument("--license-key", required=True)
+
+    code = sub.add_parser("create-code", help="Create a discount code.")
+    _common_options(code)
+    code.add_argument("--code", required=True)
+    code.add_argument("--percent", type=int, required=True, help="1 to 100.")
+    code.add_argument("--max-uses", type=int, required=True, help="Total uses allowed.")
+    code.add_argument("--expires", required=True, help="Expiry date YYYY-MM-DD.")
+    code.add_argument("--inactive", action="store_true", help="Create disabled.")
+
+    list_licences = sub.add_parser("list-licences", help="List licences.")
+    _common_options(list_licences)
+    list_codes = sub.add_parser("list-codes", help="List discount codes.")
+    _common_options(list_codes)
+    return parser
+
+
+def parse_args(argv=None):
+    return build_parser().parse_args(argv)
+
+
+def _required_date(value, label):
+    parsed = plans.parse_date(value)
+    if parsed is None:
+        raise AdminError(f"{label} must be a date like 2026-12-31.")
+    return parsed
+
+
+def build_rpc(args):
+    """Return ``(rpc_name, params)`` for one parsed command."""
+    command = args.command
+    if command == "create-licence":
+        start = _required_date(args.start, "--start") if args.start else date.today()
+        plan = plans.normalise_plan(args.plan)
+        if plan is None:
+            raise AdminError("Plan must be week, month or exam.")
+        end = _required_date(args.end, "--end") if args.end else plans.plan_end_date(plan, start)
+        if end is None:
+            raise AdminError("--end is required for the exam plan.")
+        if end < start:
+            raise AdminError("--end cannot be before --start.")
+        if args.device_limit < 1:
+            raise AdminError("--device-limit must be at least 1.")
+        return "admin_create_licence", {
+            "p_username": args.username.strip(),
+            "p_password": args.password,
+            "p_license_key": args.license_key.strip(),
+            "p_plan": plan,
+            "p_start_date": start.isoformat(),
+            "p_end_date": end.isoformat(),
+            "p_device_limit": int(args.device_limit),
+            "p_ge_email": (args.ge_email or "").strip() or None,
+        }
+    if command == "extend-licence":
+        end = _required_date(args.end, "--end")
+        return "admin_extend_licence", {
+            "p_license_key": args.license_key.strip(),
+            "p_end_date": end.isoformat(),
+        }
+    if command in ("block-licence", "unblock-licence"):
+        status = "blocked" if command == "block-licence" else "active"
+        return "admin_set_licence_status", {
+            "p_license_key": args.license_key.strip(),
+            "p_status": status,
+        }
+    if command == "create-code":
+        code = args.code.strip().upper()
+        if not code:
+            raise AdminError("--code cannot be empty.")
+        if not 1 <= args.percent <= 100:
+            raise AdminError("--percent must be between 1 and 100.")
+        if args.max_uses < 1:
+            raise AdminError("--max-uses must be at least 1.")
+        expires = _required_date(args.expires, "--expires")
+        return "admin_create_discount_code", {
+            "p_code": code,
+            "p_percent": int(args.percent),
+            "p_max_uses": int(args.max_uses),
+            "p_expires_at": expires.isoformat(),
+            "p_active": not bool(args.inactive),
+        }
+    if command == "list-licences":
+        return "admin_list_licences", {}
+    if command == "list-codes":
+        return "admin_list_discount_codes", {}
+    raise AdminError(f"Unknown command: {command}")
+
+
+def _value(args, name):
+    return getattr(args, name, None)
+
+
+def execute(args, env=None, client_factory=None):
+    url, key = load_credentials(
+        env=env,
+        key_file=_value(args, "key_file"),
+        url=_value(args, "url"),
+    )
+    name, params = build_rpc(args)
+    if client_factory is None:
+        try:
+            from supabase import create_client
+        except Exception as exc:
+            raise AdminError("The supabase package is not installed.") from exc
+        client_factory = create_client
+    try:
+        client = client_factory(url, key)
+        response = client.rpc(name, params).execute()
+        data = getattr(response, "data", response)
+    except Exception as exc:
+        raise AdminError(f"Request failed: {exc}") from exc
+    if isinstance(data, (dict, list)):
+        print(json.dumps(data, indent=2, sort_keys=True, default=str))
+        if isinstance(data, dict) and data.get("ok") is False:
+            return 1
+        return 0
+    print(data)
+    return 0
+
+
+def main(argv=None, env=None, client_factory=None):
+    args = parse_args(argv)
+    try:
+        return execute(args, env=env, client_factory=client_factory)
+    except AdminError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
