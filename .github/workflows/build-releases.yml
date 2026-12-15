@@ -533,7 +533,7 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: smoke
+    needs: universal
     # A version bump pushed to main publishes automatically; a matching v* tag
     # still publishes and re-uploads its assets.
     if: >-

@@ -301,7 +301,7 @@ def test_workflow_is_valid_yaml_with_the_expected_jobs():
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
     assert set(jobs) >= {"tests", "build", "universal", "smoke", "release"}
-    assert jobs["release"]["needs"] == "smoke"
+    assert jobs["release"]["needs"] == "universal"
     assert "startsWith(github.ref, 'refs/tags/v')" in jobs["release"]["if"]
     assert "github.ref == 'refs/heads/main'" in jobs["release"]["if"]
     assert "github.event_name == 'push'" in jobs["release"]["if"]
