@@ -978,6 +978,20 @@ def update_dashboard(bot_running=False, **overrides):
             self.after_cancelled = []
             self.closed = False
             self.hidden_progress = 0
+            self.saved_update_settings = []
+
+        def _manifest_url(self):
+            return "https://example.invalid/manifest.json"
+
+        def _manifest_urls(self):
+            return [self._manifest_url()]
+
+        def _current_settings(self):
+            return dict(self.settings)
+
+        def _save_update_settings(self, settings):
+            self.settings = app.orbit_state.normalise_settings(settings)
+            self.saved_update_settings.append(dict(self.settings))
 
         def _tr(self, key, **kwargs):
             return app.i18n.t(key, **kwargs)
@@ -1045,90 +1059,119 @@ MANIFEST = {
 }
 
 
-def test_silent_update_found_at_startup_installs_without_a_dialog(monkeypatch):
-    started = fake_update_thread(monkeypatch)
-    monkeypatch.setattr(
-        app.tk_messagebox,
-        "askyesno",
-        lambda *args, **kwargs: pytest.fail("automatic update must not ask"),
-    )
-    dashboard = update_dashboard()
+FUTURE_MANIFEST = dict(MANIFEST, version="9.9.9", notes="Automatic update")
+
+
+def _bind_update_flow(dashboard):
     bind_update_methods(
         dashboard,
         "_tool_width",
         "_reset_update_button",
         "_update_locked",
         "_update_checked",
+        "_set_update_button_available",
         "_begin_update_install",
         "_install_update",
     )
+    return dashboard
 
-    app.GlobalExamDashboard._update_checked(dashboard, dict(MANIFEST), silent=True)
 
+def test_startup_update_shows_popup_and_update_now_installs(monkeypatch):
+    started = fake_update_thread(monkeypatch)
+    prompts = []
+    dashboard = _bind_update_flow(update_dashboard())
+    dashboard._update_prompt_choice = lambda version, notes="": prompts.append((version, notes)) or "now"
+
+    app.GlobalExamDashboard._update_checked(dashboard, dict(FUTURE_MANIFEST), silent=True)
+
+    assert prompts == [("9.9.9", "Automatic update")]
+    assert dashboard.settings["update_installed_version"] == "9.9.9"
+    assert dashboard.saved_update_settings
     assert len(started) == 1
     assert started[0].__self__ is dashboard
     assert started[0].__func__ is app.GlobalExamDashboard._install_update
     assert dashboard._update_installing is True
     assert dashboard.update_btn.kwargs["state"] == "disabled"
-    assert dashboard.update_btn.kwargs["text"] == "Update 3.6.0"
-    assert dashboard.progress[0] == (
-        "Installing update v3.6.0 automatically...",
-        0.0,
-    )
-    assert any("Installing v3.6.0 automatically." in line for line in dashboard.logs)
-    assert dashboard.notifications == []
+    assert dashboard.update_btn.kwargs["text"] == "Update 9.9.9"
+    assert dashboard.progress[0] == ("Preparing update v9.9.9...", 0.0)
+    assert any("[UPDATE] Update target:" in line for line in dashboard.logs)
+    assert any("[UPDATE] Running executable:" in line for line in dashboard.logs)
     assert dashboard.closed is False
 
 
-def test_manual_update_check_still_asks_before_installing(monkeypatch):
+def test_update_popup_later_snoozes_for_24_hours_and_does_not_install(monkeypatch):
+    started = fake_update_thread(monkeypatch)
+    dashboard = _bind_update_flow(update_dashboard())
+    dashboard._update_prompt_choice = lambda version, notes="": "later"
+
+    before = app.time.time()
+    app.GlobalExamDashboard._update_checked(dashboard, dict(FUTURE_MANIFEST), silent=True)
+    after = app.time.time()
+
+    assert started == []
+    assert dashboard._update_installing is False
+    assert dashboard.settings["update_snooze_version"] == "9.9.9"
+    assert int(before) + 24 * 3600 <= dashboard.settings["update_snooze_until"] <= int(after) + 24 * 3600
+    assert dashboard.saved_update_settings
+    assert any("snoozed until" in line for line in dashboard.logs)
+
+
+def test_snoozed_or_accepted_version_does_not_show_the_popup_again(monkeypatch):
+    started = fake_update_thread(monkeypatch)
+    prompts = []
+    dashboard = _bind_update_flow(update_dashboard())
+    dashboard.settings = app.orbit_state.snooze_update_settings(
+        app.orbit_state.normalise_settings(None), "9.9.9", now=app.time.time()
+    )
+    dashboard._update_prompt_choice = lambda version, notes="": prompts.append(version) or "later"
+
+    app.GlobalExamDashboard._update_checked(dashboard, dict(FUTURE_MANIFEST), silent=True)
+    assert prompts == []
+    assert started == []
+
+    # A newer version is a new offer and bypasses the old snooze.
+    newer = dict(MANIFEST, version="9.10.0")
+    app.GlobalExamDashboard._update_checked(dashboard, newer, silent=True)
+    assert prompts == ["9.10.0"]
+
+    dashboard.settings = app.orbit_state.accept_update_settings(dashboard.settings, "9.10.0")
+    app.GlobalExamDashboard._update_checked(dashboard, newer, silent=True)
+    assert prompts == ["9.10.0"]
+    assert started == []
+
+
+def test_manual_update_check_uses_the_same_popup(monkeypatch):
     started = fake_update_thread(monkeypatch)
     prompts = []
     monkeypatch.setattr(
         app.tk_messagebox,
         "askyesno",
-        lambda title, detail: prompts.append((title, detail)) or True,
+        lambda *args, **kwargs: pytest.fail("the popup replaces askyesno"),
     )
-    dashboard = update_dashboard()
-    bind_update_methods(
-        dashboard,
-        "_tool_width",
-        "_reset_update_button",
-        "_update_locked",
-        "_update_checked",
-        "_begin_update_install",
-        "_install_update",
-    )
+    dashboard = _bind_update_flow(update_dashboard())
+    dashboard._update_prompt_choice = lambda version, notes="": prompts.append(version) or "now"
 
-    app.GlobalExamDashboard._update_checked(dashboard, dict(MANIFEST), silent=False)
+    app.GlobalExamDashboard._update_checked(dashboard, dict(FUTURE_MANIFEST), silent=False)
 
-    assert len(prompts) == 1
-    assert "3.6.0" in prompts[0][1]
+    assert prompts == ["9.9.9"]
     assert len(started) == 1
     assert started[0].__func__ is app.GlobalExamDashboard._install_update
     assert dashboard.update_btn.kwargs["state"] == "disabled"
 
 
-def test_auto_update_downloads_during_a_batch_and_restarts_later(monkeypatch):
+def test_accepted_update_downloads_during_a_batch_and_restarts_later(monkeypatch):
     started = fake_update_thread(monkeypatch)
-    dashboard = update_dashboard(bot_running=True)
-    bind_update_methods(
-        dashboard,
-        "_tool_width",
-        "_reset_update_button",
-        "_update_locked",
-        "_update_checked",
-        "_begin_update_install",
-        "_install_update",
-    )
+    dashboard = _bind_update_flow(update_dashboard(bot_running=True))
+    dashboard._update_prompt_choice = lambda version, notes="": "now"
 
-    app.GlobalExamDashboard._update_checked(dashboard, dict(MANIFEST), silent=True)
+    app.GlobalExamDashboard._update_checked(dashboard, dict(FUTURE_MANIFEST), silent=True)
 
     # The download may start while a batch runs; only the restart waits.
     assert len(started) == 1
     assert dashboard._update_installing is True
-    assert dashboard.update_btn.kwargs["text"] == "Update 3.6.0"
+    assert dashboard.update_btn.kwargs["text"] == "Update 9.9.9"
     assert dashboard.update_btn.kwargs["state"] == "disabled"
-    assert dashboard.progress[0][0] == "Installing update v3.6.0 automatically..."
+    assert dashboard.progress[0][0] == "Preparing update v9.9.9..."
 
 
 @pytest.mark.parametrize("busy_attribute", ["running", "queued"])
@@ -1170,7 +1213,7 @@ def test_update_ready_restarts_after_an_active_batch_finishes(busy_attribute):
     dashboard._start_when_ready = False
     dashboard.after_calls[-1][1]()
     assert dashboard._update_restart_pending is False
-    assert dashboard.progress[-1] == ("v3.6.0 ready — restarting...", 1.0)
+    assert dashboard.progress[-1] == ("v3.6.0 staged — restarting to install...", 1.0)
     assert dashboard.notifications == [
         ("Update ready", "OrbitAutoPilot v3.6.0 will restart now.")
     ]
@@ -1344,6 +1387,60 @@ def test_install_worker_reports_unexpected_errors(monkeypatch):
     assert dashboard._update_installing is False
     assert dashboard.update_btn.kwargs["state"] == "normal"
     assert "[UPDATE] no space left" in dashboard.logs
+
+
+def test_restart_result_reports_the_actual_running_version(monkeypatch, tmp_path):
+    result_path = tmp_path / "update_result.json"
+    monkeypatch.setattr(app.config, "UPDATE_RESULT_PATH", str(result_path))
+    from client import launcher as updater
+
+    updater.write_update_result(
+        str(result_path), "success", app.CURRENT_VERSION, target="/Applications/OrbitAutoPilot.app"
+    )
+    dashboard = update_dashboard()
+    bind_update_methods(dashboard, "_check_update_result")
+    app.GlobalExamDashboard._check_update_result(dashboard)
+
+    assert any(
+        f"running v{app.CURRENT_VERSION}" in line for line in dashboard.logs
+    )
+    assert dashboard.progress[-1] == (
+        f"Update applied — running v{app.CURRENT_VERSION}.",
+        1.0,
+    )
+    assert not result_path.exists()
+
+
+def test_restart_result_warns_with_download_page_when_the_file_did_not_change(
+    monkeypatch, tmp_path
+):
+    from client import launcher as updater
+
+    result_path = tmp_path / "update_result.json"
+    monkeypatch.setattr(app.config, "UPDATE_RESULT_PATH", str(result_path))
+    updater.write_update_result(
+        str(result_path),
+        "pending",
+        "9.9.9",
+        target="/Applications/OrbitAutoPilot.app",
+        download_url=app.RELEASE_PAGE_URL,
+    )
+    prompts = []
+    monkeypatch.setattr(
+        app.tk_messagebox,
+        "showwarning",
+        lambda title, body: prompts.append((title, body)),
+    )
+    dashboard = update_dashboard()
+    bind_update_methods(dashboard, "_check_update_result")
+    app.GlobalExamDashboard._check_update_result(dashboard)
+
+    assert prompts and prompts[-1][0] == "Update not applied"
+    assert f"still running v{app.CURRENT_VERSION}" in prompts[-1][1]
+    assert app.RELEASE_PAGE_URL in prompts[-1][1]
+    assert any(app.RELEASE_PAGE_URL in line for line in dashboard.logs)
+    assert not result_path.exists()
+    assert not any("Update applied" in line for line in dashboard.logs)
 
 
 def test_startup_timer_uses_the_silent_update_check():

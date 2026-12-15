@@ -111,3 +111,16 @@ def test_language_names_and_placeholders_helpers():
     assert i18n.placeholders("Hello {name}, {count:0.0f}") == {"name", "count"}
     assert i18n.available_languages() == ("en", "fr")
     assert i18n.missing_keys("de") == set(i18n.CATALOG["en"])
+
+
+def test_update_popup_copy_exists_in_english_and_french():
+    assert i18n.translate("en", "update.prompt.body", version="3.7.0") == (
+        "A new version 3.7.0 is available."
+    )
+    assert i18n.translate("fr", "update.prompt.body", version="3.7.0") == (
+        "Une nouvelle version 3.7.0 est disponible."
+    )
+    assert i18n.translate("en", "update.prompt.now") == "Update now"
+    assert i18n.translate("fr", "update.prompt.now") == "Mettre à jour maintenant"
+    assert i18n.translate("en", "update.prompt.later") == "Later"
+    assert i18n.translate("fr", "update.prompt.later") == "Plus tard"

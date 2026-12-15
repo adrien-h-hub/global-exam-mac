@@ -45,6 +45,9 @@ def test_settings_roundtrip_and_owner_permissions(tmp_path):
         "auto_start": True,
         "onboarded": True,
         "update_url": "",
+        "update_snooze_version": "3.6.1",
+        "update_snooze_until": 1700000000,
+        "update_installed_version": "3.6.0",
     }
     assert state.save_settings(str(path), wanted) is True
     assert state.load_settings(str(path)) == wanted
@@ -204,6 +207,45 @@ def test_batch_remembers_the_exact_slide(tmp_path):
     saved = state.load_batch(str(path))
     assert saved["question"] == 0
     assert saved["part_id"] is None
+
+
+def test_update_popup_is_offered_for_a_newer_version():
+    values = state.normalise_settings(None)
+    assert state.update_prompt_decision("3.6.0", "3.5.9", values, now=1000) == "offer"
+    assert state.update_prompt_decision("3.5.9", "3.5.9", values, now=1000) == "none"
+    assert state.update_prompt_decision("3.5.8", "3.5.9", values, now=1000) == "none"
+
+
+def test_update_popup_later_snoozes_the_version_for_24_hours():
+    values = state.snooze_update_settings(state.normalise_settings(None), "3.6.0", now=1000)
+    assert values["update_snooze_version"] == "3.6.0"
+    assert values["update_snooze_until"] == 1000 + 24 * 3600
+    assert state.update_prompt_decision("3.6.0", "3.5.9", values, now=1000 + 23 * 3600) == "snoozed"
+    assert state.update_prompt_decision("3.6.0", "3.5.9", values, now=1000 + 24 * 3600) == "offer"
+
+
+def test_new_version_hides_an_old_snooze_and_accepted_version_stays_hidden():
+    snoozed = state.snooze_update_settings(state.normalise_settings(None), "3.6.0", now=1000)
+    assert state.update_prompt_decision("3.7.0", "3.5.9", snoozed, now=1000) == "offer"
+    accepted = state.accept_update_settings(snoozed, "3.6.0")
+    assert accepted["update_installed_version"] == "3.6.0"
+    assert accepted["update_snooze_version"] == ""
+    assert accepted["update_snooze_until"] == 0
+    assert state.update_prompt_decision("3.6.0", "3.5.9", accepted, now=1000) == "none"
+    assert state.update_prompt_decision("3.7.0", "3.5.9", accepted, now=1000) == "offer"
+
+
+def test_invalid_update_memory_falls_back_to_defaults():
+    values = state.normalise_settings(
+        {
+            "update_snooze_version": "latest",
+            "update_snooze_until": "soon",
+            "update_installed_version": "3.6.0-beta.1",
+        }
+    )
+    assert values["update_snooze_version"] == ""
+    assert values["update_snooze_until"] == 0
+    assert values["update_installed_version"] == "3.6.0-beta.1"
 
 
 def test_update_url_roundtrips_only_https_values(tmp_path):

@@ -96,7 +96,12 @@ def main(argv=None):
         installed = make_installed_app(os.path.join(workdir, "Applications"), "0.0.0")
         helper_dir = os.path.join(workdir, "helper")
         script = launcher.build_helper_script(
-            staged, installed, dead_pid(), workdir=helper_dir, relaunch=False
+            staged,
+            installed,
+            dead_pid(),
+            workdir=helper_dir,
+            relaunch=False,
+            expected_version=version,
         )
         helper_path = launcher.write_helper(script, workdir=helper_dir)
         completed = subprocess.run(

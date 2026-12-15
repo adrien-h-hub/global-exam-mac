@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -30,10 +31,18 @@ SYSTEM_APPLICATIONS = "/Applications"
 QUARANTINE_ATTR = "com.apple.quarantine"
 PREVIOUS_SUFFIX = ".previous"
 CHANNELS = ("stable", "beta")
+REPO_SLUG = "adrien-h-hub/global-exam-mac"
 DEFAULT_MANIFEST_URL = (
-    "https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json"
+    f"https://github.com/{REPO_SLUG}/releases/latest/download/manifest.json"
 )
+GIST_MANIFEST_URL = (
+    "https://gist.githubusercontent.com/adrien-h-hub/"
+    "c0333051233f4eb61308631ab2efce0c/raw/manifest.json"
+)
+RELEASES_API_URL = f"https://api.github.com/repos/{REPO_SLUG}/releases/latest"
+RELEASE_PAGE_URL = f"https://github.com/{REPO_SLUG}/releases/latest"
 MANIFEST_URL = os.environ.get("ORBIT_MANIFEST_URL", DEFAULT_MANIFEST_URL)
+UPDATE_USER_AGENT = "OrbitAutoPilotUpdater/2"
 
 
 def is_windows_platform():
@@ -59,6 +68,24 @@ def default_manifest_url(is_windows=None, override=""):
             or DEFAULT_MANIFEST_URL
         )
     return os.environ.get("ORBIT_MANIFEST_URL") or DEFAULT_MANIFEST_URL
+
+
+def candidate_manifest_urls(is_windows=None, override=""):
+    """Every manifest source to compare, newest valid one wins.
+
+    Without a user override we read both the GitHub release manifest and the
+    raw Gist manifest. A stale or cached source can then never win over a newer
+    published release.
+    """
+    override = str(override or "").strip()
+    if override:
+        return [override]
+    primary = default_manifest_url(is_windows=is_windows)
+    urls = []
+    for url in (primary, DEFAULT_MANIFEST_URL, GIST_MANIFEST_URL):
+        if url and url not in urls:
+            urls.append(url)
+    return urls
 
 _VERSION_RE = re.compile(r"^\d+(\.\d+)*([.-][0-9A-Za-z]+)*$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -261,15 +288,25 @@ def fetch_manifest(
 ):
     """Fetch and validate the release manifest, retrying transient failures.
 
-    A manifest read is idempotent, so a dropped connection or a 503 during a
-    release rollout is retried with backoff instead of failing the update check.
+    The request asks caches to revalidate so an old manifest.json cannot be
+    served after a release. A manifest read is idempotent, so a dropped
+    connection or a 503 during a release rollout is retried with backoff.
     """
 
-    if not str(url or "").strip().lower().startswith("https://"):
+    url_text = str(url or "").strip()
+    if not url_text.lower().startswith("https://"):
         raise UpdateError("manifest invalide : l'URL doit utiliser https.")
+    request = urllib.request.Request(
+        url_text,
+        headers={
+            "User-Agent": UPDATE_USER_AGENT,
+            "Cache-Control": "no-cache, no-store, max-age=0",
+            "Pragma": "no-cache",
+        },
+    )
 
     def fetch_once():
-        with opener(url, timeout=timeout) as response:
+        with opener(request, timeout=timeout) as response:
             return response.read()
 
     try:
@@ -277,6 +314,85 @@ def fetch_manifest(
     except (urllib.error.URLError, OSError) as exc:
         raise UpdateError(f"manifest inaccessible: {net.describe_error(exc)}") from exc
     return parse_manifest(payload)
+
+
+def fetch_latest_release_tag(opener=urllib.request.urlopen, timeout=8):
+    """Latest published app release tag from the GitHub releases API."""
+    request = urllib.request.Request(
+        RELEASES_API_URL,
+        headers={
+            "User-Agent": UPDATE_USER_AGENT,
+            "Accept": "application/vnd.github+json",
+            "Cache-Control": "no-cache",
+        },
+    )
+    with opener(request, timeout=timeout) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("tag_name") or "").strip()
+
+
+def resolve_manifest(
+    manifest_url=MANIFEST_URL,
+    manifest_urls=None,
+    opener=urllib.request.urlopen,
+    attempts=3,
+    sleep=time.sleep,
+    channel="stable",
+    is_windows=None,
+):
+    """Read every manifest source and return the newest valid one.
+
+    When the real fetcher is used, the GitHub releases API is also checked: if
+    the latest release tag is newer than every manifest, its own manifest asset
+    is fetched so a stale cached manifest cannot offer an older build. The
+    download itself is verified again after staging.
+    """
+    urls = list(manifest_urls) if manifest_urls else [manifest_url]
+    found = []
+    errors = []
+    for url in urls:
+        try:
+            found.append(fetch_manifest(url, opener=opener, attempts=attempts, sleep=sleep))
+        except UpdateError as exc:
+            errors.append(exc)
+
+    if found and fetch_manifest is _FETCH_MANIFEST_IMPL and opener is urllib.request.urlopen:
+        try:
+            tag = fetch_latest_release_tag(opener=opener)
+            best = max(found, key=lambda item: version_key(item.get("version")))
+            tag_version = tag[1:] if tag.lower().startswith("v") else tag
+            if tag_version and is_newer(tag_version, best.get("version", "")):
+                tag_manifest_url = (
+                    f"https://github.com/{REPO_SLUG}/releases/download/"
+                    f"{tag}/manifest.json"
+                )
+                fresh = fetch_manifest(
+                    tag_manifest_url, opener=opener, attempts=attempts, sleep=sleep
+                )
+                if fresh.get("version") == tag_version:
+                    found.append(fresh)
+        except Exception:
+            pass
+
+    if not found:
+        if errors:
+            raise errors[0]
+        raise UpdateError("manifest inaccessible: aucune source n'a répondu.")
+
+    ordered = sorted(found, key=lambda item: version_key(item.get("version")), reverse=True)
+    if is_windows is not None:
+        for manifest in ordered:
+            try:
+                artifact_for(select_release(manifest, channel), is_windows=is_windows)
+                return manifest
+            except UpdateError:
+                continue
+    return ordered[0]
+
+
+_FETCH_MANIFEST_IMPL = fetch_manifest
 
 
 def sha256_of(path, chunk_size=1 << 20):
@@ -355,6 +471,168 @@ def current_version():
     return config.CURRENT_VERSION
 
 
+def running_executable():
+    """Real path of the executable or Python process that is running now."""
+    return os.path.realpath(sys.executable)
+
+
+def update_target_info(is_windows=None, base_dir=None):
+    """Running executable and the exact bundle/exe the updater will replace."""
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    return {
+        "running": running_executable(),
+        "target": installed_app_path(base_dir=base_dir, is_windows=is_windows),
+        "frozen": bool(getattr(sys, "frozen", False)),
+    }
+
+
+def installed_version_at(path, is_windows=None):
+    """Version metadata of a staged or installed app/exe, or None when absent."""
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    path = str(path or "")
+    if not path or not os.path.exists(path):
+        return None
+    if is_windows:
+        for sidecar in (path + ".version", os.path.join(os.path.dirname(path), ".version")):
+            try:
+                with open(sidecar, "r", encoding="utf-8") as handle:
+                    value = handle.readline().strip()
+                if value:
+                    return value
+            except OSError:
+                continue
+        return None
+    info = os.path.join(path, "Contents", "Info.plist")
+    if not os.path.isfile(info):
+        return ""
+    try:
+        with open(info, "rb") as handle:
+            data = plistlib.load(handle)
+    except Exception:
+        return ""
+    return str(data.get("CFBundleShortVersionString") or "").strip()
+
+
+def verify_staged_version(staged, expected, is_windows=None):
+    """Refuse an artifact whose own version is not the manifest version."""
+    actual = installed_version_at(staged, is_windows=is_windows)
+    if actual is None:
+        return True
+    if str(actual).strip() != str(expected or "").strip():
+        raise UpdateError(
+            "le fichier téléchargé n'est pas la version attendue "
+            f"{expected} (version détectée : {actual or 'inconnue'}).",
+            kind="install",
+        )
+    return True
+
+
+def write_update_result(
+    path,
+    status,
+    version,
+    target="",
+    detail="",
+    download_url=RELEASE_PAGE_URL,
+):
+    """Write the pending/result marker read by the app after a restart."""
+    if not path:
+        return False
+    payload = {
+        "status": str(status or "pending"),
+        "version": str(version or "").strip(),
+        "target": str(target or ""),
+        "detail": str(detail or ""),
+        "download_url": str(download_url or RELEASE_PAGE_URL),
+        "updated_at": int(time.time()),
+    }
+    try:
+        directory = os.path.dirname(os.path.abspath(path)) or "."
+        os.makedirs(directory, exist_ok=True)
+        temporary = f"{path}.tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+        os.replace(temporary, path)
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
+
+
+def read_update_result(path):
+    """Return the saved update marker, or None when absent/corrupt."""
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("status") not in ("pending", "success", "failed"):
+        return None
+    version = str(data.get("version") or "").strip()
+    if not _VERSION_RE.match(version):
+        return None
+    return {
+        "status": data["status"],
+        "version": version,
+        "target": str(data.get("target") or ""),
+        "detail": str(data.get("detail") or ""),
+        "download_url": str(data.get("download_url") or RELEASE_PAGE_URL),
+        "updated_at": int(data.get("updated_at") or 0),
+    }
+
+
+def clear_update_result(path):
+    """Remove the marker after the app has reported it once."""
+    if not path:
+        return False
+    try:
+        os.unlink(path)
+    except OSError:
+        return False
+    return True
+
+
+def evaluate_update_result(result, running_version):
+    """Compare the saved update result with the version actually running.
+
+    A successful launch is declared only when the process runs the expected
+    version. Otherwise the app reports that the file did not change, including
+    the release download page.
+    """
+    if not isinstance(result, dict):
+        return None
+    expected = str(result.get("version") or "").strip()
+    if not expected or not _VERSION_RE.match(expected):
+        return None
+    running = str(running_version or "").strip()
+    download_url = str(result.get("download_url") or RELEASE_PAGE_URL)
+    if running == expected:
+        return {
+            "ok": True,
+            "status": "success",
+            "expected": expected,
+            "running": running,
+            "download_url": download_url,
+            "detail": str(result.get("detail") or ""),
+        }
+    status = str(result.get("status") or "pending")
+    reason = "still_old" if status == "success" else "not_applied"
+    if status == "failed":
+        reason = "failed"
+    return {
+        "ok": False,
+        "status": status,
+        "reason": reason,
+        "expected": expected,
+        "running": running,
+        "download_url": download_url,
+        "detail": str(result.get("detail") or ""),
+    }
+
+
 def check_for_update(
     manifest_url=MANIFEST_URL,
     opener=urllib.request.urlopen,
@@ -364,6 +642,7 @@ def check_for_update(
     channel="stable",
     is_windows=None,
     windows_version=None,
+    manifest_urls=None,
 ):
     """Return the release for a channel when it is newer, else ``None``.
 
@@ -372,7 +651,15 @@ def check_for_update(
     has no artifact for this platform also raises, so a Windows user does not
     confirm an update that cannot be installed.
     """
-    manifest = fetch_manifest(manifest_url, opener=opener, attempts=attempts, sleep=sleep)
+    manifest = resolve_manifest(
+        manifest_url,
+        manifest_urls=manifest_urls,
+        opener=opener,
+        attempts=attempts,
+        sleep=sleep,
+        channel=channel,
+        is_windows=is_windows,
+    )
     release = select_release(manifest, channel)
     local = current_version() if current is None else current
     if not is_newer(release.get("version", ""), local):
@@ -449,6 +736,25 @@ def _shell_quote(value):
     return f'"{text}"'
 
 
+def _shell_single_quote(value):
+    """Single-quote a literal for /bin/sh (JSON payloads, versions)."""
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def _result_json(status, version, target, detail="", download_url=RELEASE_PAGE_URL):
+    return json.dumps(
+        {
+            "status": status,
+            "version": str(version or ""),
+            "target": str(target or ""),
+            "detail": detail,
+            "download_url": download_url,
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
 def build_helper_script(
     source_app,
     target_app,
@@ -457,6 +763,8 @@ def build_helper_script(
     workdir=None,
     relaunch=True,
     backup=True,
+    expected_version="",
+    result_path="",
 ):
     """Shell script that replaces the bundle once the current process exits.
 
@@ -481,12 +789,58 @@ def build_helper_script(
             f"  ditto {target} {backup}",
             "fi",
         ]
+    backup_path = previous_app_path(target_app)
     lines += [
-        f"rm -rf {target}",
-        f"ditto {source} {target}",
+        "installed_ok=1",
+        f"if rm -rf {target} && ditto {source} {target}; then",
     ]
+    if expected_version:
+        target_info = _shell_quote(target_app + "/Contents/Info.plist")
+        source_info = _shell_quote(source_app + "/Contents/Info.plist")
+        lines += [
+            "  installed_version=\"\"",
+            "  if command -v plutil >/dev/null 2>&1; then",
+            f"    installed_version=\"$(plutil -extract CFBundleShortVersionString raw -o - {target_info} 2>/dev/null || true)\"",
+            "  fi",
+            "  if [ -z \"$installed_version\" ] && [ -x /usr/libexec/PlistBuddy ]; then",
+            f"    installed_version=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' {target_info} 2>/dev/null || true)\"",
+            "  fi",
+            f"  if [ -z \"$installed_version\" ] && [ -f {target_info} ]; then",
+            f"    installed_version=\"$(tr -d '\\n\\r' < {target_info} 2>/dev/null | sed -n 's/.*<key>CFBundleShortVersionString<\\/key>[[:space:]]*<string>\\([^<]*\\)<\\/string>.*/\\1/p' | head -n 1 || true)\"",
+            "  fi",
+            f"  if [ \"$installed_version\" != {_shell_single_quote(expected_version)} ] || ! cmp -s {source_info} {target_info}; then",
+            "    installed_ok=0",
+            "  fi",
+        ]
+    lines += [
+        "else",
+        "  installed_ok=0",
+        "fi",
+        "if [ \"$installed_ok\" -ne 1 ]; then",
+    ]
+    if backup:
+        backup = _shell_quote(backup_path)
+        lines += [
+            f"  if [ -d {backup} ]; then",
+            f"    rm -rf {target}",
+            f"    ditto {backup} {target}",
+            "  fi",
+        ]
+    if result_path:
+        payload = _result_json("failed", expected_version, target_app)
+        lines.append(
+            f"  printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
+        )
+    if relaunch:
+        lines.append(f"  open {target} || true")
+    lines += ["  exit 1", "fi"]
     if quarantine:
         lines.append(f"xattr -dr {QUARANTINE_ATTR} {target} || true")
+    if result_path:
+        payload = _result_json("success", expected_version, target_app)
+        lines.append(
+            f"printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
+        )
     if relaunch:
         lines.append(f"open {target}")
     if workdir:
@@ -548,6 +902,8 @@ def build_windows_helper_script(
     relaunch=True,
     backup=True,
     workdir=None,
+    expected_version="",
+    result_path="",
 ):
     """PowerShell script that replaces the exe after the current process exits.
 
@@ -561,6 +917,21 @@ def build_windows_helper_script(
     previous = _powershell_quote(previous_app_path(target_exe))
     lines = ["$ErrorActionPreference = 'Stop'"]
     lines += _powershell_unlock_function()
+    if result_path:
+        lines += [
+            "function Write-OrbitUpdateResult {",
+            "  param([string]$Status)",
+            "  $payload = @{",
+            "    status = $Status",
+            f"    version = {_powershell_quote(expected_version)}",
+            f"    target = {_powershell_quote(target_exe)}",
+            f"    download_url = {_powershell_quote(RELEASE_PAGE_URL)}",
+            "    updated_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()",
+            "  } | ConvertTo-Json -Compress",
+            f"  try {{ Set-Content -LiteralPath {_powershell_quote(result_path)} "
+            "-Value $payload -Encoding UTF8 -ErrorAction Stop } catch { }",
+            "}",
+        ]
     lines += [
         f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
         "{ Start-Sleep -Seconds 1 }",
@@ -578,9 +949,48 @@ def build_windows_helper_script(
             f"  if (Test-Path -LiteralPath {previous}) {{ try {{ Copy-Item -LiteralPath "
             f"{previous} -Destination {target} -Force -ErrorAction Stop }} catch {{ }} }}"
         )
+    if result_path:
+        lines.append("  Write-OrbitUpdateResult 'failed'")
     if relaunch:
         lines.append(f"  Start-Process -FilePath {target}")
     lines += ["  exit 1", "}"]
+    lines += [
+        "$verified = $false",
+        f"if ($copied -and (Test-Path -LiteralPath {target})) {{",
+        "  try {",
+        f"    $expectedHash = (Get-FileHash -LiteralPath {source} -Algorithm SHA256).Hash",
+        f"    $actualHash = (Get-FileHash -LiteralPath {target} -Algorithm SHA256).Hash",
+        "    $verified = ($expectedHash -eq $actualHash)",
+        "  } catch { $verified = $false }",
+        "}",
+    ]
+    if expected_version:
+        sidecar = _powershell_quote(target_exe + ".version")
+        version_literal = _powershell_quote(expected_version)
+        lines += [
+            "if ($verified) {",
+            "  try {",
+            f"    Set-Content -LiteralPath {sidecar} -Value {version_literal} "
+            "-Encoding ASCII -ErrorAction Stop",
+            f"    $installedVersion = (Get-Content -LiteralPath {sidecar} "
+            "-ErrorAction Stop | Select-Object -First 1).Trim()",
+            f"    if ($installedVersion -ne {version_literal}) {{ $verified = $false }}",
+            "  } catch { $verified = $false }",
+            "}",
+        ]
+    lines += ["if (-not $verified) {"]
+    if backup:
+        lines.append(
+            f"  if (Test-Path -LiteralPath {previous}) {{ try {{ Copy-Item -LiteralPath "
+            f"{previous} -Destination {target} -Force -ErrorAction Stop }} catch {{ }} }}"
+        )
+    if result_path:
+        lines.append("  Write-OrbitUpdateResult 'failed'")
+    if relaunch:
+        lines.append(f"  Start-Process -FilePath {target}")
+    lines += ["  exit 1", "}"]
+    if result_path:
+        lines.append("Write-OrbitUpdateResult 'success'")
     if relaunch:
         lines.append(f"Start-Process -FilePath {target}")
     if workdir:
@@ -714,14 +1124,26 @@ def stage_archive(archive_path, workdir, runner=subprocess.run, is_windows=None)
 
 
 def apply_update(
-    staged_app, target_app, parent_pid=None, workdir=None, spawn=subprocess.Popen, is_windows=None
+    staged_app,
+    target_app,
+    parent_pid=None,
+    workdir=None,
+    spawn=subprocess.Popen,
+    is_windows=None,
+    expected_version="",
+    result_path="",
 ):
     """Spawn the detached helper that swaps the app and relaunches it."""
     parent_pid = os.getpid() if parent_pid is None else parent_pid
     is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
     if is_windows:
         script = build_windows_helper_script(
-            staged_app, target_app, parent_pid, workdir=workdir
+            staged_app,
+            target_app,
+            parent_pid,
+            workdir=workdir,
+            expected_version=expected_version,
+            result_path=result_path,
         )
         path = write_windows_helper(script, workdir=workdir)
         creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
@@ -747,7 +1169,14 @@ def apply_update(
                 kind="install",
             ) from exc
         return path, process
-    script = build_helper_script(staged_app, target_app, parent_pid, workdir=workdir)
+    script = build_helper_script(
+        staged_app,
+        target_app,
+        parent_pid,
+        workdir=workdir,
+        expected_version=expected_version,
+        result_path=result_path,
+    )
     path = write_helper(script, workdir=workdir)
     try:
         process = spawn(["/bin/sh", path], start_new_session=True, close_fds=True)
@@ -840,10 +1269,23 @@ def run(
     channel="stable",
     is_windows=None,
     windows_version=None,
+    manifest_urls=None,
+    result_path=None,
 ):
-    """Download, verify and apply the channel release. Returns what was applied."""
+    """Download, verify, stage and hand off the channel release.
+
+    The staged build's own version is checked before the helper starts; the
+    helper verifies the replaced file after the swap and records the result for
+    the app that starts next.
+    """
     is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
-    manifest = fetch_manifest(manifest_url, opener=opener)
+    manifest = resolve_manifest(
+        manifest_url,
+        manifest_urls=manifest_urls,
+        opener=opener,
+        channel=channel,
+        is_windows=is_windows,
+    )
     release = select_release(manifest, channel)
     if not force and not is_newer(release.get("version", ""), current_version()):
         raise UpdateError(
@@ -869,16 +1311,36 @@ def run(
         staged = stage_archive(archive, workdir, runner=runner, is_windows=True)
     else:
         staged = stage_archive(archive, workdir, runner=runner)
+    verify_staged_version(staged, release.get("version", ""), is_windows=is_windows)
     target = target_app or installed_app_path(is_windows=is_windows)
-    apply_update(
+    helper_path, _process = apply_update(
         staged,
         target,
         parent_pid=parent_pid,
         workdir=workdir,
         spawn=spawn,
         is_windows=is_windows,
+        expected_version=release.get("version", ""),
+        result_path=result_path or "",
     )
-    return release
+    if result_path:
+        write_update_result(
+            result_path,
+            "pending",
+            release.get("version", ""),
+            target=target,
+        )
+    applied = dict(release)
+    applied.update(
+        {
+            "target": target,
+            "staged": staged,
+            "workdir": workdir,
+            "helper": helper_path,
+            "download_url": RELEASE_PAGE_URL,
+        }
+    )
+    return applied
 
 
 def main(argv=None):
@@ -887,7 +1349,7 @@ def main(argv=None):
     if "--manifest" in argv:
         url = argv[argv.index("--manifest") + 1]
     try:
-        manifest = run(url)
+        manifest = run(url, result_path=config.UPDATE_RESULT_PATH)
     except (UpdateError, IndexError) as exc:
         config.emit(i18n.t("update.cli_failed", error=exc))
         return 1

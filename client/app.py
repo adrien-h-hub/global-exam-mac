@@ -22,12 +22,18 @@ from tkinter import messagebox as tk_messagebox
 import customtkinter as ctk
 
 from .launcher import (
+    RELEASE_PAGE_URL,
     UpdateError,
+    candidate_manifest_urls,
     check_for_update,
+    clear_update_result,
     default_manifest_url,
+    evaluate_update_result,
     has_rollback,
+    read_update_result,
     rollback as rollback_update,
     run as run_update,
+    update_target_info,
 )
 from .orbit import config
 from .orbit import (
@@ -1552,6 +1558,7 @@ class GlobalExamDashboard(ctk.CTk):
         self._update_installing = False
         self._update_restart_pending = False
         self._update_restart_job = None
+        self._update_prompt_window = None
         self._static_texts = []
         self._updating_controls = False
         self._batch_paused_recorded = False
@@ -1648,7 +1655,9 @@ class GlobalExamDashboard(ctk.CTk):
         self._start_heartbeat()
         self._watch_scaling()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
-        # Check for updates once the window is ready, without blocking startup.
+        # Report the result of a self-update once the window exists, then
+        # check for a newer release without blocking startup.
+        self.after(300, self._check_update_result)
         self.after(3000, self._run_startup_update_check)
         if not self._onboarded:
             # Guided first run: a setup check instead of a cryptic engine error.
@@ -4413,6 +4422,7 @@ class GlobalExamDashboard(ctk.CTk):
             try:
                 manifest = check_for_update(
                     manifest_url=self._manifest_url(),
+                    manifest_urls=self._manifest_urls(),
                     channel=self.settings["channel"],
                     is_windows=IS_WINDOWS,
                 )
@@ -4521,10 +4531,102 @@ class GlobalExamDashboard(ctk.CTk):
         try:
             tk_messagebox.showwarning(
                 self._tr("update.failed_title"),
-                self._tr("update.failed_body." + kind, message=message),
+                self._tr(
+                    "update.failed_body." + kind,
+                    message=message,
+                    url=RELEASE_PAGE_URL,
+                ),
             )
         except (tk.TclError, RuntimeError):
             pass
+
+    def _set_update_button_available(self, version):
+        label = self._tr("tools.update_available", version=version)
+        try:
+            self.update_btn.configure(
+                text=label,
+                width=self._tool_width(label),
+            )
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _save_update_settings(self, settings):
+        """Persist the snooze/accept choice immediately so a restart remembers it."""
+        self.settings = orbit_state.normalise_settings(settings)
+        try:
+            values = self._current_settings()
+        except Exception:
+            values = dict(self.settings)
+        orbit_state.save_settings(config.SETTINGS_PATH, values)
+
+    def _update_prompt_choice(self, version, notes=""):
+        """Night Orbit popup: Update now or Later (24 hour snooze)."""
+        choice = {"value": "later"}
+        window, close, content, footer, colors = self._open_dialog(
+            "_update_prompt_window", "update.prompt", 520, 310, 420, 240
+        )
+        if window is None:
+            return "later"
+        ctk.CTkLabel(
+            content,
+            text=self._tr("update.prompt.body", version=version),
+            text_color=colors["text"],
+            font=_font("body", 12, "bold"),
+            wraplength=460,
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", pady=(0, 8))
+        ctk.CTkLabel(
+            content,
+            text=self._tr("update.prompt.detail", current=CURRENT_VERSION),
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            wraplength=460,
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", pady=(0, 8))
+        if notes:
+            ctk.CTkLabel(
+                content,
+                text=notes[:700],
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                wraplength=460,
+                justify="left",
+                anchor="w",
+            ).pack(fill="x")
+
+        def choose(value):
+            choice["value"] = value
+            close()
+
+        later_button = self._dialog_button(
+            footer, "update.prompt.later", lambda: choose("later"), width=120, height=32
+        )
+        now_button = self._dialog_button(
+            footer,
+            "update.prompt.now",
+            lambda: choose("now"),
+            role="primary",
+            width=210,
+            height=32,
+        )
+        now_button.pack(side="right", padx=(8, 0))
+        later_button.pack(side="right")
+        try:
+            window.transient(self)
+            window.grab_set()
+            window.lift()
+            window.focus_force()
+            window.wait_window()
+        except (tk.TclError, RuntimeError):
+            pass
+        finally:
+            try:
+                window.grab_release()
+            except Exception:
+                pass
+        return choice["value"]
 
     def _update_checked(self, manifest, silent=None):
         self._update_checking = False
@@ -4553,56 +4655,64 @@ class GlobalExamDashboard(ctk.CTk):
             self.append_log(
                 self._tr("update.log_notes", notes=notes.splitlines()[0][:200])
             )
-        if silent:
+        decision = orbit_state.update_prompt_decision(
+            manifest["version"], CURRENT_VERSION, self.settings
+        )
+        self._set_update_button_available(manifest["version"])
+        if decision != "offer":
             self._hide_update_progress()
-            label = self._tr("tools.update_available", version=manifest["version"])
-            try:
-                self.update_btn.configure(
-                    text=label,
-                    width=self._tool_width(label),
+            if decision == "snoozed":
+                until = int(self.settings.get("update_snooze_until") or 0)
+                self.append_log(
+                    self._tr(
+                        "update.log_snoozed",
+                        version=manifest["version"],
+                        until=time.strftime("%Y-%m-%d %H:%M", time.localtime(until)),
+                    )
                 )
-            except (tk.TclError, AttributeError):
-                pass
-            # The quiet startup check installs the release itself. If a batch
-            # starts while it downloads, _update_ready waits for the batch end.
-            self._begin_update_install(manifest, automatic=True)
             return
-        confirm = getattr(tk_messagebox, "askyesno", None)
-        if confirm is not None:
-            detail = self._tr(
-                "update.available_body",
-                version=manifest["version"],
-                current=CURRENT_VERSION,
+        self._hide_update_progress()
+        choice = self._update_prompt_choice(manifest["version"], notes)
+        if choice == "now":
+            self._save_update_settings(
+                orbit_state.accept_update_settings(self.settings, manifest["version"])
             )
-            if notes:
-                detail = (
-                    self._tr("update.notes", version=manifest["version"], notes=notes[:1200])
-                    + "\n\n"
-                    + detail
-                )
-            try:
-                accepted = confirm(self._tr("update.available_title"), detail)
-            except (tk.TclError, RuntimeError):
-                accepted = False
-            if not accepted:
-                self._hide_update_progress()
-                return
-        self._begin_update_install(manifest)
+            self._begin_update_install(manifest)
+            return
+        self._save_update_settings(
+            orbit_state.snooze_update_settings(self.settings, manifest["version"])
+        )
+        self._hide_update_progress()
+        until = int(self.settings.get("update_snooze_until") or 0)
+        self.append_log(
+            self._tr(
+                "update.log_snoozed",
+                version=manifest["version"],
+                until=time.strftime("%Y-%m-%d %H:%M", time.localtime(until)),
+            )
+        )
 
     def _begin_update_install(self, manifest, automatic=False):
-        """Start the verified download; shared by automatic and manual updates."""
+        """Start the verified download for an accepted update."""
         self._update_installing = True
         self._updating_version = manifest["version"]
         self.set_badge("NET", "busy", "UPDATE")
-        if automatic:
-            self.append_log(self._tr("update.log_auto", version=manifest["version"]))
-            self._show_update_progress(
-                self._tr("update.auto_start", version=manifest["version"]), 0.0
-            )
-        else:
+        try:
+            target_info = update_target_info(is_windows=IS_WINDOWS)
             self.append_log(
-                self._tr("update.log_downloading", version=manifest["version"])
+                self._tr("update.log_running_exe", path=target_info["running"])
             )
+            self.append_log(
+                self._tr("update.log_target", target=target_info["target"])
+            )
+        except Exception:
+            pass
+        self.append_log(
+            self._tr("update.log_downloading", version=manifest["version"])
+        )
+        self._show_update_progress(
+            self._tr("update.starting", version=manifest["version"]), 0.0
+        )
         try:
             self.update_btn.configure(state="disabled")
         except (tk.TclError, AttributeError):
@@ -4615,10 +4725,12 @@ class GlobalExamDashboard(ctk.CTk):
         try:
             applied = run_update(
                 self._manifest_url(),
+                manifest_urls=self._manifest_urls(),
                 force=True,
                 progress=self._update_progress,
                 channel=self.settings["channel"],
                 is_windows=IS_WINDOWS,
+                result_path=config.UPDATE_RESULT_PATH,
             )
         except UpdateError as exc:
             schedule_ui(
@@ -4640,6 +4752,14 @@ class GlobalExamDashboard(ctk.CTk):
         self.set_badge("NET", "ok", "UPDATE")
         self._updating_version = applied["version"]
         self._update_restart_pending = True
+        if applied.get("staged"):
+            self.append_log(
+                self._tr(
+                    "update.log_staged_ok",
+                    version=self._updating_version,
+                    path=applied["staged"],
+                )
+            )
         if self.bot.running or getattr(self, "_start_when_ready", False):
             # Never cut off a batch or a queued start. Close the app as soon as
             # the batch ends, and keep the ready message visible meanwhile.
@@ -4665,6 +4785,48 @@ class GlobalExamDashboard(ctk.CTk):
                 pass
             return
         self._finish_update_restart()
+
+    def _check_update_result(self):
+        """Reconcile the last update attempt with the version actually running."""
+        result = read_update_result(config.UPDATE_RESULT_PATH)
+        if not result:
+            return
+        verdict = evaluate_update_result(result, CURRENT_VERSION)
+        clear_update_result(config.UPDATE_RESULT_PATH)
+        if not verdict:
+            return
+        if verdict["ok"]:
+            self.append_log(
+                self._tr("update.log_running_after_update", version=CURRENT_VERSION)
+            )
+            try:
+                self._show_update_progress(
+                    self._tr("update.running_version", version=CURRENT_VERSION), 1.0
+                )
+            except Exception:
+                pass
+            return
+        url = verdict.get("download_url") or RELEASE_PAGE_URL
+        self.append_log(
+            self._tr(
+                "update.log_restart_failed",
+                expected=verdict["expected"],
+                actual=CURRENT_VERSION,
+                url=url,
+            )
+        )
+        try:
+            tk_messagebox.showwarning(
+                self._tr("update.restart_failed_title"),
+                self._tr(
+                    "update.restart_failed_body",
+                    expected=verdict["expected"],
+                    actual=CURRENT_VERSION,
+                    url=url,
+                ),
+            )
+        except (tk.TclError, RuntimeError):
+            pass
 
     def _finish_update_restart(self):
         if self._closed or not self._update_restart_pending:
@@ -4918,11 +5080,20 @@ class GlobalExamDashboard(ctk.CTk):
             "auto_start": bool(self.settings.get("auto_start", False)),
             "onboarded": bool(self.settings.get("onboarded", False)),
             "update_url": self.settings.get("update_url", ""),
+            "update_snooze_version": self.settings.get("update_snooze_version", ""),
+            "update_snooze_until": self.settings.get("update_snooze_until", 0),
+            "update_installed_version": self.settings.get("update_installed_version", ""),
         }
 
     def _manifest_url(self):
         """Release manifest for this platform, with the user's source first."""
         return default_manifest_url(
+            is_windows=IS_WINDOWS, override=self.settings.get("update_url", "")
+        )
+
+    def _manifest_urls(self):
+        """All manifest sources compared before an update is offered."""
+        return candidate_manifest_urls(
             is_windows=IS_WINDOWS, override=self.settings.get("update_url", "")
         )
 
@@ -6612,6 +6783,10 @@ def main(argv=None):
         try:
             manifest = check_for_update(
                 manifest_url=manifest_url,
+                manifest_urls=candidate_manifest_urls(
+                    is_windows=IS_WINDOWS,
+                    override=saved_settings.get("update_url", ""),
+                ),
                 channel=saved_settings.get("channel", "stable"),
                 is_windows=IS_WINDOWS,
             )
@@ -6640,8 +6815,13 @@ def main(argv=None):
         try:
             manifest = run_update(
                 manifest_url,
+                manifest_urls=candidate_manifest_urls(
+                    is_windows=IS_WINDOWS,
+                    override=saved_settings.get("update_url", ""),
+                ),
                 channel=saved_settings.get("channel", "stable"),
                 is_windows=IS_WINDOWS,
+                result_path=config.UPDATE_RESULT_PATH,
             )
         except UpdateError as exc:
             config.emit("[!] " + str(exc))

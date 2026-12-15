@@ -7,6 +7,7 @@ they are corrupt. Nothing here imports Tk, so the behaviour is testable.
 
 import json
 import os
+import re
 import tempfile
 from urllib.parse import urlparse
 
@@ -25,7 +26,14 @@ SETTINGS_DEFAULTS = {
     "onboarded": False,
     # Optional HTTPS manifest, used by Windows users who keep a Gist manifest.
     "update_url": "",
+    # Update popup memory: "Later" snoozes one version for 24 hours; an
+    # accepted version is not offered again if the swap fails and the app reopens.
+    "update_snooze_version": "",
+    "update_snooze_until": 0,
+    "update_installed_version": "",
 }
+UPDATE_SNOOZE_SECONDS = 24 * 60 * 60
+_UPDATE_VERSION_RE = re.compile(r"^\d+(\.\d+)*([.-][0-9A-Za-z]+)*$")
 SETTINGS_LIMITS = {
     "activities": (1, 25),
     "minutes": (5, 60),
@@ -88,10 +96,70 @@ def normalise_settings(raw):
         elif key in CHOICES:
             text = str(value or "").strip().lower()
             result[key] = text if text in CHOICES[key] else default
+        elif key in ("update_snooze_version", "update_installed_version"):
+            text = str(value or "").strip()
+            result[key] = text if _UPDATE_VERSION_RE.match(text) else ""
+        elif key == "update_snooze_until":
+            try:
+                stamp = int(float(value or 0))
+            except (TypeError, ValueError):
+                stamp = 0
+            result[key] = max(0, min(stamp, 10**11))
         else:
             low, high = SETTINGS_LIMITS[key]
             result[key] = _clamp_int(value, default, low, high)
     return result
+
+
+def _update_version_key(value):
+    text = str(value or "").strip().lower().lstrip("v")
+    text = text.split("+", 1)[0]
+    main, _, prerelease = text.partition("-")
+    numbers = [int(part) for part in re.findall(r"\d+", main)] or [0]
+    if not prerelease:
+        return (tuple(numbers), 1, 0)
+    rank = 1 if "beta" in prerelease else 2 if "rc" in prerelease else 0
+    number = re.search(r"\d+", prerelease)
+    return (tuple(numbers), 0, rank * 100000 + (int(number.group()) if number else 0))
+
+
+def update_prompt_decision(remote_version, local_version, settings, now=None):
+    """Decide whether the update popup must be offered.
+
+    Returns ``offer``, ``snoozed`` or ``none``. A snooze only hides the same
+    version until its timestamp; a newer version is offered right away. A
+    version accepted with "Update now" is hidden for that version so a failed
+    swap and relaunch of the old build cannot show the popup again.
+    """
+    values = normalise_settings(settings)
+    remote = str(remote_version or "").strip()
+    local = str(local_version or "").strip()
+    if not remote or _update_version_key(remote) <= _update_version_key(local):
+        return "none"
+    if values.get("update_installed_version") == remote:
+        return "none"
+    until = int(values.get("update_snooze_until") or 0)
+    if values.get("update_snooze_version") == remote and until > int(now or 0):
+        return "snoozed"
+    return "offer"
+
+
+def snooze_update_settings(settings, version, now=None, hours=24):
+    """Return settings that hide this version's popup for 24 hours by default."""
+    values = normalise_settings(settings)
+    current = float(now if now is not None else __import__("time").time())
+    values["update_snooze_version"] = str(version or "").strip()
+    values["update_snooze_until"] = int(current + float(hours) * 3600)
+    return normalise_settings(values)
+
+
+def accept_update_settings(settings, version):
+    """Remember an accepted version and clear any older snooze."""
+    values = normalise_settings(settings)
+    values["update_installed_version"] = str(version or "").strip()
+    values["update_snooze_version"] = ""
+    values["update_snooze_until"] = 0
+    return normalise_settings(values)
 
 
 def apply_preset(settings, name):

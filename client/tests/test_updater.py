@@ -881,6 +881,324 @@ def test_run_windows_hash_mismatch_stops_before_install(monkeypatch, tmp_path):
     assert target.read_bytes() == b"old"
 
 
+def test_candidate_manifest_urls_compare_github_and_raw_gist():
+    urls = launcher.candidate_manifest_urls(is_windows=True)
+    assert launcher.DEFAULT_MANIFEST_URL in urls
+    assert launcher.GIST_MANIFEST_URL in urls
+    assert launcher.candidate_manifest_urls(
+        is_windows=True, override="https://prefs.example/m.json"
+    ) == ["https://prefs.example/m.json"]
+
+
+def test_fetch_manifest_asks_caches_to_revalidate():
+    seen = {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            import json
+
+            return json.dumps(MANIFEST).encode()
+
+    def opener(request, timeout=None):
+        seen["url"] = request.full_url
+        seen["headers"] = {key.lower(): value for key, value in request.header_items()}
+        return Response()
+
+    launcher.fetch_manifest("https://example.test/manifest.json", opener=opener)
+    assert seen["url"] == "https://example.test/manifest.json"
+    assert "no-cache" in seen["headers"]["cache-control"]
+    assert seen["headers"]["pragma"] == "no-cache"
+
+
+def test_resolve_manifest_picks_the_newest_valid_source(monkeypatch):
+    old = dict(MANIFEST, version="3.5.0")
+    new = dict(
+        MANIFEST,
+        version="3.6.0",
+        windows_url="https://example.test/Orbit-3.6.0.zip",
+        windows_sha256="b" * 64,
+    )
+
+    def fake_fetch(url, **kwargs):
+        payload = old if "gist" in url else new
+        return launcher.parse_manifest(payload)
+
+    monkeypatch.setattr(launcher, "fetch_manifest", fake_fetch)
+    manifest = launcher.resolve_manifest(
+        manifest_urls=[
+            "https://gist.example/manifest.json",
+            "https://github.example/manifest.json",
+        ],
+        is_windows=True,
+    )
+    assert manifest["version"] == "3.6.0"
+
+
+def test_resolve_manifest_skips_a_stale_source_without_the_platform_artifact(monkeypatch):
+    mac_only = dict(MANIFEST, version="3.7.0")
+    windows = dict(
+        MANIFEST,
+        version="3.6.0",
+        macos_url="",
+        sha256="",
+        windows_url="https://example.test/Orbit-3.6.0.zip",
+        windows_sha256="b" * 64,
+    )
+
+    def fake_fetch(url, **kwargs):
+        return launcher.parse_manifest(mac_only if "mac" in url else windows)
+
+    monkeypatch.setattr(launcher, "fetch_manifest", fake_fetch)
+    manifest = launcher.resolve_manifest(
+        manifest_urls=["https://mac.example/m.json", "https://win.example/m.json"],
+        is_windows=True,
+    )
+    assert manifest["version"] == "3.6.0"
+
+
+def test_resolve_manifest_uses_the_latest_release_tag_when_a_manifest_lags(monkeypatch):
+    old = dict(MANIFEST, version="3.6.0")
+    new = dict(
+        MANIFEST,
+        version="3.7.0",
+        macos_url="https://example.test/OrbitAutoPilot-3.7.0.dmg",
+    )
+    calls = []
+
+    def fake_fetch(url, **kwargs):
+        calls.append(url)
+        return launcher.parse_manifest(new if "v3.7.0" in url else old)
+
+    monkeypatch.setattr(launcher, "fetch_manifest", fake_fetch)
+    monkeypatch.setattr(launcher, "_FETCH_MANIFEST_IMPL", fake_fetch)
+    monkeypatch.setattr(launcher, "fetch_latest_release_tag", lambda **kwargs: "v3.7.0")
+
+    manifest = launcher.resolve_manifest(manifest_urls=["https://stale.example/manifest.json"])
+    assert manifest["version"] == "3.7.0"
+    assert any("releases/download/v3.7.0/manifest.json" in url for url in calls)
+
+
+def test_fetch_latest_release_tag_reads_the_github_api():
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            import json
+
+            return json.dumps({"tag_name": "v3.7.0"}).encode()
+
+    def opener(request, timeout=None):
+        assert request.full_url == launcher.RELEASES_API_URL
+        return Response()
+
+    assert launcher.fetch_latest_release_tag(opener=opener) == "v3.7.0"
+
+
+def test_verify_staged_version_reads_the_macos_info_plist(tmp_path):
+    import plistlib
+
+    app = tmp_path / "OrbitAutoPilot.app"
+    contents = app / "Contents"
+    contents.mkdir(parents=True)
+    with open(contents / "Info.plist", "wb") as handle:
+        plistlib.dump({"CFBundleShortVersionString": "3.6.0"}, handle)
+    assert launcher.verify_staged_version(str(app), "3.6.0") is True
+    with pytest.raises(launcher.UpdateError, match="version attendue") as error:
+        launcher.verify_staged_version(str(app), "3.7.0")
+    assert error.value.kind == "install"
+    # A path that does not exist (unit-test stub) has no metadata to check.
+    assert launcher.verify_staged_version(str(tmp_path / "missing.app"), "3.7.0") is True
+
+
+def test_verify_staged_version_reads_the_windows_sidecar(tmp_path):
+    exe = tmp_path / "OrbitAutoPilot.exe"
+    exe.write_bytes(b"new-build")
+    (tmp_path / "OrbitAutoPilot.exe.version").write_text("3.6.0\n", encoding="utf-8")
+    assert launcher.verify_staged_version(str(exe), "3.6.0", is_windows=True) is True
+    with pytest.raises(launcher.UpdateError, match="version attendue"):
+        launcher.verify_staged_version(str(exe), "3.7.0", is_windows=True)
+
+
+def test_helper_script_checks_the_installed_version_and_writes_a_result(tmp_path):
+    result_path = str(tmp_path / "update_result.json")
+    script = launcher.build_helper_script(
+        "/tmp/staged/OrbitAutoPilot.app",
+        "/Applications/OrbitAutoPilot.app",
+        4242,
+        workdir="/tmp/orbit-update-abc",
+        expected_version="3.6.0",
+        result_path=result_path,
+    )
+    assert 'installed_version' in script
+    assert 'CFBundleShortVersionString' in script
+    assert "cmp -s" in script
+    assert "'3.6.0'" in script
+    assert '"status":"success"' in script
+    assert '"status":"failed"' in script
+    assert result_path in script
+    assert script.index("ditto") < script.index("cmp -s")
+    assert script.index("if [ \"$installed_ok\" -ne 1 ]") < script.index("exit 1")
+
+
+def test_windows_helper_verifies_the_swap_and_writes_a_result(tmp_path):
+    result_path = str(tmp_path / "update_result.json")
+    script = launcher.build_windows_helper_script(
+        r"C:\tmp\OrbitAutoPilot.exe",
+        r"C:\Apps\OrbitAutoPilot.exe",
+        4242,
+        workdir=r"C:\tmp\orbit-update",
+        expected_version="3.6.0",
+        result_path=result_path,
+    )
+    assert "Get-FileHash" in script
+    assert "$verified = ($expectedHash -eq $actualHash)" in script
+    assert "OrbitAutoPilot.exe.version" in script
+    assert "Write-OrbitUpdateResult 'success'" in script
+    assert "Write-OrbitUpdateResult 'failed'" in script
+    assert "if (-not $verified)" in script
+    assert script.index("Copy-Item") < script.index("Get-FileHash")
+    assert script.index("if (-not $verified)") < script.index("Write-OrbitUpdateResult 'success'")
+
+
+def test_helper_script_verifies_after_swap_and_restores_on_mismatch(tmp_path):
+    import plistlib
+    import subprocess
+
+    def make_app(base, version, marker):
+        app = tmp_path / base / "OrbitAutoPilot.app"
+        contents = app / "Contents"
+        contents.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleShortVersionString": version})
+        )
+        (app / "marker.txt").write_text(marker, encoding="utf-8")
+        return app
+
+    shims = tmp_path / "bin"
+    shims.mkdir()
+    ditto = shims / "ditto"
+    ditto.write_text('#!/bin/sh\nrm -rf "$2"\ncp -R "$1" "$2"\n', encoding="utf-8")
+    ditto.chmod(0o755)
+    for name in ("xattr", "open"):
+        shim = shims / name
+        shim.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        shim.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = str(shims) + os.pathsep + env.get("PATH", "")
+
+    dead = subprocess.Popen(["/bin/true"])
+    dead.wait()
+    installed = make_app("installed", "3.4.8", "old")
+    staged = make_app("staged", "3.4.9", "new")
+    result = tmp_path / "result.json"
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    script = launcher.build_helper_script(
+        str(staged),
+        str(installed),
+        dead.pid,
+        workdir=str(workdir),
+        relaunch=False,
+        expected_version="3.4.9",
+        result_path=str(result),
+    )
+    helper = launcher.write_helper(script, workdir=str(workdir))
+    completed = subprocess.run(["/bin/sh", helper], env=env, capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+    assert (installed / "marker.txt").read_text() == "new"
+    assert launcher.read_update_result(str(result))["status"] == "success"
+    assert (tmp_path / "installed" / "OrbitAutoPilot.app.previous" / "marker.txt").read_text() == "old"
+
+    # The helper copies a wrong version, detects it after the swap, restores
+    # the previous build and records a failure instead of claiming success.
+    wrong = make_app("wrong", "3.4.8", "wrong-new")
+    result2 = tmp_path / "result2.json"
+    workdir2 = tmp_path / "work2"
+    workdir2.mkdir()
+    script2 = launcher.build_helper_script(
+        str(wrong),
+        str(installed),
+        dead.pid,
+        workdir=str(workdir2),
+        relaunch=False,
+        expected_version="3.4.9",
+        result_path=str(result2),
+    )
+    helper2 = launcher.write_helper(script2, workdir=str(workdir2))
+    failed = subprocess.run(["/bin/sh", helper2], env=env, capture_output=True, text=True)
+    assert failed.returncode == 1
+    assert (installed / "marker.txt").read_text() == "new"
+    assert (installed / "Contents" / "Info.plist").is_file()
+    assert launcher.read_update_result(str(result2))["status"] == "failed"
+
+
+def test_update_result_roundtrip_and_evaluation(tmp_path):
+    path = tmp_path / "update_result.json"
+    assert launcher.write_update_result(str(path), "pending", "3.6.0", target="C:\\Apps\\a.exe") is True
+    loaded = launcher.read_update_result(str(path))
+    assert loaded["status"] == "pending"
+    assert loaded["version"] == "3.6.0"
+    success = launcher.evaluate_update_result(loaded, "3.6.0")
+    assert success["ok"] is True
+    failed = launcher.evaluate_update_result(loaded, "3.5.9")
+    assert failed["ok"] is False
+    assert failed["reason"] == "not_applied"
+    assert failed["download_url"] == launcher.RELEASE_PAGE_URL
+    assert launcher.evaluate_update_result(dict(loaded, status="success"), "3.5.9")["reason"] == "still_old"
+    assert launcher.evaluate_update_result(dict(loaded, status="failed"), "3.5.9")["reason"] == "failed"
+    assert launcher.evaluate_update_result(dict(loaded, version="bad"), "3.5.9") is None
+    assert launcher.clear_update_result(str(path)) is True
+    assert launcher.read_update_result(str(path)) is None
+
+
+def test_run_writes_a_pending_result_and_reports_the_target(monkeypatch, tmp_path):
+    manifest = launcher.parse_manifest(
+        dict(
+            WINDOWS_MANIFEST,
+            windows_sha256=hashlib.sha256(b"payload").hexdigest(),
+        )
+    )
+    monkeypatch.setattr(launcher, "fetch_manifest", lambda *a, **k: manifest)
+    monkeypatch.setattr(launcher, "current_version", lambda: "3.4.8")
+    monkeypatch.setattr(
+        launcher,
+        "download",
+        lambda url, destination, **kwargs: open(destination, "wb").write(b"payload") and destination,
+    )
+    monkeypatch.setattr(launcher, "stage_archive", lambda *a, **k: str(tmp_path / "staged.app"))
+    monkeypatch.setattr(
+        launcher,
+        "apply_update",
+        lambda staged, target, **kwargs: ("/tmp/helper.sh", None),
+    )
+    result_path = tmp_path / "result.json"
+    target = tmp_path / "install" / "OrbitAutoPilot.exe"
+    applied = launcher.run(
+        "https://example.test/manifest.json",
+        target_app=str(target),
+        workdir=str(tmp_path / "work"),
+        is_windows=True,
+        result_path=str(result_path),
+    )
+    assert applied["target"] == str(target)
+    assert applied["helper"] == "/tmp/helper.sh"
+    assert applied["download_url"] == launcher.RELEASE_PAGE_URL
+    pending = launcher.read_update_result(str(result_path))
+    assert pending["status"] == "pending"
+    assert pending["version"] == "3.5.0"
+    assert pending["target"] == str(target)
+
+
 def test_run_windows_helper_start_failure_is_an_install_error(monkeypatch, tmp_path):
     payload = _windows_zip_bytes()
     parsed = launcher.parse_manifest(
