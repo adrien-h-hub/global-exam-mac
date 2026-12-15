@@ -1329,6 +1329,7 @@ def run(
     windows_version=None,
     manifest_urls=None,
     result_path=None,
+    on_step=None,
 ):
     """Download, verify, stage and hand off the channel release.
 
@@ -1361,8 +1362,18 @@ def run(
     if not filename:
         filename = "update.zip" if is_windows else "update.dmg"
     archive = os.path.join(workdir, filename)
+
+    def _step(step, **details):
+        if on_step is None:
+            return
+        try:
+            on_step(step, **details)
+        except Exception:
+            pass
+
     download(url, archive, opener=opener, progress=progress)
     verify_checksum(archive, digest)
+    _step("verified", version=release.get("version", ""), name=filename)
     # Let stage_archive detect the host when possible; callers may not accept
     # extra keywords, so only pass the Windows flag when it is needed.
     if is_windows:
@@ -1381,6 +1392,7 @@ def run(
         expected_version=release.get("version", ""),
         result_path=result_path or "",
     )
+    _step("helper_started", version=release.get("version", ""), helper=str(helper_path))
     if result_path:
         write_update_result(
             result_path,

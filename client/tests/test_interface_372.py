@@ -78,8 +78,9 @@ def test_one_update_control_lives_in_the_header_only():
         "_set_update_button_available",
     )
     app.GlobalExamDashboard._reset_update_button(dashboard)
-    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["state"] == "normal"
     assert dashboard.update_btn.kwargs["text"] == f"Version {app.CURRENT_VERSION}"
+    version_width = dashboard.update_btn.kwargs["width"]
 
     prompts = []
     dashboard._update_prompt_choice = lambda version, notes="": prompts.append(version) or "later"
@@ -87,6 +88,8 @@ def test_one_update_control_lives_in_the_header_only():
     assert prompts == ["9.9.9"]
     assert dashboard.update_btn.kwargs["state"] == "normal"
     assert dashboard.update_btn.kwargs["text"] == "Update 9.9.9"
+    assert dashboard.update_btn.kwargs["width"] == version_width
+    assert dashboard.update_btn.kwargs["text_color"] == app.ui.design_b_style()["accent"]
     assert dashboard._available_update["version"] == "9.9.9"
 
 

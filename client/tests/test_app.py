@@ -484,7 +484,7 @@ def test_main_check_update_reports_up_to_date(monkeypatch, capsys):
     monkeypatch.setattr(app, "check_for_update", lambda **kwargs: None)
     assert app.main(["--check-update"]) == 0
     output = capsys.readouterr().out.lower()
-    assert "up to date" in output or "à jour" in output
+    assert "latest version" in output or "dernière version" in output
 
 
 def test_main_check_update_reports_a_failure(monkeypatch, capsys):
@@ -953,9 +953,16 @@ def test_preflight_failure_keeps_the_batch_stopped():
 class FakeUpdateButton:
     def __init__(self):
         self.kwargs = {}
+        self.packed = None
 
     def configure(self, **kwargs):
         self.kwargs.update(kwargs)
+
+    def pack(self, *args, **kwargs):
+        self.packed = kwargs
+
+    def pack_forget(self):
+        self.packed = None
 
 
 def update_dashboard(bot_running=False, **overrides):
@@ -976,6 +983,8 @@ def update_dashboard(bot_running=False, **overrides):
         def __init__(self):
             self.bot = SimpleNamespace(running=bot_running)
             self.update_btn = FakeUpdateButton()
+            self.update_download_btn = FakeUpdateButton()
+            self._update_release_url = app.RELEASE_PAGE_URL
             self.logs = []
             self.badges = []
             self.progress = []
@@ -1104,7 +1113,7 @@ def test_startup_update_shows_popup_and_update_now_installs(monkeypatch):
     assert started[0].__self__ is dashboard
     assert started[0].__func__ is app.GlobalExamDashboard._install_update
     assert dashboard._update_installing is True
-    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["state"] == "normal"
     assert dashboard.update_btn.kwargs["text"] == "Update 9.9.9"
     assert dashboard.progress[0] == ("Preparing update v9.9.9...", 0.0)
     assert any("[UPDATE] Update target:" in line for line in dashboard.logs)
@@ -1169,7 +1178,7 @@ def test_manual_update_check_uses_the_same_popup(monkeypatch):
     assert prompts == ["9.9.9"]
     assert len(started) == 1
     assert started[0].__func__ is app.GlobalExamDashboard._install_update
-    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["state"] == "normal"
 
 
 def test_accepted_update_downloads_during_a_batch_and_restarts_later(monkeypatch):
@@ -1183,7 +1192,7 @@ def test_accepted_update_downloads_during_a_batch_and_restarts_later(monkeypatch
     assert len(started) == 1
     assert dashboard._update_installing is True
     assert dashboard.update_btn.kwargs["text"] == "Update 9.9.9"
-    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["state"] == "normal"
     assert dashboard.progress[0][0] == "Preparing update v9.9.9..."
 
 
@@ -1255,7 +1264,7 @@ def test_update_check_cannot_start_twice_in_parallel(monkeypatch):
 
     assert len(started) == 1
     assert dashboard._update_checking is True
-    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["state"] == "normal"
     assert dashboard.logs == ["[UPDATE] Checking the release manifest..."]
     assert dashboard.badges == [("NET", "busy", "CHECK")]
 
@@ -1284,15 +1293,15 @@ def test_update_failure_clears_all_busy_guards_and_restores_the_button():
     assert dashboard._update_restart_pending is False
     assert dashboard._update_restart_job is None
     assert dashboard.after_cancelled == [7]
-    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["state"] == "normal"
     assert dashboard.update_btn.kwargs["text"] == f"Version {app.CURRENT_VERSION}"
 
 
-def test_update_button_stays_disabled_while_an_update_is_installing():
+def test_update_button_is_never_disabled_while_an_update_is_installing():
     dashboard = update_dashboard(_update_installing=True)
     bind_update_methods(dashboard, "_update_locked", "_reset_update_button")
     app.GlobalExamDashboard._reset_update_button(dashboard)
-    assert dashboard.update_btn.kwargs == {}
+    assert dashboard.update_btn.kwargs.get("state") != "disabled"
 
 
 def test_failed_update_shows_a_clear_message_in_english_and_french(monkeypatch):
@@ -1322,7 +1331,8 @@ def test_failed_update_shows_a_clear_message_in_english_and_french(monkeypatch):
     assert "still works" in prompts[-1][1]
     assert dashboard._update_checking is False
     assert dashboard._update_installing is False
-    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["state"] == "normal"
+    assert dashboard.update_download_btn.kwargs["text"] == f"Download {app.CURRENT_VERSION}"
     assert dashboard.closed is False
     assert any("Update download failed" in line for line in dashboard.logs)
 
@@ -1336,6 +1346,7 @@ def test_failed_update_shows_a_clear_message_in_english_and_french(monkeypatch):
         assert prompts[-1][0] == "Mises à jour"
         assert "Impossible d'installer la mise à jour." in prompts[-1][1]
         assert "reste utilisable" in prompts[-1][1]
+        assert dashboard.update_download_btn.kwargs["text"] == f"Télécharger la {app.CURRENT_VERSION}"
         app.GlobalExamDashboard._update_failed(
             dashboard, "manifest inaccessible", silent=False, kind="check"
         )
@@ -1375,9 +1386,98 @@ def test_update_check_worker_reports_unexpected_errors(monkeypatch):
 
     assert dashboard._update_checking is False
     assert dashboard._update_installing is False
-    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["state"] == "normal"
     assert dashboard.update_btn.kwargs["text"] == f"Version {app.CURRENT_VERSION}"
     assert "[UPDATE] bad manifest" in dashboard.logs
+
+
+def test_manual_update_check_shows_checking_then_french_latest_version(monkeypatch):
+    started = fake_update_thread(monkeypatch)
+    prompts = []
+    monkeypatch.setattr(
+        app.tk_messagebox,
+        "showinfo",
+        lambda title, body: prompts.append((title, body)),
+    )
+    monkeypatch.setattr(app, "check_for_update", lambda **kwargs: None)
+    dashboard = update_dashboard()
+    bind_update_methods(
+        dashboard,
+        "_tool_width",
+        "_update_button_width",
+        "_update_locked",
+        "check_for_updates",
+        "_reset_update_button",
+        "_update_checked",
+        "_set_update_button_available",
+    )
+    previous = app.i18n.get_language()
+    try:
+        app.i18n.set_language("fr")
+        app.GlobalExamDashboard.check_for_updates(dashboard)
+        assert dashboard.update_btn.kwargs["state"] == "normal"
+        assert dashboard.update_btn.kwargs["text"] == "Vérification…"
+        assert dashboard.update_btn.kwargs["width"] == 160
+        started[0]()
+        dashboard.after_calls[-1][1]()
+        assert dashboard.update_btn.kwargs["state"] == "normal"
+        assert dashboard.update_btn.kwargs["text"] == f"Version {app.CURRENT_VERSION}"
+        assert prompts[-1][1] == f"Vous avez la dernière version ({app.CURRENT_VERSION})"
+    finally:
+        app.i18n.set_language(previous)
+
+
+def test_update_progress_ready_and_restart_write_step_logs():
+    dashboard = update_dashboard()
+    dashboard._updating_version = "9.9.9"
+    dashboard._update_logged_percent = None
+    bind_update_methods(
+        dashboard,
+        "_apply_update_progress",
+        "_update_ready",
+        "_wait_for_update_idle",
+        "_finish_update_restart",
+    )
+    app.GlobalExamDashboard._apply_update_progress(
+        dashboard, 5 * 1024 * 1024, 10 * 1024 * 1024
+    )
+    assert any("Downloading v9.9.9: 50%" in line for line in dashboard.logs)
+    app.GlobalExamDashboard._update_ready(
+        dashboard,
+        {
+            "version": "9.9.9",
+            "staged": "/tmp/Global Exam Bot.exe",
+            "helper": "/tmp/apply-update.ps1",
+        },
+    )
+    assert any("SHA-256 verified for v9.9.9" in line for line in dashboard.logs)
+    assert any("Update helper started: /tmp/apply-update.ps1" in line for line in dashboard.logs)
+    dashboard._update_restart_pending = True
+    app.GlobalExamDashboard._finish_update_restart(dashboard)
+    assert any("Restarting to apply v9.9.9" in line for line in dashboard.logs)
+
+
+def test_update_failure_release_button_opens_release_page(monkeypatch):
+    opened = []
+    monkeypatch.setattr(app.webbrowser, "open", lambda url: opened.append(url))
+    dashboard = update_dashboard()
+    dashboard._updating_version = "9.9.9"
+    bind_update_methods(
+        dashboard,
+        "_tool_width",
+        "_update_button_width",
+        "_update_locked",
+        "_reset_update_button",
+        "_update_failed",
+        "open_update_release_page",
+    )
+    app.GlobalExamDashboard._update_failed(
+        dashboard, "boom", silent=True, kind="install"
+    )
+    assert dashboard.update_download_btn.kwargs["text"] == "Download 9.9.9"
+    assert dashboard.update_download_btn.packed is not None
+    app.GlobalExamDashboard.open_update_release_page(dashboard)
+    assert opened == [app.RELEASE_PAGE_URL]
 
 
 def test_install_worker_reports_unexpected_errors(monkeypatch):
@@ -1407,7 +1507,7 @@ def test_install_worker_reports_unexpected_errors(monkeypatch):
     dashboard.after_calls[-1][1]()
 
     assert dashboard._update_installing is False
-    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["state"] == "normal"
     assert dashboard.update_btn.kwargs["text"] == f"Version {app.CURRENT_VERSION}"
     assert "[UPDATE] no space left" in dashboard.logs
 

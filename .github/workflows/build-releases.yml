@@ -146,9 +146,13 @@ jobs:
 
   macos:
     name: Build universal2 macOS DMG
-    needs:
-      - tests
-      - windows
+    needs: tests
+    # A Mac runner must never hold the Windows release: this job is optional.
+    continue-on-error: true
+    outputs:
+      dmg: ${{ steps.dmg.outputs.path }}
+      signed: ${{ steps.signing.outputs.enabled }}
+      notarized: ${{ steps.signing.outputs.enabled }}
     # macos-13 was retired by GitHub on 4 December 2025; macos-15-intel is the
     # supported Intel runner and avoids waiting for a separate arm64 runner.
     runs-on: macos-15-intel
@@ -334,12 +338,6 @@ jobs:
               json.dump(data, handle)
           PY
 
-      - name: Download the Windows executable
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-exe
-          path: artifacts/windows-exe
-
       - name: Build .app with PyInstaller
         run: |
           set -euo pipefail
@@ -460,67 +458,11 @@ jobs:
             security delete-keychain "$ORBIT_SIGNING_KEYCHAIN" || true
           fi
 
-      - name: Write manifest.json
-        id: manifest
-        run: |
-          set -euo pipefail
-          VERSION="${{ steps.dmg.outputs.version }}"
-          DMG="${{ steps.dmg.outputs.path }}"
-          python - <<'PY'
-          import hashlib
-          import json
-          import os
-          import sys
-
-          version = os.environ["VERSION"]
-          dmg = os.environ["DMG"]
-          repository = os.environ["GITHUB_REPOSITORY"]
-          tag = f"v{version}"
-          digest = hashlib.sha256(open(dmg, "rb").read()).hexdigest()
-          windows = __import__("glob").glob("artifacts/windows-exe/*.zip")
-          if not windows:
-              sys.exit("the Windows exe artifact is missing")
-          windows_zip = windows[0]
-          windows_digest = hashlib.sha256(open(windows_zip, "rb").read()).hexdigest()
-          notes = f"Global Exam Bot {version} (universal2 + Windows)"
-          try:
-              text = open("RELEASE_NOTES.md", encoding="utf-8").read()
-              marker = f"## {version}"
-              if marker in text:
-                  section = text.split(marker, 1)[1].split("\n## ", 1)[0].strip()
-                  if section:
-                      notes = section
-          except OSError:
-              pass
-          manifest = {
-              "version": version,
-              "macos_url": f"https://github.com/{repository}/releases/download/{tag}/{os.path.basename(dmg)}",
-              "sha256": digest,
-              "min_macos": "11.0",
-              "windows_url": f"https://github.com/{repository}/releases/download/{tag}/{os.path.basename(windows_zip)}",
-              "windows_sha256": windows_digest,
-              "min_windows": "10",
-              "signed": os.environ.get("SIGNED") == "true",
-              "notarized": os.environ.get("NOTARIZED") == "true",
-              "notes": notes,
-          }
-          with open("dist/manifest.json", "w", encoding="utf-8") as handle:
-              json.dump(manifest, handle, indent=2)
-          print(json.dumps(manifest, indent=2))
-          PY
-        env:
-          VERSION: ${{ steps.dmg.outputs.version }}
-          DMG: ${{ steps.dmg.outputs.path }}
-          SIGNED: ${{ steps.signing.outputs.enabled }}
-          NOTARIZED: ${{ steps.signing.outputs.enabled }}
-
-      - name: Upload release artifacts
+      - name: Upload the macOS DMG
         uses: actions/upload-artifact@v4
         with:
           name: macos-universal2
-          path: |
-            dist/Global-Exam-Bot-*.dmg
-            dist/manifest.json
+          path: dist/Global-Exam-Bot-*.dmg
           if-no-files-found: error
           retention-days: 1
 
@@ -621,14 +563,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  release:
-    name: Publish GitHub release
-    needs: macos
-    # A version bump pushed to main publishes automatically; a matching v* tag
-    # still publishes and re-uploads its assets.
-    if: >-
-      startsWith(github.ref, 'refs/tags/v') ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+  publish:
+    name: Publish Windows release
+    needs:
+      - tests
+      - windows
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -636,81 +576,79 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download the verified universal release
-        uses: actions/download-artifact@v4
-        with:
-          name: macos-universal2
-          path: downloaded
-
-      - name: Download the Windows exe
+      - name: Download the Windows zip
         uses: actions/download-artifact@v4
         with:
           name: windows-exe
           path: downloaded/windows
 
-      # Only publish after both macOS smoke jobs pass, so a broken DMG never
-      # becomes the release that every installed client downloads.
+      - name: Build manifest.json and release notes
+        run: |
+          set -euo pipefail
+          VERSION="$(cat client/VERSION)"
+          TAG="${GITHUB_REF_NAME}"
+          WINDOWS_ZIP="$(find downloaded/windows -name 'Global-Exam-Bot-*-windows-x64.zip' -print -quit)"
+          test -n "$WINDOWS_ZIP" || { echo "::error::no Windows zip in the verified artifact"; exit 1; }
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          python3 - "$VERSION" "$TAG" "$WINDOWS_ZIP" > "$NOTES" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import sys
+
+          version, tag, windows_zip = sys.argv[1:4]
+          repository = os.environ["GITHUB_REPOSITORY"]
+          text = pathlib.Path("RELEASE_NOTES.md").read_text(encoding="utf-8")
+          marker = f"## {version}"
+          if marker in text:
+              notes = text.split(marker, 1)[1].split("\n## ", 1)[0].strip()
+          else:
+              notes = f"Global Exam Bot {version}"
+          digest = hashlib.sha256(open(windows_zip, "rb").read()).hexdigest()
+          manifest = {
+              "version": version,
+              "macos_url": "",
+              "sha256": "",
+              "min_macos": "11.0",
+              "windows_url": f"https://github.com/{repository}/releases/download/{tag}/{os.path.basename(windows_zip)}",
+              "windows_sha256": digest,
+              "min_windows": "10",
+              "signed": False,
+              "notarized": False,
+              "notes": notes,
+          }
+          pathlib.Path("downloaded/manifest.json").write_text(
+              json.dumps(manifest, indent=2), encoding="utf-8"
+          )
+          print(notes)
+          PY
+          cat downloaded/manifest.json
+
       - name: Publish release assets
-        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           VERSION="$(cat client/VERSION)"
-          DMG="$(find downloaded -name 'Global-Exam-Bot-*.dmg' -print -quit)"
-          MANIFEST="downloaded/manifest.json"
+          TAG="${GITHUB_REF_NAME}"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG does not match client/VERSION ($VERSION)"
+            exit 1
+          fi
           WINDOWS_ZIP="$(find downloaded/windows -name 'Global-Exam-Bot-*-windows-x64.zip' -print -quit)"
-          test -n "$DMG" || { echo "::error::no DMG in the verified artifact"; exit 1; }
+          MANIFEST="downloaded/manifest.json"
+          NOTES="$RUNNER_TEMP/release-notes.md"
           test -n "$WINDOWS_ZIP" || { echo "::error::no Windows zip in the verified artifact"; exit 1; }
           test -f "$MANIFEST" || { echo "::error::no manifest in the verified artifact"; exit 1; }
-          NOTES="$RUNNER_TEMP/release-notes.md"
-          python3 - "$VERSION" > "$NOTES" <<'PY'
-          import pathlib
-          import sys
-
-          version = sys.argv[1]
-          text = pathlib.Path("RELEASE_NOTES.md").read_text(encoding="utf-8")
-          marker = f"## {version}"
-          if marker in text:
-              print(text.split(marker, 1)[1].split("\n## ", 1)[0].strip())
-          else:
-              print(f"Global Exam Bot {version}")
-          PY
-          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
-            TAG="v$VERSION"
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              # A normal commit that does not raise client/VERSION must not
-              # replace the assets of an existing release.
-              echo "Release $TAG already exists; nothing to publish."
-              echo "published=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            gh release create "$TAG" \
-              --target "$GITHUB_SHA" \
-              --title "Global Exam Bot $VERSION" \
-              --notes-file "$NOTES"
-            echo "published=true" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Global Exam Bot $VERSION" --notes-file "$NOTES"
           else
-            TAG="${GITHUB_REF_NAME}"
-            if [ "$TAG" != "v$VERSION" ]; then
-              echo "::error::tag $TAG does not match client/VERSION ($VERSION)"
-              exit 1
-            fi
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release edit "$TAG" --title "Global Exam Bot $VERSION" --notes-file "$NOTES"
-            else
-              gh release create "$TAG" --title "Global Exam Bot $VERSION" --notes-file "$NOTES"
-            fi
-            echo "published=true" >> "$GITHUB_OUTPUT"
+            gh release create "$TAG" --title "Global Exam Bot $VERSION" --notes-file "$NOTES"
           fi
-          gh release upload "$TAG" \
-            "$DMG" \
-            "$WINDOWS_ZIP" \
-            "$MANIFEST" \
-            --clobber
+          gh release upload "$TAG" "$WINDOWS_ZIP" "$MANIFEST" --clobber
 
       - name: Refresh the Windows update Gist (optional)
-        if: steps.publish.outputs.published == 'true'
         env:
           GIST_ID: ${{ secrets.WINDOWS_GIST_ID }}
           GIST_TOKEN: ${{ secrets.WINDOWS_GIST_TOKEN }}
@@ -736,3 +674,69 @@ jobs:
             "https://api.github.com/gists/$GIST_ID" \
             --data-binary @gist-payload.json > /dev/null
           echo "Windows Gist manifest refreshed."
+
+  publish-macos:
+    name: Attach macOS DMG and update manifest
+    needs:
+      - publish
+      - macos
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.publish.result == 'success' &&
+      needs.macos.result == 'success' &&
+      needs.macos.outputs.dmg != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the macOS DMG
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-universal2
+          path: downloaded/macos
+
+      - name: Download the published manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p downloaded/manifest
+          gh release download "$TAG" --pattern manifest.json --dir downloaded/manifest --clobber
+
+      - name: Upload the DMG and rewrite manifest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGNED: ${{ needs.macos.outputs.signed }}
+          NOTARIZED: ${{ needs.macos.outputs.notarized }}
+        run: |
+          set -euo pipefail
+          VERSION="$(cat client/VERSION)"
+          TAG="${GITHUB_REF_NAME}"
+          DMG="$(find downloaded/macos -name 'Global-Exam-Bot-*-macOS.dmg' -print -quit)"
+          test -n "$DMG" || { echo "::error::no DMG in the published artifact"; exit 1; }
+          python3 - "$VERSION" "$TAG" "$DMG" "downloaded/manifest/manifest.json" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import sys
+
+          version, tag, dmg, manifest_path = sys.argv[1:5]
+          repository = os.environ["GITHUB_REPOSITORY"]
+          data = json.loads(pathlib.Path(manifest_path).read_text(encoding="utf-8"))
+          data["version"] = version
+          data["macos_url"] = f"https://github.com/{repository}/releases/download/{tag}/{os.path.basename(dmg)}"
+          data["sha256"] = hashlib.sha256(open(dmg, "rb").read()).hexdigest()
+          data["min_macos"] = "11.0"
+          data["signed"] = os.environ.get("SIGNED") == "true"
+          data["notarized"] = os.environ.get("NOTARIZED") == "true"
+          pathlib.Path("downloaded/manifest.json").write_text(
+              json.dumps(data, indent=2), encoding="utf-8"
+          )
+          print(json.dumps(data, indent=2))
+          PY
+          gh release upload "$TAG" "$DMG" downloaded/manifest.json --clobber

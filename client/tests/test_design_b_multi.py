@@ -66,7 +66,7 @@ def _design_dashboard(monkeypatch, tmp_path, installed, entries=None, owner=Fals
     monkeypatch.setattr(app.config, "BATCH_STATE_PATH", str(tmp_path / "batch.json"))
     dashboard = types.SimpleNamespace(
         appearance="light",
-        version="3.7.1",
+        version="3.7.2",
         platform_name="macOS",
         db_status=True,
         _closed=False,
@@ -296,7 +296,7 @@ def test_login_card_is_centred_520_px(monkeypatch):
     monkeypatch.setattr(app, "LanguageSwitch", FakeWidget)
     login = types.SimpleNamespace(
         appearance="light",
-        version="3.7.1",
+        version="3.7.2",
         platform_name="macOS",
         session=types.SimpleNamespace(load=lambda: {}),
         configure=lambda **kwargs: None,

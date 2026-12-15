@@ -2159,6 +2159,10 @@ class GlobalExamDashboard(ctk.CTk):
         self._update_restart_job = None
         self._update_prompt_window = None
         self._available_update = None
+        self._update_release_url = RELEASE_PAGE_URL
+        self._update_logged_percent = None
+        self._update_step_sha_logged = False
+        self._update_step_helper_logged = False
         self._static_texts = []
         self._updating_controls = False
         self._batch_paused_recorded = False
@@ -3026,6 +3030,18 @@ class GlobalExamDashboard(ctk.CTk):
         self.update_bar.set(0.0)
         self.update_bar.pack(fill="x", pady=(4, 0))
         self._appearance_bars.append(self.update_bar)
+        self.update_download_btn = self._button(
+            self.update_panel,
+            role="primary",
+            text="",
+            width=_stable_width_for(
+                ["update.download_release"], minimum=150, padding=28, version="0.0.0"
+            ),
+            height=32,
+            corner_radius=8,
+            font=_font("body", 9, "bold"),
+            command=lambda: getattr(self, "open_update_release_page")(),
+        )
 
         self.hero_frame = ctk.CTkFrame(console_inner, fg_color="transparent")
         self.hero_frame.pack(fill="x")
@@ -8074,16 +8090,20 @@ class GlobalExamDashboard(ctk.CTk):
         self._silent_update_check = bool(silent)
         self._hide_update_progress()
         self._updating_version = ""
-        if not silent:
-            self.append_log(self._tr("update.checking"))
+        self._update_logged_percent = None
+        self._update_release_url = RELEASE_PAGE_URL
+        self.append_log(self._tr("update.checking"))
         self.set_badge("NET", "busy", "CHECK")
         try:
             self.update_btn.configure(
-                state="disabled",
+                state="normal",
                 text=self._tr("tools.checking"),
                 width=self._update_button_width(),
+                text_color=ui.button_style(
+                    "outline", getattr(self, "appearance", "light")
+                )["text_color"],
             )
-        except tk.TclError:
+        except (tk.TclError, AttributeError):
             pass
 
         silent_check = bool(silent)
@@ -8135,15 +8155,24 @@ class GlobalExamDashboard(ctk.CTk):
             return
         try:
             self.update_btn.configure(
-                state="disabled",
+                state="normal",
                 text=self._tr("tools.current_version", version=CURRENT_VERSION),
                 width=self._update_button_width(),
+                text_color=ui.button_style(
+                    "outline", getattr(self, "appearance", "light")
+                )["text_color"],
             )
         except (tk.TclError, AttributeError):
             pass
 
     def _show_update_progress(self, text, ratio):
         try:
+            button = getattr(self, "update_download_btn", None)
+            if button is not None:
+                try:
+                    button.pack_forget()
+                except (tk.TclError, AttributeError):
+                    pass
             self.update_note.configure(text=text)
             self.update_bar.set(max(0.0, min(1.0, float(ratio))))
             if not self.update_panel.winfo_manager():
@@ -8155,9 +8184,45 @@ class GlobalExamDashboard(ctk.CTk):
 
     def _hide_update_progress(self):
         try:
+            button = getattr(self, "update_download_btn", None)
+            if button is not None:
+                button.pack_forget()
+        except (tk.TclError, AttributeError):
+            pass
+        try:
             self.update_panel.pack_forget()
         except (tk.TclError, AttributeError):
             pass
+
+    def open_update_release_page(self):
+        """Open the release page from the update error button."""
+        url = getattr(self, "_update_release_url", "") or RELEASE_PAGE_URL
+        self.append_log(self._tr("update.log_open_release", url=url))
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    def _update_step(self, step, **details):
+        """Write one update-log line per stage so a remote failure is visible."""
+        version = str(details.get("version") or self._updating_version or "update")
+        if step == "verified":
+            self._update_step_sha_logged = True
+            self.append_log(
+                self._tr(
+                    "update.log_sha_verified",
+                    version=version,
+                    name=details.get("name", ""),
+                )
+            )
+        elif step == "helper_started":
+            self._update_step_helper_logged = True
+            self.append_log(
+                self._tr(
+                    "update.log_helper_started",
+                    helper=details.get("helper", ""),
+                )
+            )
 
     def _update_progress(self, received, total):
         schedule_ui(self, self._apply_update_progress, received, total)
@@ -8167,13 +8232,26 @@ class GlobalExamDashboard(ctk.CTk):
         megabytes = received / (1024 * 1024)
         if total:
             ratio = received / total
+            percent = int(ratio * 100)
             text = self._tr(
                 "update.downloading",
                 version=version,
-                percent=int(ratio * 100),
+                percent=percent,
                 done=megabytes,
                 total=total / (1024 * 1024),
             )
+            bucket = 100 if percent >= 100 else (percent // 10) * 10
+            if bucket != getattr(self, "_update_logged_percent", None):
+                self._update_logged_percent = bucket
+                self.append_log(
+                    self._tr(
+                        "update.log_download_percent",
+                        version=version,
+                        percent=percent,
+                        done=megabytes,
+                        total=total / (1024 * 1024),
+                    )
+                )
             if received >= total:
                 text = self._tr("update.verifying", version=version)
         else:
@@ -8181,6 +8259,15 @@ class GlobalExamDashboard(ctk.CTk):
             text = self._tr(
                 "update.downloading_unknown", version=version, done=megabytes
             )
+            if getattr(self, "_update_logged_percent", None) != "unknown":
+                self._update_logged_percent = "unknown"
+                self.append_log(
+                    self._tr(
+                        "update.log_download_percent_unknown",
+                        version=version,
+                        done=megabytes,
+                    )
+                )
         self._show_update_progress(text, ratio)
 
     def _update_failed(self, message, silent=None, kind="check"):
@@ -8199,6 +8286,28 @@ class GlobalExamDashboard(ctk.CTk):
         kind = kind if kind in ("check", "download", "install") else "check"
         self.append_log(self._tr("update.failed_log." + kind))
         self.append_log(f"[UPDATE] {message}")
+        if kind in ("download", "install"):
+            self._update_release_url = RELEASE_PAGE_URL
+            self._show_update_progress(
+                self._tr("update.failed_note", message=message), 0.0
+            )
+            version = self._updating_version or str(
+                (getattr(self, "_available_update", None) or {}).get("version")
+                or CURRENT_VERSION
+            )
+            button = getattr(self, "update_download_btn", None)
+            if button is not None:
+                try:
+                    button.configure(
+                        state="normal",
+                        text=self._tr("update.download_release", version=version),
+                    )
+                except (tk.TclError, AttributeError):
+                    pass
+                try:
+                    button.pack(anchor="w", pady=(8, 0))
+                except (tk.TclError, AttributeError, ValueError):
+                    pass
         silent = getattr(self, "_silent_update_check", False) if silent is None else silent
         if silent:
             return
@@ -8221,6 +8330,7 @@ class GlobalExamDashboard(ctk.CTk):
                 state="normal",
                 text=label,
                 width=self._update_button_width(),
+                text_color=ui.design_b_style()["accent"],
             )
         except (tk.TclError, AttributeError):
             pass
@@ -8384,9 +8494,7 @@ class GlobalExamDashboard(ctk.CTk):
                 try:
                     tk_messagebox.showinfo(
                         self._tr("update.failed_title"),
-                        self._tr(
-                            "update.up_to_date", app=APP_NAME, version=CURRENT_VERSION
-                        ),
+                        self._tr("update.up_to_date", version=CURRENT_VERSION),
                     )
                 except (tk.TclError, RuntimeError):
                     pass
@@ -8394,7 +8502,7 @@ class GlobalExamDashboard(ctk.CTk):
 
         self._updating_version = manifest["version"]
         notes = (manifest.get("notes") or "").strip()
-        self.append_log(self._tr("update.log_available", version=manifest["version"]))
+        self.append_log(self._tr("update.log_manifest_found", version=manifest["version"]))
         if notes:
             self.append_log(
                 self._tr("update.log_notes", notes=notes.splitlines()[0][:200])
@@ -8440,6 +8548,10 @@ class GlobalExamDashboard(ctk.CTk):
         """Start the verified download for an accepted update."""
         self._update_installing = True
         self._updating_version = manifest["version"]
+        self._silent_update_check = False
+        self._update_logged_percent = None
+        self._update_step_sha_logged = False
+        self._update_step_helper_logged = False
         self.set_badge("NET", "busy", "UPDATE")
         try:
             target_info = update_target_info(is_windows=IS_WINDOWS)
@@ -8457,10 +8569,8 @@ class GlobalExamDashboard(ctk.CTk):
         self._show_update_progress(
             self._tr("update.starting", version=manifest["version"]), 0.0
         )
-        try:
-            self.update_btn.configure(state="disabled")
-        except (tk.TclError, AttributeError):
-            pass
+        # The header button stays enabled and keeps the same width; the update
+        # popup already offered the choice.
         # A 150 MB download must never block the Tk thread (beachball); the
         # detached helper still waits for this process to exit before swapping.
         threading.Thread(target=self._install_update, daemon=True).start()
@@ -8475,6 +8585,7 @@ class GlobalExamDashboard(ctk.CTk):
                 channel=self.settings["channel"],
                 is_windows=IS_WINDOWS,
                 result_path=config.UPDATE_RESULT_PATH,
+                on_step=getattr(self, "_update_step", None),
             )
         except UpdateError as exc:
             schedule_ui(
@@ -8496,6 +8607,23 @@ class GlobalExamDashboard(ctk.CTk):
         self.set_badge("NET", "ok", "UPDATE")
         self._updating_version = applied["version"]
         self._update_restart_pending = True
+        if not getattr(self, "_update_step_sha_logged", False):
+            self._update_step_sha_logged = True
+            self.append_log(
+                self._tr(
+                    "update.log_sha_verified",
+                    version=self._updating_version,
+                    name=os.path.basename(str(applied.get("staged") or "update")),
+                )
+            )
+        if not getattr(self, "_update_step_helper_logged", False):
+            self._update_step_helper_logged = True
+            self.append_log(
+                self._tr(
+                    "update.log_helper_started",
+                    helper=str(applied.get("helper") or applied.get("staged") or ""),
+                )
+            )
         if applied.get("staged"):
             self.append_log(
                 self._tr(
@@ -8551,6 +8679,7 @@ class GlobalExamDashboard(ctk.CTk):
                 pass
             return
         url = verdict.get("download_url") or RELEASE_PAGE_URL
+        self._update_release_url = url
         self.append_log(
             self._tr(
                 "update.log_restart_failed",
@@ -8559,6 +8688,33 @@ class GlobalExamDashboard(ctk.CTk):
                 url=url,
             )
         )
+        try:
+            self._show_update_progress(
+                self._tr(
+                    "update.failed_note",
+                    message=self._tr(
+                        "update.restart_failed_body",
+                        expected=verdict["expected"],
+                        actual=CURRENT_VERSION,
+                        url=url,
+                    ),
+                ),
+                0.0,
+            )
+        except Exception:
+            pass
+        try:
+            button = getattr(self, "update_download_btn", None)
+            if button is not None:
+                button.configure(
+                    state="normal",
+                    text=self._tr(
+                        "update.download_release", version=verdict["expected"]
+                    ),
+                )
+                button.pack(anchor="w", pady=(8, 0))
+        except (tk.TclError, AttributeError, ValueError):
+            pass
         try:
             tk_messagebox.showwarning(
                 self._tr("update.restart_failed_title"),
@@ -8578,6 +8734,7 @@ class GlobalExamDashboard(ctk.CTk):
         self._update_restart_pending = False
         version = self._updating_version
         self._show_update_progress(self._tr("update.ready", version=version), 1.0)
+        self.append_log(self._tr("update.log_restart", version=version))
         self.append_log(self._tr("update.log_ready", version=version))
         self._send_notification(
             self._tr("notify.update_title"),
@@ -9980,7 +10137,7 @@ class GlobalExamDashboard(ctk.CTk):
     def append_log(self, msg):
         # Mirror engine lifecycle, warnings and selector probes into the rotating
         # log, so a support bundle contains the real failure without exam content.
-        if msg.startswith(("[FATAL]", "[ENGINE]", "[CRITICAL", "[SYSTEM]", "[WARNING]", "[SEL]")):
+        if msg.startswith(("[FATAL]", "[ENGINE]", "[CRITICAL", "[SYSTEM]", "[WARNING]", "[SEL]", "[UPDATE]")):
             config.emit(msg)
 
         def _write():

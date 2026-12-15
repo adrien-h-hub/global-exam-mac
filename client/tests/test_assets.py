@@ -174,17 +174,18 @@ def test_workflow_publishes_the_global_exam_bot_file_names():
     assert "OrbitAutoPilot-${VERSION}" not in body
 
 
-def test_workflow_releases_matching_tags_and_new_versions_on_main():
+def test_workflow_publishes_windows_without_waiting_for_macos():
     body = read(WORKFLOW)
     assert "startsWith(github.ref, 'refs/tags/v')" in body
-    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in body
     assert 'if [ "$TAG" != "v$VERSION" ]' in body
     assert 'gh release view "$TAG"' in body
-    assert 'echo "published=false" >> "$GITHUB_OUTPUT"' in body
-    assert "steps.publish.outputs.published == 'true'" in body
-    assert '--target "$GITHUB_SHA"' in body
+    assert 'gh release edit "$TAG"' in body
+    assert 'gh release create "$TAG"' in body
     assert "--clobber" in body
     assert "force" not in body.split("Publish release assets")[1]
+    assert "needs.publish.result == 'success'" in body
+    assert "needs.macos.result == 'success'" in body
+    assert "continue-on-error: true" in body
 
 
 def test_release_notes_cover_the_current_version():
@@ -313,20 +314,25 @@ def test_workflow_is_valid_yaml_with_the_expected_jobs():
     yaml = pytest.importorskip("yaml")
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    assert set(jobs) >= {"tests", "windows", "macos", "smoke", "release"}
+    assert set(jobs) >= {"tests", "windows", "macos", "smoke", "publish", "publish-macos"}
     assert "build" not in jobs and "universal" not in jobs
     assert all(job.get("timeout-minutes") == 30 for job in jobs.values())
-    assert jobs["release"]["needs"] == "macos"
-    assert "startsWith(github.ref, 'refs/tags/v')" in jobs["release"]["if"]
-    assert "github.ref == 'refs/heads/main'" in jobs["release"]["if"]
-    assert "github.event_name == 'push'" in jobs["release"]["if"]
+    assert jobs["publish"]["needs"] == ["tests", "windows"]
+    assert "startsWith(github.ref, 'refs/tags/v')" in jobs["publish"]["if"]
+    assert jobs["macos"]["needs"] == "tests"
+    assert jobs["macos"]["continue-on-error"] is True
+    assert jobs["macos"]["runs-on"] == "macos-15-intel"
+    assert set(jobs["publish-macos"]["needs"]) == {"publish", "macos"}
+    publish_macos_if = jobs["publish-macos"]["if"]
+    assert "needs.macos.result == 'success'" in publish_macos_if
+    assert "needs.publish.result == 'success'" in publish_macos_if
     smoke_runners = {entry["runner"] for entry in jobs["smoke"]["strategy"]["matrix"]["include"]}
     assert smoke_runners == {"macos-26", "macos-15-intel"}
     assert jobs["smoke"]["needs"] == "macos"
-    assert jobs["macos"]["runs-on"] == "macos-15-intel"
     macos_steps = str(jobs["macos"]["steps"])
     assert "--target-arch universal2" in macos_steps
     assert "retry" not in macos_steps.lower()
+    assert "--windowed" in str(jobs["windows"]["steps"]) or "--windowed" in macos_steps
 
 
 def test_workflow_never_contains_a_literal_credential():

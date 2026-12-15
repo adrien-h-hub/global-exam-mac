@@ -1,5 +1,35 @@
 # OrbitAutoPilot release notes
 
+## 3.7.2
+
+### Français
+
+Cette version installe l’interface Design B, le mode multi et un bouton de mise à jour qui répond toujours.
+
+- **Écrans Design B.** Une bande d’icônes, deux colonnes et des largeurs fixes en français comme en anglais : rien ne bouge quand on change de langue.
+- **Historique sur 14 jours.** Le graphique montre les 14 derniers jours avec la ligne des scores.
+- **Mode multi.** Deux comptes GlobalExam sur un même ordinateur avec Edge et Chrome, un profil par navigateur.
+- **Bouton de mise à jour toujours actif.** Le bouton de l’en-tête n’est jamais grisé. Il affiche **Version 3.7.2**, puis **Mise à jour 3.7.2** quand une version est disponible. Un clic vérifie la mise à jour et affiche **Vérification…**, puis **Vous avez la dernière version (3.7.2)** ou la fenêtre **Mettre à jour maintenant / Plus tard**. Après **Plus tard**, un nouveau clic rouvre la fenêtre.
+- **Journal de mise à jour détaillé.** Le journal écrit une ligne par étape : vérification, manifeste trouvé, pourcentage de téléchargement, SHA-256 vérifié, programme d’installation lancé, redémarrage. En cas d’échec, l’erreur s’affiche avec le bouton **Télécharger la 3.7.2**.
+- **Nettoyage de la 3.7.1.** Aucun code de réduction, aucun menu en haut, aucune fenêtre de terminal, et les boutons de longueur **Court · 10**, **Normal · 20**, **Tout l’examen** et **Autre nombre…**.
+- **Fichiers de version.** `Global-Exam-Bot-3.7.2-windows-x64.zip` et `Global-Exam-Bot-3.7.2-macOS.dmg` quand elle est publiée.
+
+**Ce que vous devez faire pour mettre à jour.** Cliquez sur le bouton de mise à jour dans l’en-tête, puis sur **Mettre à jour maintenant**. Sinon, téléchargez le ZIP Windows depuis la page des versions, décompressez-le dans un dossier accessible en écriture et lancez `Global Exam Bot.exe`. Sur macOS, ouvrez le DMG et glissez **Global Exam Bot** dans **Applications**.
+
+### English
+
+This release ships the Design B screens, multi mode and an update button that always answers.
+
+- **Design B screens.** An icon strip, two columns and fixed widths in French and English keep everything in place when you switch language.
+- **14-day history chart.** The chart shows the last 14 days with the score line.
+- **Mode multi.** Two GlobalExam accounts on one computer with Edge and Chrome, one profile per browser.
+- **Update button always active.** The header button is never greyed out. It shows **Version 3.7.2**, then **Update 3.7.2** in the accent colour when an update is available. A click checks for updates and shows **Checking…**, then **You have the latest version (3.7.2)** or the **Update now / Later** popup. After **Later**, another click reopens the popup.
+- **Detailed update log.** The log writes one line per step: check, manifest found, download percent, SHA-256 verified, helper started, restart. On failure, the error is shown with a **Download 3.7.2** button.
+- **3.7.1 cleanup.** No discount code, no top menus, no terminal window, and the batch-length buttons **Short · 10**, **Normal · 20**, **Whole exam** and **Other number…**.
+- **Release files.** `Global-Exam-Bot-3.7.2-windows-x64.zip` and `Global-Exam-Bot-3.7.2-macOS.dmg` when published.
+
+**What to do to update.** Click the update button in the header, then **Update now**. Or download the Windows ZIP from the release page, extract it to a writable folder and run `Global Exam Bot.exe`. On macOS, open the DMG and drag **Global Exam Bot** to **Applications**.
+
 ## 3.7.1
 
 ### Français

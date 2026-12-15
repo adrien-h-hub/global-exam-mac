@@ -522,11 +522,11 @@ def test_owner_panel_renders_tickets_newest_first_and_closes_with_reply(monkeypa
     monkeypatch.setattr(app.owner, "close_support_ticket", fake_close)
     dashboard._owner_confirm = lambda *args: True
     reply_entry = FakeWidget()
-    reply_entry.value = "Fixed in 3.7.1"
+    reply_entry.value = "Fixed in 3.7.2"
     app.GlobalExamDashboard._owner_close_ticket(
         dashboard, tickets_result["rows"][0], reply_entry
     )
-    assert calls == [(1234, "Fixed in 3.7.1")]
+    assert calls == [(1234, "Fixed in 3.7.2")]
     assert dashboard._owner_status_lbl.kwargs["text"] == i18n.t(
         "owner.success.ticket_closed"
     )

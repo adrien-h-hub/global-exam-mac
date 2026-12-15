@@ -258,7 +258,7 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
     # the left rail, not a footer or a status column.
     assert dashboard.update_btn.args[0] is dashboard.tools_row
     assert dashboard.language_switch.args[0] is dashboard.tools_row
-    assert dashboard.update_btn.kwargs["state"] == "disabled"
+    assert dashboard.update_btn.kwargs["state"] == "normal"
     assert dashboard.email_lbl.kwargs["text"] == "test@example.com"
     assert dashboard.activities_btn.kwargs["text"] == "☰"
     assert dashboard.settings_btn.kwargs["text"] == "⚙"
