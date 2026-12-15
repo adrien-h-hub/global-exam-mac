@@ -1188,7 +1188,9 @@ def test_the_engine_validates_even_when_an_answer_did_not_register(monkeypatch):
     assert order == ["sleep", "sleep", "solve", "validate"]
     assert sleeps == [1.3, 20.0]
     assert controller.running is False
-    assert events == [("engine_paused", {"reason": "validation"})]
+    assert [event for event in events if event[0] != "progress"] == [
+        ("engine_paused", {"reason": "validation"})
+    ]
     assert i18n.t("engine.validation_partial") in logs
     assert i18n.t("engine.validation_stuck", slide=1) in logs
     assert i18n.t("engine.validation_stuck_status", slide=1) in statuses

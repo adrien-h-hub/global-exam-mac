@@ -38,6 +38,7 @@ from .orbit import (
     logging_setup,
     macos as macos_module,
     notify,
+    progress,
     state as orbit_state,
     support,
     ui,
@@ -1503,11 +1504,21 @@ class GlobalExamDashboard(ctk.CTk):
         # Keep the log readable without pushing the plan card off a 13" screen.
         self._log_box_height = min(150, max(44, self._full_size[1] - 760))
         self._progress_animation = 0
+        self._live_progress_payload = {}
+        self._live_progress_tracker = progress.ProgressTracker()
+        self._live_progress_throttle = progress.Throttle(1.0)
+        self._live_progress_pending = None
+        self._live_progress_job = None
+        self._live_progress_state = progress.STATE_IDLE
         self._scale_dpi = None
         self._scale_job = None
 
         apply_scaling(tk, self)
         self._build_ui()
+        try:
+            self.after(1000, self._tick_live_progress)
+        except tk.TclError:
+            pass
         self._initialising_settings = False
         self._paint_status()
         self.on_settings_change()
@@ -2541,6 +2552,110 @@ class GlobalExamDashboard(ctk.CTk):
             self.prog_bar, self._tr("a11y.progress"), self._tr("a11y.progress")
         )
 
+        # -- live batch and activity progress ----------------------------
+        self.live_frame = ctk.CTkFrame(
+            self.prog_frame,
+            fg_color=colors["surface"],
+            corner_radius=12,
+            border_width=1,
+            border_color=colors["line"],
+        )
+        self.live_frame.pack(fill="x", pady=(8, 0))
+        self._appearance_frames.append((self.live_frame, "surface", "line"))
+        live_top = ctk.CTkFrame(self.live_frame, fg_color="transparent")
+        live_top.pack(fill="x", padx=12, pady=(8, 0))
+        self.live_state_lbl = ctk.CTkLabel(
+            live_top,
+            text="",
+            text_color=colors["sky"],
+            font=_font("mono", 8, "bold"),
+            anchor="w",
+            height=14,
+        )
+        self.live_state_lbl.pack(side="left")
+        self._appearance_labels.append((self.live_state_lbl, "sky"))
+        self.live_activity_lbl = ctk.CTkLabel(
+            live_top,
+            text="",
+            text_color=colors["text"],
+            font=_font("body", 10, "bold"),
+            anchor="w",
+            height=16,
+        )
+        self.live_activity_lbl.pack(side="left", padx=(10, 0), fill="x", expand=True)
+        self._appearance_labels.append((self.live_activity_lbl, "text"))
+        self.live_step_lbl = ctk.CTkLabel(
+            live_top,
+            text="",
+            text_color=colors["muted"],
+            font=_font("mono", 8),
+            anchor="e",
+            height=14,
+        )
+        self.live_step_lbl.pack(side="right")
+        self._appearance_labels.append((self.live_step_lbl, "muted"))
+        live_caption = self._static(
+            ctk.CTkLabel(
+                self.live_frame,
+                text="",
+                text_color=colors["muted"],
+                font=_font("mono", 7),
+                anchor="w",
+                height=12,
+            ),
+            "live.activity_progress",
+        )
+        live_caption.pack(fill="x", padx=12, pady=(4, 0))
+        self._appearance_labels.append((live_caption, "muted"))
+        self.live_activity_bar = SegmentBar(
+            self.live_frame, segments=10, height=4, appearance=self.appearance, gap=0
+        )
+        self.live_activity_bar.set(0.0)
+        self.live_activity_bar.pack(fill="x", padx=12, pady=(4, 0))
+        self._appearance_bars.append(self.live_activity_bar)
+        live_bottom = ctk.CTkFrame(self.live_frame, fg_color="transparent")
+        live_bottom.pack(fill="x", padx=12, pady=(6, 8))
+        self.live_elapsed_lbl = ctk.CTkLabel(
+            live_bottom,
+            text="",
+            text_color=colors["muted"],
+            font=_font("mono", 8),
+            anchor="w",
+            height=14,
+        )
+        self.live_elapsed_lbl.pack(side="left")
+        self._appearance_labels.append((self.live_elapsed_lbl, "muted"))
+        self.live_eta_lbl = ctk.CTkLabel(
+            live_bottom,
+            text="",
+            text_color=colors["text"],
+            font=_font("mono", 8, "bold"),
+            anchor="w",
+            height=14,
+        )
+        self.live_eta_lbl.pack(side="left", padx=(12, 0))
+        self._appearance_labels.append((self.live_eta_lbl, "text"))
+        self.live_score_lbl = ctk.CTkLabel(
+            live_bottom,
+            text="",
+            text_color=colors["muted"],
+            font=_font("mono", 8),
+            anchor="e",
+            height=14,
+        )
+        self.live_score_lbl.pack(side="right")
+        self._appearance_labels.append((self.live_score_lbl, "muted"))
+        self.live_answers_lbl = ctk.CTkLabel(
+            live_bottom,
+            text="",
+            text_color=colors["muted"],
+            font=_font("mono", 8),
+            anchor="e",
+            height=14,
+        )
+        self.live_answers_lbl.pack(side="right", padx=(0, 12))
+        self._appearance_labels.append((self.live_answers_lbl, "muted"))
+
 
         # -- dark rounded activity log -----------------------------------
         self.bottom_frame = ctk.CTkFrame(
@@ -3515,6 +3630,16 @@ class GlobalExamDashboard(ctk.CTk):
         def apply():
             if self._closed:
                 return
+            if name == "progress":
+                handler = getattr(self, "_apply_live_progress", None)
+                if callable(handler):
+                    handler(payload)
+                return
+            if name == "licence_invalid":
+                setter = getattr(self, "_set_live_progress_state", None)
+                if callable(setter):
+                    setter(progress.STATE_LICENCE_INVALID)
+                return
             if name == "batch_complete":
                 history.record_batch(
                     config.HISTORY_PATH,
@@ -3539,6 +3664,15 @@ class GlobalExamDashboard(ctk.CTk):
                         target=payload.get("target", 0),
                     ),
                 )
+                setter = getattr(self, "_set_live_progress_state", None)
+                if callable(setter):
+                    setter(
+                        progress.STATE_FINISHED,
+                        {
+                            "completed": payload.get("completed", 0),
+                            "target": payload.get("target", 0),
+                        },
+                    )
                 self._refresh_next_step()
                 if self.settings.get("auto_start"):
                     # 24-7 mode: a finished batch is a planned stop, so close
@@ -3563,6 +3697,9 @@ class GlobalExamDashboard(ctk.CTk):
                 self._send_notification(
                     self._tr("notify.engine_title"), self._tr("notify.engine_body")
                 )
+                setter = getattr(self, "_set_live_progress_state", None)
+                if callable(setter):
+                    setter(progress.STATE_PAUSED)
                 self._refresh_next_step()
                 self._start_next_step_setup_check()
             elif name == "engine_paused":
@@ -3583,6 +3720,13 @@ class GlobalExamDashboard(ctk.CTk):
                         "report": payload.get("report", ""),
                         "screenshot": payload.get("screenshot", ""),
                     }
+                setter = getattr(self, "_set_live_progress_state", None)
+                if callable(setter):
+                    setter(
+                        progress.STATE_PAGE_CHANGED
+                        if payload.get("reason") == "selector"
+                        else progress.STATE_PAUSED
+                    )
                 self._sync_action_buttons()
                 self._refresh_next_step()
 
@@ -4674,6 +4818,13 @@ class GlobalExamDashboard(ctk.CTk):
         self._start_when_ready = False
         self.bot.running = True
         self._batch_paused_recorded = False
+        tracker = getattr(self, "_live_progress_tracker", None)
+        if tracker is not None:
+            tracker.reset(
+                time.monotonic(), completed=getattr(self.bot, "completed_activities", 0)
+            )
+            self._live_progress_payload = {}
+            self._set_live_progress_state(progress.STATE_RUNNING)
 
         if not self.countdown_active:
             self.countdown_active = True
@@ -4693,6 +4844,9 @@ class GlobalExamDashboard(ctk.CTk):
         self.bot.running = False
         self.countdown_active = False
         self._paused_error = None
+        setter = getattr(self, "_set_live_progress_state", None)
+        if callable(setter):
+            setter(progress.STATE_PAUSED)
         self.set_badge("ENG", "ok" if self.bot.browser_ready else "idle", "READY" if self.bot.browser_ready else "IDLE")
         self.update_status(self._tr("engine.paused"))
         self.append_log("[PAUSED] Bot paused by user.")
@@ -4864,8 +5018,155 @@ class GlobalExamDashboard(ctk.CTk):
 
         schedule_ui(self, _upd)
 
+    def _set_live_progress_state(self, state, extra=None):
+        """Set a clear live state without waiting for the next engine event."""
+        tracker = getattr(self, "_live_progress_tracker", None)
+        if tracker is None:
+            return
+        now = time.monotonic()
+        payload = dict(
+            self._live_progress_payload or self._live_progress_tracker.payload or {}
+        )
+        if isinstance(extra, dict):
+            payload.update(extra)
+        payload["state"] = progress.normalise_state(state)
+        payload["running"] = payload["state"] == progress.STATE_RUNNING
+        self._live_progress_payload = payload
+        self._live_progress_state = payload["state"]
+        self._live_progress_tracker.update(payload, now)
+        self._paint_live_progress(now)
+
+    def _apply_live_progress(self, payload):
+        """Store the latest small event and paint at most once per second."""
+        if self._closed or not hasattr(self, "_live_progress_tracker"):
+            return
+        now = time.monotonic()
+        payload = dict(payload or {})
+        self._live_progress_payload = payload
+        self._live_progress_pending = payload
+        self._live_progress_state = progress.normalise_state(
+            payload.get("state"), running=payload.get("running")
+        )
+        self._live_progress_tracker.update(payload, now)
+        if self._live_progress_throttle.allow(now):
+            self._paint_live_progress(now)
+            return
+        if self._live_progress_job is None:
+            last = self._live_progress_throttle.last or now
+            delay = max(
+                50,
+                int(
+                    (self._live_progress_throttle.interval - (now - last))
+                    * 1000
+                ),
+            )
+            try:
+                self._live_progress_job = self.after(
+                    delay, self._flush_live_progress
+                )
+            except tk.TclError:
+                self._live_progress_job = None
+
+    def _flush_live_progress(self):
+        self._live_progress_job = None
+        if self._closed:
+            return
+        now = time.monotonic()
+        self._live_progress_pending = None
+        if not self._live_progress_throttle.allow(now):
+            try:
+                self._live_progress_job = self.after(
+                    100, self._flush_live_progress
+                )
+            except tk.TclError:
+                self._live_progress_job = None
+            return
+        self._paint_live_progress(now)
+
+    def _paint_live_progress(self, now=None):
+        """Paint one snapshot on the Tk thread; a broken widget cannot crash it."""
+        if self._closed or not hasattr(self, "_live_progress_tracker"):
+            return
+        now = time.monotonic() if now is None else now
+        try:
+            snapshot = self._live_progress_tracker.snapshot(now)
+            state = snapshot["state"]
+            if state == progress.STATE_FINISHED:
+                state_text = self._tr(
+                    "engine.completed",
+                    completed=snapshot["completed"],
+                    target=snapshot["target"],
+                )
+            else:
+                state_text = self._tr(snapshot["state_key"])
+            style = ui.dashboard_style(self.appearance)
+            if state in (progress.STATE_PAGE_CHANGED, progress.STATE_LICENCE_INVALID):
+                state_color = style["danger"]
+            elif state == progress.STATE_FINISHED:
+                state_color = style["ok"]
+            elif state == progress.STATE_PAUSED:
+                state_color = style["muted"]
+            else:
+                state_color = style["sky"]
+            self.live_state_lbl.configure(text=state_text, text_color=state_color)
+            activity = snapshot["activity"] or self._tr("live.activity_unknown")
+            self.live_activity_lbl.configure(text=activity)
+            if snapshot["question"] > 0 and snapshot["questions"] > 0:
+                step = self._tr(
+                    "live.step",
+                    question=snapshot["question"],
+                    total=snapshot["questions"],
+                )
+            elif snapshot["question"] > 0:
+                step = self._tr("live.step_unknown", question=snapshot["question"])
+            else:
+                step = ""
+            self.live_step_lbl.configure(text=step)
+            self.live_activity_bar.set(snapshot["activity_ratio"] or 0.0)
+            self.live_elapsed_lbl.configure(
+                text=self._tr(
+                    "live.elapsed",
+                    time=ui.format_duration(snapshot["elapsed_seconds"]),
+                )
+            )
+            if snapshot["eta_minutes"] is None:
+                eta = self._tr("live.eta_estimating")
+            else:
+                eta = self._tr("live.eta", minutes=snapshot["eta_minutes"])
+            self.live_eta_lbl.configure(text=eta)
+            self.live_answers_lbl.configure(
+                text=self._tr("live.answers", count=snapshot["answers"])
+            )
+            if snapshot["score_available"]:
+                score = self._tr("live.score", percent=snapshot["score"])
+                score_color = style["ok"]
+            else:
+                score = self._tr("live.score_unavailable")
+                score_color = style["muted"]
+            self.live_score_lbl.configure(text=score, text_color=score_color)
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return
+
+    def _tick_live_progress(self):
+        """Refresh elapsed time and ETA once per second, on the UI thread."""
+        if self._closed or not hasattr(self, "_live_progress_tracker"):
+            return
+        try:
+            now = time.monotonic()
+            if self._live_progress_payload and self._live_progress_throttle.allow(now):
+                self._paint_live_progress(now)
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            pass
+        try:
+            self.after(1000, self._tick_live_progress)
+        except tk.TclError:
+            pass
+
     def _stop_for_invalid_licence(self):
         """Log why 24-7 mode stops and close with the licence exit code."""
+        setter = getattr(self, "_set_live_progress_state", None)
+        if callable(setter):
+            setter(progress.STATE_LICENCE_INVALID)
         self.exit_code = keepalive.EXIT_LICENCE_INVALID
         message = self._tr("keepalive.log.licence_invalid")
         try:

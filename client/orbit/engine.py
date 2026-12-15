@@ -491,6 +491,64 @@ _ANSWER_STATE_SCRIPT = r"""
     return false;
 }"""
 
+_SCORE_PROBE_SCRIPT = r"""
+() => {
+    const norm = (value) => String(value || '')
+        .replace(/[’‘]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    const visible = (el) => {
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 4 && rect.height >= 4
+            && style.display !== 'none'
+            && style.visibility !== 'hidden'
+            && parseFloat(style.opacity || '1') >= 0.2;
+    };
+    const cardOf = (el) => el.closest(
+        '[data-answer-id], [data-id], li, label, [role="radio"], [role="checkbox"], .answer, .answer-item'
+    ) || el;
+    const seen = new Set();
+    let correct = 0;
+    let incorrect = 0;
+    const mark = (el, wrong) => {
+        if (!el || !visible(el)) return;
+        const card = cardOf(el);
+        if (!card || seen.has(card)) return;
+        seen.add(card);
+        if (wrong) incorrect += 1;
+        else correct += 1;
+    };
+    const selectors = [
+        '[data-correct="true"]', '[data-incorrect="true"]',
+        '[data-result="correct"]', '[data-result="incorrect"]',
+        '[data-answer-result="correct"]', '[data-answer-result="incorrect"]',
+        '.correct', '.incorrect', '.is-correct', '.is-incorrect',
+        '.right-answer', '.wrong-answer', '.answer-correct', '.answer-incorrect',
+        '.bonne-reponse', '.mauvaise-reponse'
+    ];
+    for (const selector of selectors) {
+        let nodes = [];
+        try { nodes = Array.from(document.querySelectorAll(selector)); } catch (error) { continue; }
+        for (const el of nodes) {
+            const marker = (selector + ' ' + String(el.className || '') + ' ' + String(el.getAttribute('aria-label') || '')).toLowerCase();
+            mark(el, /incorrect|wrong|mauvaise|faux|error/.test(marker));
+        }
+    }
+    const correctWords = new Set(['correct', 'right', 'bonne réponse', 'bonne reponse', 'réussi', 'reussi']);
+    const wrongWords = new Set(['incorrect', 'wrong', 'mauvaise réponse', 'mauvaise reponse', 'faux', 'raté', 'rate']);
+    for (const el of document.querySelectorAll('#app [aria-label], #app [title], #app span, #app div')) {
+        const label = norm(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+        const text = norm(el.innerText || el.textContent || '');
+        if (correctWords.has(label) || correctWords.has(text)) mark(el, false);
+        else if (wrongWords.has(label) || wrongWords.has(text)) mark(el, true);
+    }
+    const total = correct + incorrect;
+    return { available: total > 0, correct, total };
+}"""
+
 _CLICK_ANSWER_INPUT_SCRIPT = r"""
 ({ id, text }) => {
     const norm = (value) => String(value || '')
@@ -1031,9 +1089,17 @@ class BotController:
         # ``resume_question`` is the slide the next launch should reopen.
         self.current_question = 0
         self.current_part_id = None
+        self.current_total_questions = 0
         self.resume_question = 0
         self.resume_slide_attempts = 0
         self.selector_report = {}
+        self.answers_given = 0
+        self.score_correct = 0
+        self.score_total = 0
+        self.score_available = False
+        self._score_recorded_question = None
+        self._progress_started_at = None
+        self._last_progress_signature = None
         self._selector_checked_url = ""
 
         self.target_activities = 5
@@ -1136,6 +1202,102 @@ class BotController:
         except Exception as exc:
             self.log(f"[WARNING] Event callback failed: {exc}")
 
+    def _activity_name(self, exam_part=None):
+        data = exam_part
+        if not isinstance(data, dict):
+            data = (self.current_props or {}).get("examPart", {}).get("data", {})
+        if not isinstance(data, dict):
+            return ""
+        for key in ("name", "title", "label", "code", "slug"):
+            value = data.get(key)
+            if value:
+                return str(value).strip()[:80]
+        return ""
+
+    def _progress_payload(self, state=None, total_q=None):
+        target = max(0, int(self.batch_target or self.target_activities or 0))
+        completed = max(0, int(self.completed_activities or 0))
+        question = max(0, int(self.current_question or 0))
+        questions = max(0, int(total_q if total_q is not None else self.current_total_questions or 0))
+        activity = self._activity_name()
+        if not activity and target:
+            activity = i18n.t(
+                "progress.activity_name",
+                number=min(target, completed + 1),
+            )
+        elapsed = 0.0
+        if self._progress_started_at is not None:
+            elapsed = max(0.0, time.monotonic() - self._progress_started_at)
+        return {
+            "running": bool(self.running),
+            "state": state or ("running" if self.running else "paused"),
+            "completed": completed,
+            "target": target,
+            "question": question,
+            "questions": questions,
+            "activity": activity,
+            "answers": max(0, int(self.answers_given or 0)),
+            "correct": max(0, int(self.score_correct or 0)),
+            "score_total": max(0, int(self.score_total or 0)),
+            "score_available": bool(self.score_available),
+            "elapsed_seconds": elapsed,
+        }
+
+    def _emit_progress(self, state=None, total_q=None, force=False):
+        """Send one small progress snapshot; never poll the browser for it."""
+        payload = self._progress_payload(state=state, total_q=total_q)
+        signature = tuple(
+            (key, payload[key])
+            for key in (
+                "running",
+                "state",
+                "completed",
+                "target",
+                "question",
+                "questions",
+                "activity",
+                "answers",
+                "correct",
+                "score_total",
+                "score_available",
+            )
+        )
+        if not force and signature == self._last_progress_signature:
+            return
+        self._last_progress_signature = signature
+        self._emit_event("progress", payload)
+
+    async def probe_score(self):
+        """Read right/wrong markers only when the page shows them."""
+        if self.page is None:
+            return None
+        try:
+            result = await self.page.evaluate(_SCORE_PROBE_SCRIPT)
+        except Exception:
+            return None
+        if not isinstance(result, dict) or not result.get("available"):
+            return None
+        try:
+            correct = max(0, int(result.get("correct") or 0))
+            total = max(0, int(result.get("total") or 0))
+        except (TypeError, ValueError):
+            return None
+        if total <= 0:
+            return None
+        return {"correct": min(correct, total), "total": total}
+
+    async def _record_score(self, q_num=None):
+        marker = q_num if q_num is not None else self.current_question
+        if self._score_recorded_question == marker:
+            return
+        result = await self.probe_score()
+        if not result:
+            return
+        self._score_recorded_question = marker
+        self.score_correct += result["correct"]
+        self.score_total += result["total"]
+        self.score_available = True
+
     def _persist_position(self):
         """Save the current activity page and slide so a later launch can reopen it."""
         if self.batch_target < 1 or self.completed_activities >= self.batch_target:
@@ -1177,6 +1339,7 @@ class BotController:
         self.current_question = 0
         self.current_part_id = None
         self.resume_slide_attempts = 0
+        self._score_recorded_question = None
 
     async def check_selectors(self):
         """Probe the live page anchors once per activity and log the result."""
@@ -1602,6 +1765,7 @@ class BotController:
         self.running = False
         self._selector_failure = True
         self._last_change_report = info
+        self._emit_progress("page_changed", force=True)
         self._emit_event(
             "engine_paused",
             {
@@ -1641,6 +1805,7 @@ class BotController:
                     f"[VALIDATE] Clicked '{clicked}' (attempt {attempt}/{VALIDATION_MAX_ATTEMPTS})."
                 )
                 await self._sleep(1.8)
+                await self._record_score(q_num)
 
             next_clicked = None
             if validation_clicked or already_validated:
@@ -1658,6 +1823,12 @@ class BotController:
                 if await self._slide_advanced(part_id, q_num, timeout=7.0):
                     self.log("[VALIDATE] Slide advanced.")
                     self._mark_validated(q_num)
+                    await self._record_score(q_num)
+                    self._emit_progress(
+                        "running",
+                        total_q=self.current_total_questions,
+                        force=True,
+                    )
                     return True
                 self.log("[VALIDATE] The next control did not change the slide.")
             elif clicked:
@@ -1666,6 +1837,12 @@ class BotController:
                 if await self._slide_advanced(part_id, q_num, timeout=3.0):
                     self.log("[VALIDATE] Validation advanced the slide.")
                     self._mark_validated(q_num)
+                    await self._record_score(q_num)
+                    self._emit_progress(
+                        "running",
+                        total_q=self.current_total_questions,
+                        force=True,
+                    )
                     return True
                 self.log(f"[VALIDATE] '{clicked}' did not open the next step.")
             elif validation_clicked or already_validated:
@@ -2191,7 +2368,9 @@ class BotController:
                 ok = await self.click_image_or_indexed_option(ans, total_options, q_idx)
             if ok:
                 ok = await self.ensure_answer_selected(ans, total_options, q_idx)
-            if not ok:
+            if ok:
+                self.answers_given += 1
+            else:
                 clicked_all = False
         return clicked_all
 
@@ -2480,6 +2659,13 @@ class BotController:
                 self.resume_slide_attempts = 0
                 self.batch_target = target_total
                 self.completed_activities = completed_activities
+                self.answers_given = 0
+                self.score_correct = 0
+                self.score_total = 0
+                self.score_available = False
+                self._score_recorded_question = None
+                self._progress_started_at = time.monotonic()
+                self._last_progress_signature = None
                 self.set_progress(
                     completed_activities / max(1, target_total),
                     i18n.t(
@@ -2488,6 +2674,7 @@ class BotController:
                         total=target_total,
                     ),
                 )
+                self._emit_progress("running", force=True)
 
                 self.current_props = await self.extract_initial_props()
                 if not self.current_props or "examPart" not in self.current_props:
@@ -2506,6 +2693,8 @@ class BotController:
                 total_q = self.current_props.get("activityPagination", {}).get("meta", {}).get("total", 10) if self.current_props else 10
                 if not isinstance(total_q, int) or total_q <= 0:
                     total_q = 10
+                self.current_total_questions = total_q
+                self._emit_progress("running", total_q=total_q, force=True)
                 sabotage_slides = self.build_sabotage_set(total_q)
 
                 while self.running and completed_activities < target_total:
@@ -2543,6 +2732,7 @@ class BotController:
                                 total=target_total,
                             ),
                         )
+                        self._emit_progress("running", force=True)
                         self.log(f"\n[COMPLETED] Activity {completed_activities}/{target_total} finished!")
 
                         if completed_activities >= target_total:
@@ -2554,7 +2744,9 @@ class BotController:
                             self.resume_question = 0
                             self.current_question = 0
                             self.current_part_id = None
+                            self.current_total_questions = 0
                             self.log("[BATCH DONE] All requested activities completed!")
+                            self._emit_progress("finished", force=True)
                             self.set_status(
                                 i18n.t(
                                     "engine.completed",
@@ -2616,6 +2808,8 @@ class BotController:
                             total_q = self.current_props.get("activityPagination", {}).get("meta", {}).get("total", 10) if self.current_props else 10
                             if not isinstance(total_q, int) or total_q <= 0:
                                 total_q = 10
+                            self.current_total_questions = total_q
+                            self._emit_progress("running", total_q=total_q, force=True)
                             sabotage_slides = self.build_sabotage_set(total_q)
                         else:
                             await self._page_changed_failure(
@@ -2734,6 +2928,8 @@ class BotController:
                             except (TypeError, ValueError):
                                 self.current_question = 0
                             self.current_part_id = part_id
+                            self.current_total_questions = total_q
+                            self._emit_progress("running", total_q=total_q)
                             self._persist_position()
 
                             try:
@@ -2760,6 +2956,7 @@ class BotController:
 
                             if not all_handled:
                                 self.log(i18n.t("engine.validation_partial"))
+                            self._emit_progress("running", total_q=total_q)
                             if not await self.validate_and_advance(part_id, q_num):
                                 self.running = False
                                 if not getattr(self, "_selector_failure", False):
