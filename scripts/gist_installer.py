@@ -52,6 +52,12 @@ def version_is_newer(candidate, current):
 
 
 def fetch_manifest(opener=urllib.request.urlopen):
+    """Read every manifest source and return the newest valid one.
+
+    The Gist can lag behind a release. Reading both sources means a stale Gist
+    can never make the installer download an older build.
+    """
+    manifests = []
     last_error = None
     for url in MANIFEST_URLS:
         try:
@@ -59,12 +65,14 @@ def fetch_manifest(opener=urllib.request.urlopen):
             with opener(request, timeout=30) as response:
                 data = json.loads(response.read().decode("utf-8"))
             if isinstance(data, dict) and str(data.get("version") or "").strip():
-                return data
+                manifests.append(data)
         except Exception as error:
             last_error = error
-    raise RuntimeError(
-        "Cannot read the update manifest. Check your connection: " + str(last_error)
-    )
+    if not manifests:
+        raise RuntimeError(
+            "Cannot read the update manifest. Check your connection: " + str(last_error)
+        )
+    return max(manifests, key=lambda item: version_key(item.get("version")))
 
 
 def sha256_of(path):
