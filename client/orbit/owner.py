@@ -219,6 +219,18 @@ def set_plan(client, license_key, plan):
     )
 
 
+def set_renewal(client, license_key, renew_url, renew_message):
+    return _action(
+        client,
+        "admin_set_renewal",
+        {
+            "p_license_key": str(license_key or "").strip(),
+            "p_renew_url": str(renew_url or "").strip(),
+            "p_renew_message": str(renew_message or "").strip(),
+        },
+    )
+
+
 def set_device_limit(client, license_key, limit):
     return _action(
         client,

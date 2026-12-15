@@ -70,6 +70,7 @@ OWNER_METHODS = (
     "_owner_extend_licence",
     "_owner_change_plan",
     "_owner_set_device_slots",
+    "_owner_set_renewal",
 )
 
 

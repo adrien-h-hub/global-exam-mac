@@ -350,6 +350,7 @@ def test_no_credentials_are_tracked_in_git():
             "client/tests/test_assets.py",
                             "client/tests/test_auth.py",
                 "client/tests/test_devices.py",
+                "client/tests/test_renewal.py",
                 "client/orbit/auth.py",
             "SECURITY.md",
             "RELEASE_NOTES.md",

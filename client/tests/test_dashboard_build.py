@@ -202,6 +202,7 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
         "_short_licence",
         "_fit_hero_wraps",
         "open_devices",
+        "open_renew_url",
     ):
         _bind(dashboard, name)
     _bind(dashboard, "_build_next_step_card")
@@ -383,6 +384,7 @@ def test_login_window_builds_without_a_display(monkeypatch):
         "verify_license",
         "open_account_request",
         "activate_device",
+        "open_renew_url",
     ):
         setattr(login, name, lambda *args, **kwargs: None)
     _bind(login, "_build_ui", app.LoginWindow)

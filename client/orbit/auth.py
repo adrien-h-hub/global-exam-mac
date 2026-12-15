@@ -40,6 +40,14 @@ class TooManyRunningError(AuthError):
         super().__init__(i18n.t("auth.too_many_running"))
 
 
+class ExpiredLicenceError(AuthError):
+    """The licence is expired. Carries the owner's renewal fields."""
+
+    def __init__(self, message, data=None):
+        self.data = dict(data or {})
+        super().__init__(message)
+
+
 _ERROR_KEYS = {
     "no_hwid": "auth.no_hwid",
     "banned": "auth.banned",
@@ -143,6 +151,8 @@ def _raise_login_error(payload, primary):
             payload.get("device_limit") or 0,
             payload.get("devices_used") or 0,
         )
+    if error == "expired":
+        raise ExpiredLicenceError(i18n.t("auth.expired"), payload)
     key = _ERROR_KEYS.get(error)
     if key:
         raise AuthError(i18n.t(key))
@@ -334,7 +344,13 @@ def check_saved_licence_details(client, username, license_key, hwid):
         return "valid", license_data if isinstance(license_data, dict) else {}
     error = str(payload.get("error") or "").strip().lower()
     if error in ("blocked", "expired", "pending", "refused"):
-        return error, {"error": error}
+        data = {"error": error}
+        if error == "expired":
+            # Keep the renewal fields so the UI can offer the renew button.
+            for key in ("plan", "end_date", "days_left", "renew_url", "renew_message"):
+                if key in payload:
+                    data[key] = payload[key]
+        return error, data
     if error in ("too_many_running", "device_not_registered"):
         return error, {"error": error}
     if error in ("invalid", "not_authorised", "invalid_status"):

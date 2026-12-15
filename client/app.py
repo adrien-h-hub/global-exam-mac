@@ -49,6 +49,7 @@ from .orbit import (
     plans,
     preflight,
     progress,
+    renewal,
     state as orbit_state,
     support,
     ui,
@@ -56,6 +57,7 @@ from .orbit import (
 from .orbit.auth import (
     AuthError,
     DeviceNotRegisteredError,
+    ExpiredLicenceError,
     authenticate_with_refresh,
     check_saved_licence_details,
     list_devices,
@@ -1142,6 +1144,7 @@ class LoginWindow(ctk.CTk):
         self._verify_inflight = False
         self._discount_inflight = False
         self._approval_inflight = False
+        self._renew_url = ""
 
         self.hwids = hwids or candidate_hwids()
         self.session = session or SessionStore(hwid=self.hwids[0])
@@ -1441,6 +1444,31 @@ class LoginWindow(ctk.CTk):
             i18n.t("login.approval_hint"),
         )
 
+        # Shown when the licence is expired: renew button or the owner's message.
+        self.renew_frame = ctk.CTkFrame(form, fg_color="transparent")
+        self.renew_msg_lbl = ctk.CTkLabel(
+            self.renew_frame,
+            text="",
+            text_color=style["muted"],
+            font=_font("body", 8),
+            wraplength=310,
+            justify="left",
+            anchor="w",
+        )
+        self.renew_btn = ctk.CTkButton(
+            self.renew_frame,
+            text=i18n.t("renew.button"),
+            width=320,
+            height=36,
+            corner_radius=ui.BUTTON_RADIUS,
+            font=_font("body", 9, "bold"),
+            command=self.open_renew_url,
+            **ui.button_style("primary", self.appearance),
+        )
+        ui.describe_widget(
+            self.renew_btn, i18n.t("renew.button"), i18n.t("renew.a11y")
+        )
+
     def _show_error(self, text, role="danger"):
         self.error_lbl.configure(
             text=text, text_color=ui.text_color(role, self.appearance)
@@ -1523,6 +1551,8 @@ class LoginWindow(ctk.CTk):
                 )
             except DeviceNotRegisteredError as exc:
                 schedule_ui(self, self._show_approval, exc.machine_code)
+            except ExpiredLicenceError as exc:
+                schedule_ui(self, self._show_expired, exc.data)
             except AuthError as exc:
                 schedule_ui(self, self._finish_error, str(exc))
             except Exception as exc:
@@ -1652,6 +1682,8 @@ class LoginWindow(ctk.CTk):
                     device_name=platform.node() or "",
                     platform=platform.system(),
                 )
+            except ExpiredLicenceError as exc:
+                schedule_ui(self, self._finish_approval_error, str(exc), exc.data)
             except AuthError as exc:
                 schedule_ui(self, self._finish_approval_error, str(exc))
             except Exception as exc:
@@ -1666,7 +1698,7 @@ class LoginWindow(ctk.CTk):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _finish_approval_error(self, message):
+    def _finish_approval_error(self, message, data=None):
         self._approval_inflight = False
         try:
             self.approval_btn.configure(
@@ -1674,7 +1706,45 @@ class LoginWindow(ctk.CTk):
             )
         except tk.TclError:
             pass
+        if isinstance(data, dict):
+            self._show_expired(data)
+            return
         self._show_error(message)
+
+    def _show_expired(self, data):
+        """Show the expired explanation and the renew button or message."""
+        self._verify_inflight = False
+        self._approval_inflight = False
+        try:
+            self.login_btn.configure(state="normal", text=i18n.t("login.authenticate"))
+        except tk.TclError:
+            pass
+        info = renewal.banner(data if isinstance(data, dict) else {})
+        self._renew_url = info["url"]
+        self._show_error(i18n.t("renew.expired_login"), "warn")
+        try:
+            self.renew_frame.pack(fill="x", pady=(8, 0))
+            if info["action"] == "url":
+                self.renew_msg_lbl.pack_forget()
+                self.renew_btn.pack(fill="x")
+            else:
+                self.renew_btn.pack_forget()
+                self.renew_msg_lbl.configure(
+                    text=info["message"]
+                    if info["action"] == "message"
+                    else i18n.t("renew.contact_owner")
+                )
+                self.renew_msg_lbl.pack(fill="x")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def open_renew_url(self):
+        """Open the owner's renewal link in the default browser."""
+        url = getattr(self, "_renew_url", "")
+        if not url:
+            return
+        if not renewal.open_renew_url(url):
+            self._show_error(i18n.t("renew.contact_owner"), "warn")
 
     def _finish_success(self, license_data, username, license_key, used_hwids=None):
         self.authenticated = True
@@ -2066,6 +2136,7 @@ class GlobalExamDashboard(ctk.CTk):
         self._owner_confirm_window = None
         self._owner_request_cards = []
         self._owner_licence_cards = []
+        self._renew_url = ""
         self._last_status = ""
         self._onboarded = bool(self.settings["onboarded"])
         self._next_step_setup_report = None
@@ -2203,6 +2274,9 @@ class GlobalExamDashboard(ctk.CTk):
         """Show the plan name and days left in the licence column."""
         label = getattr(self, "licence_plan_lbl", None)
         if label is None:
+            refresh = getattr(self, "_refresh_renew_banner", None)
+            if callable(refresh):
+                refresh()
             return
         info = plans.evaluate_licence(getattr(self, "license_data", {}))
         plan_name = self._tr(
@@ -2226,6 +2300,53 @@ class GlobalExamDashboard(ctk.CTk):
             label.configure(text=text)
         except (tk.TclError, AttributeError):
             pass
+        refresh = getattr(self, "_refresh_renew_banner", None)
+        if callable(refresh):
+            refresh()
+
+    def _refresh_renew_banner(self):
+        """Show the renewal banner when 5 days or less remain, or when expired."""
+        frame = getattr(self, "renew_frame", None)
+        label = getattr(self, "renew_lbl", None)
+        button = getattr(self, "renew_btn", None)
+        if frame is None or label is None or button is None:
+            return
+        info = renewal.banner(getattr(self, "license_data", {}) or {})
+        self._renew_url = info["url"]
+        if not info["show"]:
+            try:
+                frame.pack_forget()
+            except (tk.TclError, AttributeError):
+                pass
+            return
+        if info["expired"]:
+            text = self._tr("renew.expired_login")
+        else:
+            text = self._tr("renew.banner", days=info["days_left"])
+        try:
+            if info["action"] == "url":
+                label.configure(text=text)
+                button.pack(side="right", padx=(12, 0))
+            else:
+                if info["action"] == "message":
+                    text = f"{text} {info['message']}"
+                else:
+                    text = f"{text} {self._tr('renew.contact_owner')}"
+                label.configure(text=text)
+                button.pack_forget()
+            frame.pack(
+                fill="x", padx=28, pady=(8, 0), before=getattr(self, "hero_frame", None)
+            )
+        except (tk.TclError, AttributeError, ValueError):
+            pass
+
+    def open_renew_url(self):
+        """Open the owner's renewal link in the default browser."""
+        url = getattr(self, "_renew_url", "")
+        if not url:
+            return
+        renewal.open_renew_url(url)
+
     def _tool_width(self, text):
         """A width that fits the current label, without measuring the font."""
         return max(36, len(str(text)) * 7 + 18)
@@ -2900,6 +3021,41 @@ class GlobalExamDashboard(ctk.CTk):
             self.click_test_btn,
         ):
             button.pack(side="right", padx=(8, 0))
+
+        # Renewal banner: shown when 5 days or less remain, or when expired.
+        self.renew_frame = ctk.CTkFrame(
+            self.main_frame,
+            fg_color=colors["surface_2"],
+            border_width=1,
+            border_color=colors["line"],
+            corner_radius=ui.CARD_RADIUS,
+        )
+        renew_row = ctk.CTkFrame(self.renew_frame, fg_color="transparent")
+        renew_row.pack(fill="x", padx=16, pady=10)
+        self.renew_lbl = ctk.CTkLabel(
+            renew_row,
+            text="",
+            text_color=colors["text"],
+            font=_font("body", 10, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=430,
+        )
+        self.renew_lbl.pack(side="left", fill="x", expand=True)
+        self.renew_btn = self._button(
+            renew_row,
+            role="primary",
+            text="",
+            width=120,
+            height=30,
+            corner_radius=ui.BUTTON_RADIUS,
+            font=_font("body", 9, "bold"),
+            command=self.open_renew_url,
+        )
+        self._static(self.renew_btn, "renew.button")
+        ui.describe_widget(
+            self.renew_btn, self._tr("renew.button"), self._tr("renew.a11y")
+        )
 
         # The updater gets its own quiet progress line under the top bar. It
         # stays hidden until a download starts.
@@ -4002,6 +4158,11 @@ class GlobalExamDashboard(ctk.CTk):
                 devices=device_names,
                 limit=limit if limit is not None else "—",
             )
+            renew_text = (
+                str(row.get("renew_url") or "").strip()
+                or str(row.get("renew_message") or "").strip()
+                or "—"
+            )
             lines = [
                 f"{self._tr('owner.field.username')}: {username}",
                 f"{self._tr('owner.field.licence_key')}: {row.get('license_key') or '—'}",
@@ -4009,6 +4170,7 @@ class GlobalExamDashboard(ctk.CTk):
                 f"{self._tr('owner.field.end_date')}: {row.get('end_date') or '—'}",
                 f"{self._tr('owner.field.status')}: {self._owner_status_label(status)}",
                 f"{self._tr('owner.field.devices')}: {devices_line}",
+                f"{self._tr('owner.field.renew_url')}: {renew_text}",
             ]
             ctk.CTkLabel(
                 card,
@@ -4042,6 +4204,7 @@ class GlobalExamDashboard(ctk.CTk):
                     ("owner.action.extend", self._owner_extend_licence),
                     ("owner.action.change_plan", self._owner_change_plan),
                     ("owner.action.device_slots", self._owner_set_device_slots),
+                    ("owner.action.renewal", self._owner_set_renewal),
                 ):
                     button = self._owner_action_button(
                         actions,
@@ -4466,6 +4629,130 @@ class GlobalExamDashboard(ctk.CTk):
             lambda client: owner.set_device_limit(client, license_key, limit),
             "owner.success.slots_changed",
         )
+
+    def _owner_set_renewal(self, row):
+        license_key = row.get("license_key")
+        result = self._owner_renewal_dialog(row)
+        if result is None:
+            return
+        url, message = result
+        url = str(url or "").strip()
+        lower = url.lower()
+        if url and not (lower.startswith("https://") or lower.startswith("http://")):
+            self._owner_set_status(self._tr("owner.error.invalid_url"), "danger")
+            return
+        self._owner_run_action(
+            lambda client: owner.set_renewal(
+                client, license_key, url, str(message or "").strip()
+            ),
+            "owner.success.renewal_changed",
+            key=license_key,
+        )
+
+    def _owner_renewal_dialog(self, row):
+        """Ask for the renewal URL and the fallback message in one dialog."""
+        if getattr(self, "_owner_prompt_window", None) is not None:
+            return None
+        colors = getattr(self, "_owner_colors", None) or ui.dashboard_style(
+            getattr(self, "appearance", "dark")
+        )
+        window = ctk.CTkToplevel(self)
+        self._owner_prompt_window = window
+        result = {"value": None}
+        window.title(self._tr("owner.prompt.renewal_title"))
+        try:
+            window.configure(fg_color=colors["bg"])
+            window.geometry("520x340")
+            window.resizable(False, False)
+            window.transient(self)
+        except Exception:
+            pass
+        frame = ctk.CTkFrame(window, fg_color=colors["bg"], corner_radius=0)
+        frame.pack(fill="both", expand=True, padx=24, pady=22)
+        ctk.CTkLabel(
+            frame,
+            text=self._tr("owner.prompt.renewal_title"),
+            text_color=colors["text"],
+            font=_font("display", 16, "bold"),
+            anchor="w",
+            justify="left",
+        ).pack(fill="x")
+        fields = []
+        for label_key, field_name in (
+            ("owner.prompt.renew_url_label", "renew_url"),
+            ("owner.prompt.renew_message_label", "renew_message"),
+        ):
+            ctk.CTkLabel(
+                frame,
+                text=self._tr(label_key),
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                anchor="w",
+                justify="left",
+                wraplength=460,
+            ).pack(fill="x", pady=(10, 4))
+            entry = ctk.CTkEntry(
+                frame,
+                fg_color=colors["surface"],
+                border_color=colors["line"],
+                text_color=colors["text"],
+                font=_font("body", 10),
+            )
+            entry.insert(0, str(row.get(field_name) or ""))
+            entry.pack(fill="x")
+            fields.append(entry)
+        actions = ctk.CTkFrame(frame, fg_color="transparent")
+        actions.pack(fill="x", side="bottom")
+
+        def close(confirmed):
+            if confirmed:
+                try:
+                    result["value"] = (fields[0].get(), fields[1].get())
+                except Exception:
+                    result["value"] = ("", "")
+            if getattr(self, "_owner_prompt_window", None) is window:
+                self._owner_prompt_window = None
+            try:
+                window.grab_release()
+            except Exception:
+                pass
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+        cancel = self._button(
+            actions,
+            role="outline",
+            text=self._tr("common.cancel"),
+            width=96,
+            height=30,
+            corner_radius=8,
+            font=_font("body", 9, "bold"),
+            command=lambda: close(False),
+        )
+        cancel.pack(side="right", padx=(6, 0))
+        ok = self._button(
+            actions,
+            role="primary",
+            text=self._tr("owner.prompt.renewal_confirm"),
+            width=120,
+            height=30,
+            corner_radius=8,
+            font=_font("body", 9, "bold"),
+            command=lambda: close(True),
+        )
+        ok.pack(side="right")
+        try:
+            window.protocol("WM_DELETE_WINDOW", lambda: close(False))
+        except Exception:
+            pass
+        try:
+            window.grab_set()
+            window.wait_window()
+        except Exception:
+            pass
+        return result["value"]
 
     def open_setup_check(self):
         """Open the guided setup checklist; called once on a fresh install."""
