@@ -388,7 +388,11 @@ def resolve_next_step(
             slide = max(0, _int_value(paused_error.get("slide"), 0))
         elif paused_error:
             paused_reason = str(paused_error).strip().lower()
-        if paused_reason:
+        if paused_reason == "selector":
+            category = "selector"
+        elif paused_reason == "login":
+            category = "login"
+        elif paused_reason:
             category = "validation"
         else:
             category = _classify_engine_error(engine_error, selector_report)

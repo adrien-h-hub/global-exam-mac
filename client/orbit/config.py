@@ -192,6 +192,9 @@ HISTORY_PATH = os.path.join(DATA_DIR, "history.json")
 ENGINE_ERROR_PATH = os.path.join(DATA_DIR, "engine_error.json")
 # Held while one OrbitAutoPilot copy (or its 24-7 supervisor) runs.
 INSTANCE_LOCK_PATH = os.path.join(DATA_DIR, "instance.lock")
+# Learned selector fallbacks and page-change reports.
+SELECTOR_MAP_PATH = os.path.join(DATA_DIR, "selector_map.json")
+SUPPORT_DIR = os.path.join(DATA_DIR, "support")
 
 
 def log_directory():

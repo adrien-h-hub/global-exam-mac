@@ -3566,6 +3566,13 @@ class GlobalExamDashboard(ctk.CTk):
                     except (TypeError, ValueError):
                         slide = 0
                     self._paused_error = {"reason": "validation", "slide": slide}
+                elif payload.get("reason") == "selector":
+                    self._paused_error = {
+                        "reason": "selector",
+                        "step": payload.get("step", ""),
+                        "report": payload.get("report", ""),
+                        "screenshot": payload.get("screenshot", ""),
+                    }
                 self._sync_action_buttons()
                 self._refresh_next_step()
 

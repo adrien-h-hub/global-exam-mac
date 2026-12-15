@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
 from . import i18n
+from . import resolver
 from . import state as orbit_state
 from .config import (
     BATCH_STATE_PATH,
@@ -1047,6 +1048,9 @@ class BotController:
         self.browser = None
         # Injectable so recovery tests do not sleep for real.
         self._sleep = asyncio.sleep
+        self._selector_failure = False
+        self._last_resolution = None
+        self._last_change_report = {}
 
     def request_restart(self):
         """Ask a live engine loop to drop the browser and reconnect."""
@@ -1077,6 +1081,9 @@ class BotController:
         self.page = None
         self.context = None
         self.browser = None
+        self._selector_failure = False
+        self._last_resolution = None
+        self._last_change_report = {}
 
     def _check_restart(self):
         if self.restart_requested and not self.shutdown_requested:
@@ -1356,32 +1363,38 @@ class BotController:
         return label
 
     async def _find_and_click_control(self, text_list, allow_links=False):
-        """Try the visible form controls at the current scroll position."""
-        tags = ["button"]
-        if allow_links:
-            tags.extend(["a", "[role='button']"])
-        for text in text_list:
-            for tag in tags:
-                loc = self.page.locator(f"{tag}:has-text('{text}')")
-                count = await loc.count()
-                for i in range(count):
-                    el = loc.nth(i)
-                    if await el.is_visible() and await el.is_enabled():
+        """Resolve and click a control with adaptive fallbacks."""
+        labels = list(text_list) if not isinstance(text_list, str) else [text_list]
+        step = resolver.step_name(labels)
+        result = await resolver.resolve(
+            self.page,
+            step,
+            labels,
+            allow_links=allow_links,
+            log=self.log,
+        )
+        self._last_resolution = result
+        if not isinstance(result, dict) or not result.get("found"):
+            return None
+        text = labels[0] if labels else "control"
+        selector = str(result.get("selector") or "")
+        if selector:
+            try:
+                loc = self.page.locator(selector)
+                if await loc.count() > 0:
+                    element = loc.first
+                    if await element.is_visible() and await element.is_enabled():
                         self.log(f"   [CLICK] '{text}'")
-                        return await self._click_control(el, text)
-            # <input type=submit> and <input type=button> keep their label
-            # in the value attribute, which :has-text cannot match.
-            for tag in ("input[type='submit']", "input[type='button']"):
-                loc = self.page.locator(tag)
-                count = await loc.count()
-                for i in range(count):
-                    el = loc.nth(i)
-                    if not await el.is_visible() or not await el.is_enabled():
-                        continue
-                    value = (await el.get_attribute("value")) or ""
-                    if text.lower() in value.lower():
-                        self.log(f"   [CLICK] '{value.strip() or text}'")
-                        return await self._click_control(el, text)
+                        return await self._click_control(element, text)
+            except Exception:
+                pass
+        x, y = result.get("x"), result.get("y")
+        mouse = getattr(self.page, "mouse", None)
+        if isinstance(x, (int, float)) and isinstance(y, (int, float)) and mouse is not None:
+            await asyncio.sleep(0.15)
+            self.log(f"   [CLICK] '{text}'")
+            await mouse.click(x, y)
+            return text
         return None
 
     async def real_click_button_or_link(self, text_list, allow_links=False, scroll=False):
@@ -1560,6 +1573,46 @@ class BotController:
             changed = "/correction" in self.page.url or "/result" in self.page.url
         return changed
 
+    async def _page_changed_failure(self, step="control", labels=(), tried=None):
+        """Save a screenshot/report and stop the batch without crashing."""
+        clean = list(labels or [])
+        last = self._last_resolution if isinstance(self._last_resolution, dict) else None
+        if tried is None and last and not last.get("found"):
+            tried = last.get("tried")
+            if not clean:
+                clean = list(last.get("labels") or [])
+        info = {"screenshot": "", "report": "", "tried": tried or []}
+        if self.page is not None and (
+            callable(getattr(self.page, "screenshot", None))
+            or callable(getattr(self.page, "evaluate", None))
+        ):
+            try:
+                info = await resolver.report_page_change(
+                    self.page, step, clean, tried=tried, log=self.log
+                )
+            except Exception as exc:
+                self.log(f"[RESOLVE] Could not save the page-change report: {exc}")
+        message = i18n.t("engine.page_changed")
+        self.log(message)
+        if info.get("screenshot"):
+            self.log(f"[RESOLVE] Screenshot: {info['screenshot']}")
+        if info.get("report"):
+            self.log(f"[RESOLVE] Report: {info['report']}")
+        self.set_status(message)
+        self.running = False
+        self._selector_failure = True
+        self._last_change_report = info
+        self._emit_event(
+            "engine_paused",
+            {
+                "reason": "selector",
+                "step": str(step or ""),
+                "report": info.get("report", ""),
+                "screenshot": info.get("screenshot", ""),
+            },
+        )
+        return False
+
     async def validate_and_advance(self, part_id, q_num):
         """Validate the current slide and move on, retrying a stalled click.
 
@@ -1568,6 +1621,9 @@ class BotController:
         pass tried again. Returns True only after the page really moved.
         """
         validation_clicked = False
+        last_clicked = None
+        last_next_clicked = None
+        last_already_validated = False
         for attempt in range(1, VALIDATION_MAX_ATTEMPTS + 1):
             # A correction URL already shows the result of the last validation,
             # so a next-only click is safe there. Elsewhere a validation click
@@ -1576,7 +1632,9 @@ class BotController:
             already_validated = (
                 "/correction" in self.page.url or "/result" in self.page.url
             )
+            last_already_validated = already_validated
             clicked = await self.click_validation_control()
+            last_clicked = clicked
             if clicked:
                 validation_clicked = True
                 self.log(
@@ -1589,6 +1647,7 @@ class BotController:
                 next_clicked = await self.real_click_button_or_link(
                     NEXT_BUTTON_LABELS, allow_links=True
                 )
+            last_next_clicked = next_clicked
             if next_clicked:
                 if clicked:
                     self.log(f"[VALIDATE] Clicked '{next_clicked}' after validation.")
@@ -1640,6 +1699,15 @@ class BotController:
         details = await self.visible_controls_details()
         if details:
             self.log("[VALIDATE] Control details: " + " | ".join(details))
+        control_missing = (
+            (not last_clicked and not last_already_validated)
+            or bool(last_next_clicked is None and (last_clicked or last_already_validated))
+        )
+        if control_missing:
+            await self._page_changed_failure(
+                "validate" if not last_clicked and not last_already_validated else "next",
+                VALIDATION_BUTTON_LABELS if not last_clicked and not last_already_validated else NEXT_BUTTON_LABELS,
+            )
         return False
 
     @staticmethod
@@ -1810,6 +1878,39 @@ class BotController:
         return False
 
     async def click_image_or_indexed_option(self, ans_obj, total_options, q_idx=0):
+        option_text = ans_obj.get("text") or ""
+        if option_text:
+            resolved = await resolver.resolve(
+                self.page,
+                "answer_option",
+                [option_text],
+                allow_links=True,
+                log=self.log,
+                save_fallback=False,
+            )
+            self._last_resolution = resolved
+            if isinstance(resolved, dict) and resolved.get("found"):
+                selector = str(resolved.get("selector") or "")
+                clicked_resolved = False
+                if selector:
+                    try:
+                        loc = self.page.locator(selector)
+                        if await loc.count() > 0 and await loc.first.is_visible():
+                            await self._click_control(loc.first, option_text)
+                            clicked_resolved = True
+                    except Exception:
+                        clicked_resolved = False
+                if not clicked_resolved:
+                    x, y = resolved.get("x"), resolved.get("y")
+                    mouse = getattr(self.page, "mouse", None)
+                    if isinstance(x, (int, float)) and isinstance(y, (int, float)) and mouse is not None:
+                        await asyncio.sleep(0.15)
+                        await mouse.click(x, y)
+                        clicked_resolved = True
+                if clicked_resolved:
+                    self.log(f"   [OPTION CLICK] Option #{ans_obj.get('index', 0) + 1}")
+                    await asyncio.sleep(0.45)
+                    return True
         coords = await self.page.evaluate(
             """({ ansId, imgSlug, optionIndex, totalOptions, qIdx }) => {
                 let targetEl = null;
@@ -1862,6 +1963,33 @@ class BotController:
         return False
 
     async def try_open_blank_slot(self, q_idx=0):
+        resolved = await resolver.resolve(
+            self.page,
+            "answer_slot",
+            resolver.DEFAULT_SLOT_LABELS,
+            field_kind="slot",
+            field_index=q_idx,
+            log=self.log,
+        )
+        self._last_resolution = resolved
+        if isinstance(resolved, dict) and resolved.get("found"):
+            x, y = resolved.get("x"), resolved.get("y")
+            mouse = getattr(self.page, "mouse", None)
+            if isinstance(x, (int, float)) and isinstance(y, (int, float)) and mouse is not None:
+                await asyncio.sleep(0.15)
+                await mouse.click(x, y)
+                await asyncio.sleep(0.4)
+                return True
+            selector = str(resolved.get("selector") or "")
+            if selector:
+                try:
+                    loc = self.page.locator(selector)
+                    if await loc.count() > 0:
+                        await self._click_control(loc.first, "slot")
+                        await asyncio.sleep(0.4)
+                        return True
+                except Exception:
+                    pass
         slot_coords = await self.page.evaluate(
             """(idx) => {
                 const selectors = ['[role="combobox"]', '[aria-haspopup="listbox"]', '[aria-haspopup="true"]', '.vs__dropdown-toggle', '.multiselect', 'button:has(svg)'];
@@ -1887,27 +2015,30 @@ class BotController:
         return False
 
     async def try_type_into_input(self, ans_text, q_idx=0):
-        inputs = self.page.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='submit']):not([type='button']):visible, textarea:visible, [contenteditable='true']:visible")
-        count = await inputs.count()
-        if count == 0:
+        resolved = await resolver.resolve(
+            self.page,
+            "answer_field",
+            resolver.DEFAULT_FIELD_LABELS,
+            field_kind="text",
+            field_index=q_idx,
+            log=self.log,
+        )
+        self._last_resolution = resolved
+        if not isinstance(resolved, dict) or not resolved.get("found"):
             return False
-
-        target_input = None
-        for i in range(count):
-            candidate = inputs.nth(i)
-            try:
-                val = await candidate.input_value()
-            except Exception:
-                val = await candidate.inner_text()
-            if not val.strip():
-                target_input = candidate
-                break
-
-        if target_input is None:
-            target_input = inputs.nth(q_idx) if count > q_idx else inputs.first
-        await target_input.evaluate("el => el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' })")
+        selector = str(resolved.get("selector") or "")
+        if not selector:
+            return False
+        try:
+            target_input = self.page.locator(selector).first
+            await target_input.evaluate("el => el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' })")
+        except Exception:
+            return False
         await asyncio.sleep(0.15)
-        box = await target_input.bounding_box()
+        try:
+            box = await target_input.bounding_box()
+        except Exception:
+            box = None
         if not box:
             return False
 
@@ -1924,12 +2055,25 @@ class BotController:
         return True
 
     async def try_native_select(self, ans_text, q_idx=0):
-        selects = self.page.locator("select:visible")
-        count = await selects.count()
-        if count == 0:
+        resolved = await resolver.resolve(
+            self.page,
+            "answer_select",
+            (),
+            field_kind="select",
+            field_index=q_idx,
+            log=self.log,
+        )
+        self._last_resolution = resolved
+        if not isinstance(resolved, dict) or not resolved.get("found"):
             return False
-        target_select = selects.nth(q_idx) if count > q_idx else selects.first
-        await target_select.evaluate("el => el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' })")
+        selector = str(resolved.get("selector") or "")
+        if not selector:
+            return False
+        try:
+            target_select = self.page.locator(selector).first
+            await target_select.evaluate("el => el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' })")
+        except Exception:
+            return False
         await asyncio.sleep(0.15)
         try:
             await target_select.select_option(label=ans_text)
@@ -1996,17 +2140,28 @@ class BotController:
 
         if not ans_objects:
             return False
-        if await self.page.locator("select:visible").count() > 0:
+        if await resolver.has_visible(self.page, "select"):
+            selected = False
             for ans in ans_objects:
                 if ans["text"]:
-                    await self.try_native_select(ans["text"], q_idx)
+                    if await self.try_native_select(ans["text"], q_idx):
+                        selected = True
+            if not selected:
+                await self._page_changed_failure("answer_select", ())
+                return False
             return True
 
-        visible_text_inputs = await self.page.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='submit']):not([type='button']):visible, textarea:visible, [contenteditable='true']:visible").count()
-        if visible_text_inputs > 0:
+        if await resolver.has_visible(self.page, "text"):
+            typed = False
             for ans in ans_objects:
                 if ans["text"]:
-                    await self.try_type_into_input(ans["text"], q_idx)
+                    if await self.try_type_into_input(ans["text"], q_idx):
+                        typed = True
+            if not typed:
+                await self._page_changed_failure(
+                    "answer_field", resolver.DEFAULT_FIELD_LABELS
+                )
+                return False
             return True
 
         clicked_all = True
@@ -2216,6 +2371,7 @@ class BotController:
                 self.update_telemetry("ENG", False)
 
     async def _run_engine(self):
+        self._selector_failure = False
         from playwright.async_api import async_playwright
 
         self._check_restart()
@@ -2462,8 +2618,24 @@ class BotController:
                                 total_q = 10
                             sabotage_slides = self.build_sabotage_set(total_q)
                         else:
-                            self.log(i18n.t("engine.no_transition"))
-                            self.running = False
+                            await self._page_changed_failure(
+                                "next_activity",
+                                [
+                                    "Module suivant",
+                                    "Terminer le module",
+                                    "Retour aux modules",
+                                    "Aller au module suivant",
+                                    "Passer à la suite",
+                                    "Activité suivante",
+                                    "Exercice suivant",
+                                    "Prochaine activité",
+                                    "Suivant",
+                                    "Passage",
+                                    "Continuer",
+                                    "Next activity",
+                                    "Next",
+                                ],
+                            )
                         continue
 
                     live_props = await self.extract_initial_props()
@@ -2483,13 +2655,22 @@ class BotController:
                         )
                         if clicked:
                             await self.wait_for_slide_change(part_id, timeout=6.0)
+                        else:
+                            await self._page_changed_failure(
+                                "next", NEXT_BUTTON_LABELS
+                            )
                         continue
 
                     if not is_scorable and len(questions) == 0:
                         self.log(f"[INTRO SLIDE] Advancing past intro ({part_id})...")
-                        clicked = await self.real_click_button_or_link(["Suivant", "Passage", "Continuer", "Commencer", "Démarrer"])
+                        intro_labels = ["Suivant", "Passage", "Continuer", "Commencer", "Démarrer"]
+                        clicked = await self.real_click_button_or_link(intro_labels)
                         if clicked:
                             await self.wait_for_slide_change(part_id, timeout=6.0)
+                        else:
+                            await self._page_changed_failure(
+                                "intro_next", intro_labels
+                            )
                         continue
 
                     if len(questions) > 0:
@@ -2581,13 +2762,14 @@ class BotController:
                                 self.log(i18n.t("engine.validation_partial"))
                             if not await self.validate_and_advance(part_id, q_num):
                                 self.running = False
-                                self.log(i18n.t("engine.validation_stuck", slide=q_num))
-                                self.set_status(
-                                    i18n.t("engine.validation_stuck_status", slide=q_num)
-                                )
-                                self._emit_event(
-                                    "engine_paused", {"reason": "validation"}
-                                )
+                                if not getattr(self, "_selector_failure", False):
+                                    self.log(i18n.t("engine.validation_stuck", slide=q_num))
+                                    self.set_status(
+                                        i18n.t("engine.validation_stuck_status", slide=q_num)
+                                    )
+                                    self._emit_event(
+                                        "engine_paused", {"reason": "validation"}
+                                    )
                             last_solved_part_id = current_slide_key
 
             try:
