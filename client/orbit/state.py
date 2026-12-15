@@ -15,6 +15,8 @@ SETTINGS_DEFAULTS = {
     "activities": 5,
     "minutes": 15,
     "accuracy": 85,
+    # Human rhythm: fast, normal or prudent. Normal is the default.
+    "rhythm": "normal",
     "auto_chain": True,
     "language": "auto",
     "appearance": "system",
@@ -42,6 +44,7 @@ SETTINGS_LIMITS = {
 BOOL_SETTINGS = ("auto_chain", "notifications", "reduce_motion", "auto_start", "onboarded")
 TEXT_SETTINGS = ("update_url",)
 CHOICES = {
+    "rhythm": ("fast", "normal", "prudent"),
     "language": ("auto", "en", "fr"),
     "appearance": ("system", "light", "dark"),
     "channel": ("stable", "beta"),

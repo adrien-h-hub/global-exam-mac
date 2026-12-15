@@ -1180,6 +1180,8 @@ def test_the_engine_validates_even_when_an_answer_did_not_register(monkeypatch):
     controller._persist_position = lambda: None
     controller.solve_question = missed_answer
     controller.validate_and_advance = stuck_validation
+    controller._sleep = fake_sleep
+    controller.set_rhythm("fast")
 
     monkeypatch.setattr(engine.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(engine.orbit_state, "load_batch", lambda *args, **kwargs: None)
@@ -1197,9 +1199,11 @@ def test_the_engine_validates_even_when_an_answer_did_not_register(monkeypatch):
     asyncio.run(controller._run_engine())
 
     # Pacing waits before the answer, then validation follows at once even
-    # though solve_question reported a missed answer.
-    assert order == ["sleep", "sleep", "solve", "validate"]
-    assert sleeps == [1.3, 20.0]
+    # though solve_question reported a missed answer. The pause is taken in
+    # small steps so Stop can interrupt it.
+    assert [item for item in order if item != "sleep"] == ["solve", "validate"]
+    assert order[0] == "sleep"
+    assert sum(sleeps) == pytest.approx(21.3)
     assert controller.running is False
     assert [event for event in events if event[0] != "progress"] == [
         ("engine_paused", {"reason": "validation"})

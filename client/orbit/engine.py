@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
 from . import i18n
+from . import pacing
 from . import progress
 from . import resolver
 from . import state as orbit_state
@@ -1230,6 +1231,9 @@ class BotController:
         self.time_per_activity_mins = 15
         self.authorized_email = ""
         self.auto_chain = True
+        # Human rhythm: fast keeps the old pacing, normal and prudent pause.
+        self.rhythm_name = pacing.DEFAULT_RHYTHM
+        self.rhythm = pacing.Rhythm(self.rhythm_name)
 
         self.loop = None
         self.page = None
@@ -1241,6 +1245,26 @@ class BotController:
         self._last_resolution = None
         self._last_change_report = {}
         self._validation_click_failed = False
+
+    def set_rhythm(self, name):
+        """Change the human rhythm; the next pause uses it at once."""
+        self.rhythm_name = pacing.normalise_rhythm(name)
+        self.rhythm.set_rhythm(self.rhythm_name)
+        return self.rhythm_name
+
+    async def _human_pause(self, seconds):
+        """Sleep in small steps so Stop and Restart act at once.
+
+        Nothing is typed or clicked here. False means the batch was stopped.
+        """
+        remaining = max(0.0, float(seconds or 0))
+        while remaining > 0:
+            if self.shutdown_requested or not self.running:
+                return False
+            step = min(0.25, remaining)
+            await self._sleep(step)
+            remaining -= step
+        return True
 
     def request_restart(self):
         """Ask a live engine loop to drop the browser and reconnect."""
@@ -1365,6 +1389,7 @@ class BotController:
             "score_total": max(0, int(self.score_total or 0)),
             "score_available": bool(self.score_available),
             "elapsed_seconds": elapsed,
+            "pause_seconds": pacing.average_pause(self.rhythm_name),
             "batch_id": self.batch_id,
             "restarts": max(0, int(self.restart_count or 0)),
         }
@@ -3327,14 +3352,28 @@ class BotController:
                             except Exception:
                                 pass
 
-                            target_delay_per_slide = (self.time_per_activity_mins * 60) / float(total_q)
-                            actual_sleep = max(1.2, target_delay_per_slide - 10)
-
-                            self.log(
-                                f"[PACING] Q#{q_num}/{total_q}: waiting {int(actual_sleep)}s "
-                                "before answering (time-per-activity pacing)..."
-                            )
-                            await asyncio.sleep(actual_sleep)
+                            if self.rhythm_name == "fast":
+                                target_delay_per_slide = (self.time_per_activity_mins * 60) / float(total_q)
+                                actual_sleep = max(1.2, target_delay_per_slide - 10)
+                                self.log(
+                                    f"[PACING] Q#{q_num}/{total_q}: waiting {int(actual_sleep)}s "
+                                    "before answering (time-per-activity pacing)..."
+                                )
+                                if not await self._human_pause(actual_sleep):
+                                    self.running = False
+                                    break
+                            else:
+                                pause = self.rhythm.pause()
+                                if pause > 0:
+                                    self.log(
+                                        i18n.t(
+                                            "pacing.log_pause",
+                                            seconds=pacing.format_pause(pause),
+                                        )
+                                    )
+                                    if not await self._human_pause(pause):
+                                        self.running = False
+                                        break
 
                             should_sabotage = (q_num in sabotage_slides) or (slide_counter in sabotage_slides)
                             all_handled = True

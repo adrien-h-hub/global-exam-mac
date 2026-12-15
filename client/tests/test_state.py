@@ -36,6 +36,7 @@ def test_settings_roundtrip_and_owner_permissions(tmp_path):
         "activities": 12,
         "minutes": 30,
         "accuracy": 88,
+        "rhythm": "prudent",
         "auto_chain": False,
         "language": "fr",
         "appearance": "dark",

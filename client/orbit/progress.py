@@ -101,23 +101,32 @@ def progress_units(payload):
     return completed
 
 
-def estimate_remaining(elapsed_seconds, completed, total, samples=None):
-    """Estimate seconds left from recent samples, else the average pace."""
+def estimate_remaining(elapsed_seconds, completed, total, samples=None, pause_seconds=0.0):
+    """Estimate seconds left from recent samples, else the average pace.
+
+    ``pause_seconds`` is the mean human pause per unit. It is added for every
+    unit still to do, so the estimate counts the chosen rhythm.
+    """
     total = max(0.0, _number(total, 0.0))
     completed = max(0.0, _number(completed, 0.0))
     if total <= completed:
         return 0.0
+    extra = max(0.0, _number(pause_seconds, 0.0)) * (total - completed)
+    base = None
     if samples and len(samples) >= 2:
         first_at, first_done = samples[0]
         last_at, last_done = samples[-1]
         delta_time = _number(last_at) - _number(first_at)
         delta_done = _number(last_done) - _number(first_done)
         if delta_time > 0 and delta_done > 0:
-            return max(0.0, (total - completed) / (delta_done / delta_time))
-    elapsed = max(0.0, _number(elapsed_seconds, 0.0))
-    if elapsed > 0 and completed > 0:
-        return max(0.0, (total - completed) / (completed / elapsed))
-    return None
+            base = (total - completed) / (delta_done / delta_time)
+    if base is None:
+        elapsed = max(0.0, _number(elapsed_seconds, 0.0))
+        if elapsed > 0 and completed > 0:
+            base = (total - completed) / (completed / elapsed)
+    if base is None:
+        return extra if extra > 0 else None
+    return max(0.0, base + extra)
 
 
 class ProgressTracker:
@@ -162,7 +171,13 @@ class ProgressTracker:
         now = time.monotonic() if now is None else _number(now, 0.0)
         units = progress_units(self.payload) if units is None else _number(units, 0.0)
         total = _number(self.payload.get("target"), 0.0) if total is None else _number(total, 0.0)
-        return estimate_remaining(self.elapsed(now), units, total, samples=self.samples)
+        return estimate_remaining(
+            self.elapsed(now),
+            units,
+            total,
+            samples=self.samples,
+            pause_seconds=self.payload.get("pause_seconds") or 0.0,
+        )
 
     def snapshot(self, now=None):
         return build_snapshot(self.payload, tracker=self, now=now)
@@ -206,6 +221,7 @@ def build_snapshot(payload, tracker=None, now=None):
             progress_units(payload),
             target,
             samples=None,
+            pause_seconds=payload.get("pause_seconds") or 0.0,
         )
     available = bool(payload.get("score_available"))
     score = score_percentage(payload.get("correct"), payload.get("score_total"), available)

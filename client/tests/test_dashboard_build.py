@@ -203,6 +203,7 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
         "_fit_hero_wraps",
         "open_devices",
         "open_renew_url",
+        "_sync_rhythm_buttons",
     ):
         _bind(dashboard, name)
     _bind(dashboard, "_build_next_step_card")

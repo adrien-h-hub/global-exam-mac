@@ -46,6 +46,7 @@ from .orbit import (
     macos as macos_module,
     notify,
     owner,
+    pacing,
     plans,
     preflight,
     progress,
@@ -2095,6 +2096,9 @@ class GlobalExamDashboard(ctk.CTk):
         self._engine_thread = None
         self._start_when_ready = False
         self.settings = orbit_state.load_settings(config.SETTINGS_PATH)
+        self.rhythm_name = pacing.normalise_rhythm(
+            self.settings.get("rhythm", pacing.DEFAULT_RHYTHM)
+        )
         i18n.set_language(i18n.resolve_language(self.settings["language"]))
         self.exit_code = keepalive.EXIT_OK
         self._auto_resume_pending = False
@@ -2161,6 +2165,7 @@ class GlobalExamDashboard(ctk.CTk):
             event_callback=self.on_engine_event,
         )
         self.bot.authorized_email = authorized_email
+        self.bot.set_rhythm(self.rhythm_name)
         if self.license_data:
             try:
                 preflight.save_licence_cache(self.license_data)
@@ -3298,6 +3303,38 @@ class GlobalExamDashboard(ctk.CTk):
         self.acc_slider = make_slider(
             acc_cell, 75, 95, 20, self.settings["accuracy"], "a11y.accuracy"
         )
+
+        rhythm_row = ctk.CTkFrame(plan_inner, fg_color="transparent")
+        rhythm_row.pack(fill="x", pady=(10, 0))
+        rhythm_label = self._static(
+            ctk.CTkLabel(
+                rhythm_row,
+                text="",
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                anchor="w",
+                height=16,
+            ),
+            "rhythm.label",
+        )
+        rhythm_label.pack(side="left", padx=(0, 10))
+        self._appearance_labels.append((rhythm_label, "muted"))
+        self.rhythm_buttons = {}
+        for code in pacing.RHYTHM_ORDER:
+            button = self._button(
+                rhythm_row,
+                role="outline",
+                text="",
+                width=76,
+                height=26,
+                corner_radius=ui.NAV_RADIUS,
+                font=_font("body", 8, "bold"),
+                command=lambda value=code: self.set_rhythm(value),
+            )
+            self._static(button, "rhythm." + code)
+            button.pack(side="left", padx=(0, 6))
+            self.rhythm_buttons[code] = button
+        self._sync_rhythm_buttons()
 
         auto_row = ctk.CTkFrame(plan_inner, fg_color="transparent")
         auto_row.pack(fill="x", pady=(8, 0))
@@ -7195,8 +7232,15 @@ class GlobalExamDashboard(ctk.CTk):
         self.bot.target_accuracy = acc
         self.bot.time_per_activity_mins = mins
         self.bot.auto_chain = auto_chain
+        setter = getattr(self.bot, "set_rhythm", None)
+        if callable(setter):
+            setter(self.rhythm_name)
         self.settings = orbit_state.normalise_settings(self._current_settings())
         self._sync_preset()
+        self._sync_rhythm_buttons()
+        if self.bot.running:
+            # A settings change during a batch must move the estimate at once.
+            self._refresh_estimate()
 
         if getattr(self, "_initialising_settings", True):
             self._refresh_next_step()
@@ -7222,7 +7266,7 @@ class GlobalExamDashboard(ctk.CTk):
                     text="%d %%" % int(round(100 * saved["completed"] / max(1, acts)))
                 )
                 self.start_btn.configure(text=self._tr("resume"))
-                remaining = max(0, (acts - saved["completed"]) * mins * 60)
+                remaining = self._estimated_remaining(acts, saved["completed"])
             else:
                 self.prog_lbl.configure(
                     text=self._tr(
@@ -7233,17 +7277,82 @@ class GlobalExamDashboard(ctk.CTk):
                 self.prog_bar.set(0.0)
                 self.prog_pct_lbl.configure(text="0 %")
                 self.start_btn.configure(text=self._tr("start"))
-                remaining = acts * mins * 60
+                remaining = self._estimated_remaining(acts, 0)
             self.remaining_seconds = remaining
             self.est_val_lbl.configure(text=ui.format_duration(remaining))
             self._update_orbit_dial(saved["completed"] if saved else 0, acts)
         self._refresh_next_step()
+
+    def set_rhythm(self, code):
+        """Choose the human rhythm and update the estimate at once."""
+        self.rhythm_name = pacing.normalise_rhythm(code)
+        setter = getattr(self.bot, "set_rhythm", None)
+        if callable(setter):
+            setter(self.rhythm_name)
+        else:
+            self.bot.rhythm_name = self.rhythm_name
+        self._sync_rhythm_buttons()
+        self.settings = orbit_state.normalise_settings(self._current_settings())
+        if not getattr(self, "_initialising_settings", True):
+            self._schedule_settings_save()
+        self._refresh_estimate()
+
+    def _sync_rhythm_buttons(self):
+        """Show the chosen rhythm as the filled button."""
+        buttons = getattr(self, "rhythm_buttons", None)
+        if not buttons:
+            return
+        current = getattr(self, "rhythm_name", pacing.DEFAULT_RHYTHM)
+        for code, button in buttons.items():
+            role = "primary" if code == current else "outline"
+            try:
+                button.configure(**ui.button_style(role, self.appearance))
+            except (tk.TclError, AttributeError):
+                continue
+            self._themed_buttons = [
+                (item, role if item is button else item_role)
+                for item, item_role in self._themed_buttons
+            ]
+
+    def _estimated_remaining(self, acts, completed=0):
+        """Seconds left: questions left x average time per question, pauses included."""
+        left = max(0, int(acts or 0) - int(completed or 0))
+        questions = max(1, int(getattr(self.bot, "current_total_questions", 0) or 0))
+        minutes = int(getattr(self.bot, "time_per_activity_mins", 15) or 15)
+        per_activity = minutes * 60.0 + pacing.average_pause(self.rhythm_name) * questions
+        return int(round(left * per_activity))
+
+    def _refresh_estimate(self):
+        """Recompute the remaining time with the chosen rhythm's pauses."""
+        label = getattr(self, "est_val_lbl", None)
+        if label is None:
+            return
+        if getattr(self.bot, "running", False):
+            acts = int(
+                getattr(self.bot, "batch_target", 0)
+                or getattr(self.bot, "target_activities", 0)
+                or 0
+            )
+            completed = int(getattr(self.bot, "completed_activities", 0) or 0)
+        else:
+            try:
+                acts = int(round(self.act_slider.get()))
+            except (tk.TclError, AttributeError):
+                acts = int(getattr(self.bot, "target_activities", 0) or 0)
+            saved = orbit_state.load_batch(config.BATCH_STATE_PATH)
+            completed = int(saved["completed"]) if saved else 0
+        self.remaining_seconds = self._estimated_remaining(acts, completed)
+        try:
+            label.configure(text=ui.format_duration(self.remaining_seconds))
+        except (tk.TclError, AttributeError):
+            pass
 
     def _current_settings(self):
         return {
             "activities": int(round(self.act_slider.get())),
             "minutes": int(round(self.time_slider.get())),
             "accuracy": int(round(self.acc_slider.get())),
+            "rhythm": getattr(self, "rhythm_name", pacing.DEFAULT_RHYTHM),
             "auto_chain": self.auto_chain_switch.get() == 1,
             "language": self.settings.get("language", "auto"),
             "appearance": self.settings.get("appearance", "system"),
@@ -7572,6 +7681,9 @@ class GlobalExamDashboard(ctk.CTk):
             self._sync_action_buttons()
             self._refresh_next_step()
             return
+        setter = getattr(self.bot, "set_rhythm", None)
+        if callable(setter):
+            setter(self.rhythm_name)
         self._begin_preflight()
 
     def _begin_preflight(self):
