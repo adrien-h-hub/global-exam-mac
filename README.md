@@ -29,6 +29,7 @@ This guide is interactive: open the collapsible blocks, follow the decision tree
 ## Contents
 
 - [Quick start](#quick-start)
+- [English summary of the app guide](#app-guide-summary)
 - [What you need](#what-you-need)
 - [Installation](#installation)
 - [First run](#first-run)
@@ -57,6 +58,26 @@ This guide is interactive: open the collapsible blocks, follow the decision tree
 6. Click **Start batch** in the dashboard.
 
 That is the full happy path. The sections below explain each step, the safety checks and the recovery options.
+
+<p align="right"><a href="#contents">Back to contents</a></p>
+
+---
+
+<a id="app-guide-summary"></a>
+## English summary of the app guide
+
+- **Login:** enter your app username, app password and licence key. The licence allows 3 computers by default; the owner can set 1 to 5.
+- **Create account:** click **Create account** on the login screen, fill the form and send the request. Wait for **Request sent, waiting for approval.** The owner accepts or refuses. After approval, sign in with your username, password and licence key. A refused request keeps its reason.
+- **New computer:** after login, the app shows a machine code and asks for an approval code. Send the code to the owner. The owner creates a one-time code that expires after 24 hours with `python scripts/licence_admin.py create-device-code --license-key <key> --hwid <machine code>`. Enter it in **Approval code**, then click **Activate this computer**.
+- **My devices:** open **My devices** in the menu. It shows the computers on the licence, the slots used and the last seen time. Click **Remove** to free a slot. You cannot remove the computer you are using. Two computers can run at the same time.
+- **Check before a batch:** before each batch, the app checks the licence, the browser and the GlobalExam page. If a check fails, the batch does not start. Fix the problem and click **Retry checks**.
+- **Offline licence:** without internet, the app accepts a licence checked less than 12 hours ago. The check shows **OFFLINE**. After 12 hours, connect to the internet and retry.
+- **Update popup:** after sign-in, the app checks for a new version. Click **Update now**, or **Later** to snooze the popup for 24 hours. The app downloads, verifies, replaces the installed file and restarts. After restart it shows the version it runs. If the replacement fails, it shows a warning and a download link. **Updates** in the toolbar checks again.
+- **Owner panel:** the **Owner panel** menu appears only for the licence marked as owner in the database. **Account requests** accepts or refuses requests. **Accounts and licences** blocks, unblocks, extends, changes the plan or sets device slots (1 to 5). Each action asks for confirmation and shows the server answer. Lists refresh every minute. The owner needs `owner_key.json` in the app data folder with `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`, or the same environment variables. Without the key, the panel stays read-only and shows the file to create.
+
+<p align="right"><a href="#contents">Back to contents</a></p>
+
+---
 
 <a id="whats-new"></a>
 ### What is new in 3.5
@@ -208,7 +229,7 @@ The Windows build is unsigned. The updater keeps the previous exe as `Global Exa
 
 ### Step 4 — Keep the app up to date
 
-After you sign in, the app checks the newest GitHub release on its own. When a newer version is published on GitHub, the app downloads it over HTTPS, checks the SHA-256 digest, replaces the installed app and restarts. If a batch is running, the restart waits until the batch ends. The dashboard shows the download progress and the first release note in the log. You can click **Updates** in the toolbar to check again. The release workflow publishes a new version when you raise `client/VERSION` and push to `main` (or push a matching `v<version>` tag) and all tests and smoke checks pass. Builds that include this behaviour update themselves; an older build needs this update installed once. On Windows, the helper waits for the one-file exe and its bootloader to release the file, keeps a rollback copy and starts the new exe. On macOS, the helper keeps `Global Exam Bot.app.previous`, replaces the bundle and clears the quarantine flag before it reopens the app.
+After you sign in, the app checks the newest GitHub release on its own. When a newer version exists, a popup offers **Update now** or **Later** (24-hour snooze). The app downloads the update over HTTPS, checks the SHA-256 digest, replaces the installed file and restarts. If a batch is running, the restart waits until the batch ends. After restart, the app shows the version it runs. If the replacement fails, it shows a warning and a download link. Click **Updates** in the toolbar to check again. On Windows, the helper waits for the one-file exe and its bootloader to release the file, keeps a rollback copy and starts the new exe. On macOS, the helper keeps `Global Exam Bot.app.previous`, replaces the bundle and clears the quarantine flag before it reopens the app.
 
 You can also run the check without opening the window:
 
@@ -237,7 +258,7 @@ Enter the three values from your app owner:
 | --- | --- |
 | Username | Your app account name. This is not your GlobalExam email. |
 | Password | Your app account password. |
-| Licence key | The key bound to this computer. One licence is for one computer. |
+| Licence key | Your licence key. It allows 3 computers by default (1 to 5 set by the owner). |
 
 The app verifies the licence with its licence service. On macOS it stores the app username and licence key in the Keychain and keeps an encrypted `session.bin` copy in sync. On Windows it uses the encrypted `session.bin` file. Both stay on this computer. It does not save your app password.
 
@@ -294,7 +315,9 @@ The first activity must be open before you start. The dashboard then shows the c
 | **PAUSE** | Stops after the current wait. Progress is saved after every completed activity except the last, when the batch is cleared. |
 | **Preset** | Applies **Quick 5**, **Focus 10** or **Marathon 25** to the three sliders and Auto-Chain. |
 | **Restart** | Closes and reopens the browser. If the engine loop is alive, a running batch is marked to resume. After a hard stop, click **Resume batch**. |
-| **Updates** | Checks the release manifest and installs a newer release after SHA-256 verification. |
+| **Updates** | Checks for a newer version and opens the update popup. |
+| **My devices** | Lists the computers on the licence and lets you remove one. |
+| **Owner panel** | Accepts account requests and manages licences. Owner only. |
 | **Support** | Writes a redacted ZIP with diagnostics, selector health and the recent log. |
 | **Setup** | Opens the setup checklist and its repair actions. |
 | **History** | Shows the last batches and exports them as CSV. |
@@ -891,18 +914,14 @@ No. It stores the app username and licence key in the Keychain and keeps an encr
 <details>
 <summary><strong>Can I use one licence on two computers?</strong></summary>
 
-No. The licence is bound to one hardware identifier. Moving the app to another computer does not move the licence. Contact the app owner if you need a transfer.
+Yes. Each licence has 3 slots by default (1 to 5). The first computer registers itself. A new computer needs an approval code from the owner. Two computers can run at the same time. Use **My devices** to remove a computer and free its slot.
 
 </details>
 
 <details>
-<summary><strong>Why does it say my licence is locked to another computer?</strong></summary>
+<summary><strong>Why does the app ask for an approval code?</strong></summary>
 
-The app compares a hardware ID. The ID changes when the key is first used on another Mac, when you move to a new Mac, when you use a virtual machine, or after a logic-board repair. A key copied from an existing database row also keeps the old hardware ID.
-
-The error message shows a short machine code for this Mac. Send this code to the app owner. The owner compares it with the `hwid` field of the key in the licence database. If the values differ, the owner must open the `licenses` table in Supabase, find the key and set `hwid` to empty. Then you can sign in again.
-
-When the owner creates a key for a new customer, the `hwid` field must be empty. Do not duplicate an existing row: the copy keeps the old hardware ID.
+This computer is not registered on the licence yet. The app shows a machine code. Send it to the app owner. The owner creates a one-time code that expires after 24 hours. Enter the code in **Approval code**, then click **Activate this computer**. If all slots are used, remove a computer in **My devices** or ask the owner for more slots.
 
 </details>
 

@@ -1,5 +1,53 @@
 # OrbitAutoPilot release notes
 
+## 3.7.1
+
+### Français
+
+Cette version rend les mises à jour fiables et ajoute les comptes approuvés, les appareils et l’espace propriétaire.
+
+- **Mise à jour corrigée.** L’ancienne version remplace maintenant vraiment le fichier installé. Après le redémarrage, l’application affiche la version qu’elle utilise. Une fenêtre propose la nouvelle version ; **Plus tard** la reporte de 24 heures.
+- **Créer un compte.** Le bouton **Créer un compte** sur l’écran de connexion envoie une demande au propriétaire. Vous pouvez vous connecter après son accord. Une demande refusée reste visible avec son motif.
+- **Mes appareils.** Chaque licence a 3 emplacements par défaut (1 à 5). Le premier ordinateur s’enregistre seul. Un nouvel ordinateur affiche un code machine ; le propriétaire vous donne un code à usage unique, valable 24 heures. **Mes appareils** liste les ordinateurs et permet d’en retirer un. Deux ordinateurs peuvent travailler en même temps.
+- **Vérification avant le lot.** Avant chaque lot, l’application vérifie la licence, le navigateur et la page GlobalExam. Si une vérification échoue, le lot ne démarre pas ; corrigez le problème puis cliquez sur **Relancer les vérifications**.
+- **Tolérance hors ligne de 12 heures.** Sans connexion, l’application accepte une licence vérifiée depuis moins de 12 heures. Passé ce délai, reconnectez-vous à Internet et réessayez.
+- **Espace propriétaire.** Le propriétaire voit **Espace propriétaire** dans le menu. Il peut accepter ou refuser les demandes de compte, puis bloquer, débloquer, prolonger, changer l’offre ou régler le nombre d’appareils. Chaque action demande une confirmation et affiche la réponse du serveur. Sans clé de service sur la machine, l’espace reste en lecture seule et indique le fichier à créer.
+- **Nouveaux noms de fichiers.** Les fichiers de version s’appellent `Global-Exam-Bot-3.7.1-macOS.dmg` et `Global-Exam-Bot-3.7.1-windows-x64.zip`.
+
+**Ce que vous devez faire pour mettre à jour.** Utilisez **Mises à jour** dans l’application, ou installez le nouveau fichier depuis la page des versions. Sur macOS, ouvrez le DMG et glissez **Global Exam Bot** dans **Applications**. Sur Windows, décompressez le ZIP dans un dossier accessible en écriture et lancez `Global Exam Bot.exe`. Si macOS bloque l’application, faites un clic droit dessus puis choisissez **Ouvrir**.
+
+**Ce que le propriétaire doit exécuter dans Supabase, dans cet ordre :**
+
+1. `supabase/migrations/20261215170000_plans_and_discount_codes.sql`
+2. `supabase/migrations/20261215180000_account_requests.sql`
+3. `supabase/migrations/20261215190000_device_slots_and_approval_codes.sql`
+4. `supabase/migrations/20261215200000_owner_panel.sql`
+
+Exécutez chaque fichier dans l’éditeur SQL de Supabase après la migration de verrouillage déjà en place. Pour l’espace propriétaire, créez `owner_key.json` dans le dossier de données de l’application avec `SUPABASE_URL` et `SUPABASE_SERVICE_ROLE_KEY`, ou définissez ces variables d’environnement. Ne partagez jamais cette clé.
+
+### English
+
+This release makes updates reliable and adds approved accounts, devices and the owner panel.
+
+- **Update fixed.** Old builds now really replace the installed file. After restart, the app shows the version it runs. A popup offers the new version; **Later** snoozes it for 24 hours.
+- **Create account.** The **Create account** button on the login screen sends a request to the owner. You can sign in after approval. A refused request stays with its reason.
+- **My devices.** Each licence has 3 slots by default (1 to 5). The first computer registers itself. A new computer shows a machine code; the owner gives you a one-time code that expires after 24 hours. **My devices** lists the computers and lets you remove one. Two computers can run at the same time.
+- **Check before a batch.** Before each batch, the app checks the licence, the browser and the GlobalExam page. If a check fails, the batch does not start; fix the problem and click **Retry checks**.
+- **12-hour offline tolerance.** Without a connection, the app accepts a licence checked less than 12 hours ago. After that, connect to the internet and retry.
+- **Owner panel.** The owner sees **Owner panel** in the menu. They can accept or refuse account requests, then block, unblock, extend, change the plan or set device slots. Each action asks for confirmation and shows the server answer. Without the service key on the machine, the panel stays read-only and shows the file to create.
+- **New file names.** Release files are named `Global-Exam-Bot-3.7.1-macOS.dmg` and `Global-Exam-Bot-3.7.1-windows-x64.zip`.
+
+**What you must do to update.** Use **Updates** in the app, or install the new file from the releases page. On macOS, open the DMG and drag **Global Exam Bot** to **Applications**. On Windows, unzip the ZIP to a writable folder and run `Global Exam Bot.exe`. If macOS blocks the app, right-click it and choose **Open**.
+
+**Owner: run these SQL files in Supabase in this order:**
+
+1. `supabase/migrations/20261215170000_plans_and_discount_codes.sql`
+2. `supabase/migrations/20261215180000_account_requests.sql`
+3. `supabase/migrations/20261215190000_device_slots_and_approval_codes.sql`
+4. `supabase/migrations/20261215200000_owner_panel.sql`
+
+Run each file in the Supabase SQL editor after the licence-lock migration already in place. For the owner panel, create `owner_key.json` in the app data folder with `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`, or set the same environment variables. Never share this key.
+
 ## 3.7.0
 
 This release adds automatic recovery for changed pages, one-file support reports, live batch progress, history with graphs, and licence plans with discount codes.

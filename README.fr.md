@@ -29,6 +29,7 @@ Ce guide est interactif : ouvrez les blocs repliables, suivez l’arbre de déci
 ## Sommaire
 
 - [Démarrage rapide](#demarrage-rapide)
+- [Guide de l’application](#guide-application)
 - [Ce qu’il vous faut](#ce-quil-vous-faut)
 - [Installation](#installation)
 - [Premier lancement](#premier-lancement)
@@ -57,6 +58,82 @@ Ce guide est interactif : ouvrez les blocs repliables, suivez l’arbre de déci
 6. Cliquez sur **Démarrer le lot** dans le tableau de bord.
 
 C’est le parcours normal. Les sections suivantes détaillent chaque étape, les contrôles de sécurité et les solutions de secours.
+
+<p align="right"><a href="#sommaire">Retour au sommaire</a></p>
+
+---
+
+<a id="guide-application"></a>
+## Guide de l’application
+
+### Se connecter
+
+1. Lancez l’application.
+2. Entrez le nom d’utilisateur, le mot de passe et la clé de licence.
+3. Cliquez sur **S’AUTHENTIFIER**.
+4. Attendez le navigateur, connectez-vous à GlobalExam, puis cliquez sur **Démarrer le lot**.
+
+La clé de licence accepte jusqu’à 3 ordinateurs par défaut. Le propriétaire peut régler ce nombre entre 1 et 5.
+
+### Créer un compte
+
+1. Sur l’écran de connexion, cliquez sur **Créer un compte**.
+2. Remplissez le nom d’utilisateur, l’e-mail, le mot de passe, la confirmation, la clé de licence et le message facultatif.
+3. Cliquez sur **Envoyer la demande**.
+4. La demande part au propriétaire de l’application.
+
+### Attendre l’accord
+
+Le message **Demande envoyée, en attente de validation.** s’affiche. Vous ne pouvez pas encore vous connecter.
+
+Quand le propriétaire accepte, votre licence et votre offre sont actives. Connectez-vous avec le nom d’utilisateur, le mot de passe et la clé de licence.
+
+Si le propriétaire refuse, la demande reste enregistrée avec son motif. Contactez le propriétaire si vous avez une question.
+
+### Nouvel ordinateur et code d’approbation
+
+1. Sur un nouvel ordinateur, entrez vos identifiants et votre clé de licence.
+2. L’application affiche un code machine et demande un code d’approbation.
+3. Envoyez le code machine au propriétaire.
+4. Le propriétaire crée un code à usage unique, valable 24 heures.
+5. Entrez ce code dans **Code d’approbation**, puis cliquez sur **Activer cet ordinateur**.
+
+Le code ne fonctionne qu’une fois. Le propriétaire le crée avec `python scripts/licence_admin.py create-device-code --license-key <clé> --hwid <code machine>`. Si tous les emplacements sont pris, retirez un ancien ordinateur ou demandez plus d’emplacements au propriétaire. Deux ordinateurs peuvent travailler en même temps.
+
+### Mes appareils
+
+Dans le menu, cliquez sur **Mes appareils**. La fenêtre liste les ordinateurs de la licence, le nombre d’emplacements utilisés et la date de dernière connexion.
+
+Cliquez sur **Retirer** à côté d’un ordinateur pour libérer son emplacement. Vous ne pouvez pas retirer l’ordinateur que vous utilisez actuellement.
+
+### Prévol
+
+Avant chaque lot, l’application vérifie la licence, le navigateur et la page GlobalExam. La fenêtre **Prévol** affiche le résultat de chaque contrôle.
+
+Si tout est vert, le lot démarre. Si un contrôle échoue, le lot ne démarre pas. Corrigez le problème, puis cliquez sur **Relancer les vérifications**.
+
+Sans Internet, l’application accepte une licence vérifiée depuis moins de 12 heures. Le prévol affiche **HORS LIGNE**. Passé 12 heures, reconnectez-vous à Internet et réessayez.
+
+### Mise à jour
+
+Après la connexion, l’application vérifie la dernière version. Si une nouvelle version existe, une fenêtre s’ouvre. Cliquez sur **Mettre à jour maintenant**, ou sur **Plus tard** pour reporter de 24 heures.
+
+L’application télécharge la mise à jour, vérifie son empreinte, remplace le fichier installé et redémarre. Après le redémarrage, elle affiche la version qu’elle utilise. Si le remplacement échoue, elle le signale et donne le lien de téléchargement. Vous pouvez aussi cliquer sur **Mises à jour** dans la barre d’outils.
+
+### Espace propriétaire
+
+Le menu **Espace propriétaire** n’apparaît que pour la licence marquée propriétaire dans la base. Un compte normal ne le voit jamais.
+
+- **Demandes de compte** : acceptez ou refusez chaque demande. Acceptez pour créer ou activer la licence et l’offre. Refusez avec un motif facultatif.
+- **Comptes et licences** : bloquez, débloquez, prolongez la date de fin, changez l’offre ou réglez le nombre d’appareils (1 à 5).
+
+Chaque action demande une confirmation et affiche la réponse du serveur. La liste se met à jour toutes les minutes.
+
+Le propriétaire doit créer `owner_key.json` dans le dossier de données de l’application avec `SUPABASE_URL` et `SUPABASE_SERVICE_ROLE_KEY`, ou définir ces variables d’environnement. Sans cette clé, l’espace reste en lecture seule et indique le fichier à créer.
+
+<p align="right"><a href="#sommaire">Retour au sommaire</a></p>
+
+---
 
 <a id="nouveautes"></a>
 ### Nouveautés de la version 3.5
@@ -206,7 +283,7 @@ La version Windows n’est pas signée. Le programme de mise à jour garde l’a
 
 ### Étape 4 — Garder l’application à jour
 
-Après la connexion, l’application vérifie seule la dernière version publiée sur GitHub. Quand une version plus récente est publiée sur GitHub, l’application la télécharge en HTTPS, vérifie l’empreinte SHA-256, remplace l’application installée et redémarre. Si un lot est en cours, le redémarrage attend la fin du lot. Le tableau de bord affiche la progression du téléchargement et la première note de version dans le journal. Vous pouvez cliquer sur **Mises à jour** dans la barre d’outils pour vérifier à nouveau. Le workflow de publication publie une nouvelle version quand vous augmentez `client/VERSION` et poussez sur `main` (ou poussez un tag `v<version>` correspondant) et que tous les tests et contrôles passent. Une version installée qui contient ce changement se met à jour seule ; une version plus ancienne doit installer cette mise à jour une fois. Sous Windows, l’assistant attend que l’exe et son chargeur libèrent le fichier, garde une copie de retour arrière et relance le nouvel exe. Sous macOS, l’assistant garde `Global Exam Bot.app.previous`, remplace le bundle et retire l’attribut de quarantaine avant de rouvrir l’application.
+Après la connexion, l’application vérifie seule la dernière version publiée sur GitHub. Si une nouvelle version existe, une fenêtre propose **Mettre à jour maintenant** ou **Plus tard** (report de 24 heures). L’application télécharge la mise à jour en HTTPS, vérifie l’empreinte SHA-256, remplace le fichier installé et redémarre. Si un lot est en cours, le redémarrage attend la fin du lot. Après le redémarrage, l’application affiche la version qu’elle utilise. Vous pouvez aussi cliquer sur **Mises à jour** dans la barre d’outils. Sous Windows, l’assistant attend que l’exe et son chargeur libèrent le fichier, garde une copie de retour arrière et relance le nouvel exe. Sous macOS, l’assistant garde `Global Exam Bot.app.previous`, remplace le bundle et retire l’attribut de quarantaine avant de rouvrir l’application.
 
 Vous pouvez aussi lancer la vérification sans ouvrir la fenêtre :
 
@@ -229,7 +306,7 @@ Saisissez les trois valeurs fournies par le propriétaire de l’application :
 | --- | --- |
 | Username | Le nom du compte de l’application. Ce n’est pas votre adresse GlobalExam. |
 | Password | Le mot de passe du compte de l’application. |
-| Licence key | La clé liée à cet ordinateur. Une licence correspond à un ordinateur. |
+| Licence key | La clé de votre licence. Elle accepte jusqu’à 3 ordinateurs par défaut (1 à 5 selon le réglage du propriétaire). |
 
 L’application vérifie la licence auprès de son service. Sous macOS, elle stocke le nom d’utilisateur et la clé de licence dans le Trousseau d’accès et garde une copie chiffrée `session.bin` synchronisée. Sous Windows, elle utilise uniquement le fichier `session.bin` chiffré. Ces données restent sur cet ordinateur. Elle ne stocke pas le mot de passe de l’application.
 
@@ -286,13 +363,13 @@ La première activité doit être ouverte avant le démarrage. Le tableau de bor
 | **PAUSE** | S’arrête après l’attente en cours. La progression est enregistrée après chaque activité terminée. |
 | **Préréglage** | Applique **Rapide 5**, **Focus 10** ou **Marathon 25** aux trois curseurs et à l’enchaînement. |
 | **Redémarrer** | Ferme et rouvre le navigateur. Si la boucle du moteur est active, un lot en cours est marqué pour reprendre. Après un arrêt complet, cliquez sur **REPRENDRE**. |
-| **Mises à jour** | Vérifie le manifeste et installe une version plus récente vérifiée par empreinte. |
+| **Mises à jour** | Vérifie la dernière version et ouvre la fenêtre de mise à jour. |
+| **Mes appareils** | Liste les ordinateurs de la licence et permet d’en retirer un. |
+| **Espace propriétaire** | Accepte les demandes de compte et gère les licences. Visible seulement pour le propriétaire. |
 | **Support** | Écrit une archive ZIP expurgée avec les diagnostics, la santé des sélecteurs et le journal récent. |
 | **Diagnostic** | Ouvre la liste de contrôle et ses actions de réparation. |
 | **Historique** | Affiche les derniers lots et les exporte en CSV. |
 | **⚙ Préférences** | Langue, canal de mise à jour, notifications, animations et dossier de données. |
-| **FURTIF** | Réduit le tableau de bord à une petite fenêtre toujours au premier plan. |
-| **AGRANDIR** | Restaure le tableau de bord complet. |
 
 Les raccourcis suivent macOS : <kbd>⌘</kbd>+<kbd>R</kbd> démarre ou reprend, <kbd>⇧⌘</kbd>+<kbd>P</kbd> met en pause, <kbd>⌘</kbd>+<kbd>Q</kbd> quitte, <kbd>⌘</kbd>+<kbd>W</kbd> ferme, <kbd>⌘</kbd>+<kbd>M</kbd> réduit, et les raccourcis d’édition standard fonctionnent dans les champs de texte.
 
@@ -865,20 +942,16 @@ Non. Elle stocke le nom d’utilisateur et la clé de licence dans le Trousseau 
 </details>
 
 <details>
-<summary><strong>Puis-je utiliser une licence sur deux ordinateurs ?</strong></summary>
+<summary><strong>Puis-je utiliser une licence sur plusieurs ordinateurs ?</strong></summary>
 
-Non. La licence est liée à un identifiant matériel. Déplacer l’application sur un autre ordinateur ne déplace pas la licence. Contactez le propriétaire de l’application si vous avez besoin d’un transfert.
+Oui. Chaque licence a 3 emplacements par défaut (1 à 5). Le premier ordinateur s’enregistre seul. Un nouvel ordinateur demande un code d’approbation au propriétaire. Deux ordinateurs peuvent travailler en même temps. Utilisez **Mes appareils** pour retirer un ordinateur et libérer son emplacement.
 
 </details>
 
 <details>
-<summary><strong>Pourquoi l’application dit-elle que la clé est verrouillée sur un autre ordinateur ?</strong></summary>
+<summary><strong>Pourquoi l’application demande-t-elle un code d’approbation ?</strong></summary>
 
-L’application compare un identifiant matériel. Cet identifiant change quand la clé est utilisée pour la première fois sur un autre Mac, quand vous passez à un nouveau Mac, quand vous utilisez une machine virtuelle, ou après une réparation de la carte mère. Une clé copiée depuis une ligne existante de la base garde aussi l’ancien identifiant.
-
-Le message d’erreur affiche un code machine court pour ce Mac. Envoyez ce code au propriétaire de l’application. Le propriétaire le compare au champ `hwid` de la clé dans la base des licences. Si les valeurs diffèrent, le propriétaire doit ouvrir la table `licenses` dans Supabase, trouver la clé et vider le champ `hwid`. Vous pourrez ensuite vous connecter de nouveau.
-
-Quand le propriétaire crée une clé pour un nouveau client, le champ `hwid` doit être vide. Ne dupliquez pas une ligne existante : la copie garde l’ancien identifiant matériel.
+Cet ordinateur n’est pas encore enregistré sur la licence. L’application affiche un code machine. Envoyez-le au propriétaire. Le propriétaire crée un code à usage unique, valable 24 heures. Entrez ce code dans **Code d’approbation**, puis cliquez sur **Activer cet ordinateur**. Si tous les emplacements sont pris, retirez un ordinateur dans **Mes appareils** ou demandez plus d’emplacements au propriétaire.
 
 </details>
 
