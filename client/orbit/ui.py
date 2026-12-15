@@ -58,11 +58,11 @@ _FONT_FAMILIES = {role: candidates[0] for role, candidates in _FONT_CANDIDATES.i
 
 # Night Orbit corner radii. Rounded cards and pill controls are part of the
 # identity, so screens share one scale instead of picking values locally.
-CARD_RADIUS = 16
-DIALOG_RADIUS = 18
+CARD_RADIUS = 14
+DIALOG_RADIUS = 16
 BUTTON_RADIUS = 10
 INPUT_RADIUS = 10
-NAV_RADIUS = 9
+NAV_RADIUS = 10
 LOG_RADIUS = 14
 
 # Shared surface tokens so every card, toolbar and empty state has the same
@@ -131,23 +131,23 @@ BUTTON_COLORS = {
         "on_ink_ghost": {"fg_color": "transparent", "hover_color": "#1D384E", "text_color": "#9FB3C7"},
     },
     "light": {
-        "primary": {"fg_color": "#E39A2B", "hover_color": "#F0AC42", "text_color": "#2A1B02"},
-        "success": {"fg_color": "#0B7A57", "hover_color": "#096A4B", "text_color": "#FFFFFF"},
-        "danger": {"fg_color": "#C84535", "hover_color": "#B33A2B", "text_color": "#FFFFFF"},
-        "neutral": {"fg_color": "#0B1B29", "hover_color": "#1D3040", "text_color": "#EFF6FB"},
-        "secondary": {"fg_color": "#FFFFFF", "hover_color": "#E2EEF6", "text_color": "#0B1B29"},
+        "primary": {"fg_color": "#1f7a6b", "hover_color": "#186355", "text_color": "#ffffff"},
+        "success": {"fg_color": "#1f7a6b", "hover_color": "#186355", "text_color": "#ffffff"},
+        "danger": {"fg_color": "#c84535", "hover_color": "#b33a2b", "text_color": "#ffffff"},
+        "neutral": {"fg_color": "#16212b", "hover_color": "#22313f", "text_color": "#ffffff"},
+        "secondary": {"fg_color": "#e2e8ee", "hover_color": "#d5dde6", "text_color": "#16212b"},
         "secondary_danger": {"fg_color": "#FBE4E0", "hover_color": "#F4CCC5", "text_color": "#9B2E22"},
-        "accent": {"fg_color": "#E39A2B", "hover_color": "#F0AC42", "text_color": "#2A1B02"},
+        "accent": {"fg_color": "#1f7a6b", "hover_color": "#186355", "text_color": "#ffffff"},
         "outline": {
-            "fg_color": "transparent",
-            "hover_color": "#E2EEF6",
-            "text_color": "#0B1B29",
-            "border_color": "#9BB6CA",
+            "fg_color": "#ffffff",
+            "hover_color": "#e2e8ee",
+            "text_color": "#16212b",
+            "border_color": "#e2e8ee",
             "border_width": 1,
         },
-        "ghost": {"fg_color": "transparent", "hover_color": "#E2EEF6", "text_color": "#4E6579"},
-        "nav": {"fg_color": "transparent", "hover_color": "#DCEAF4", "text_color": "#4E6579"},
-        "nav_active": {"fg_color": "#F5E7C6", "hover_color": "#F5E7C6", "text_color": "#201500"},
+        "ghost": {"fg_color": "transparent", "hover_color": "#e2e8ee", "text_color": "#5b6875"},
+        "nav": {"fg_color": "transparent", "hover_color": "#1d2c38", "text_color": "#8fa0ad"},
+        "nav_active": {"fg_color": "#16212b", "hover_color": "#16212b", "text_color": "#ffffff"},
         "on_ink": {"fg_color": "#0B1B29", "hover_color": "#1D3040", "text_color": "#EFF6FB"},
         "on_ink_outline": {
             "fg_color": "transparent",
@@ -164,37 +164,37 @@ BUTTON_COLORS = {
 # the same ink/orange hierarchy with a dark paper base.
 DASHBOARD_COLORS = {
     "light": {
-        "bg": "#F2F7FB",
-        "rail": "#E7F0F7",
-        "surface": "#FFFFFF",
-        "surface_2": "#E2EEF6",
-        "panel": "#FFFFFF",
-        "paper": "#F2F7FB",
-        "ink": "#0B1824",
-        "text": "#0B1B29",
-        "muted": "#4E6579",
-        "faint": "#5B7287",
-        "line": "#C9DAE6",
-        "line_soft": "#DFEAF2",
-        "border_strong": "#9BB6CA",
-        "track": "#D9E5EE",
-        "accent": "#E39A2B",
-        "accent_press": "#F0AC42",
-        "accent_text": "#2A1B02",
-        "ok": "#0F8A62",
+        "bg": "#eef1f4",
+        "rail": "#16212b",
+        "surface": "#ffffff",
+        "surface_2": "#e2e8ee",
+        "panel": "#ffffff",
+        "paper": "#eef1f4",
+        "ink": "#16212b",
+        "text": "#16212b",
+        "muted": "#5b6875",
+        "faint": "#5b6875",
+        "line": "#e2e8ee",
+        "line_soft": "#eef1f4",
+        "border_strong": "#e2e8ee",
+        "track": "#e2e8ee",
+        "accent": "#1f7a6b",
+        "accent_press": "#186355",
+        "accent_text": "#ffffff",
+        "ok": "#1f7a6b",
         "warn": "#A15F00",
         "danger": "#C84535",
-        "soft": "#E2EEF6",
-        "blue": "#0E7FAF",
-        "sky": "#0E7FAF",
-        "on_ink": "#EFF6FB",
-        "on_ink_muted": "#9FB3C7",
+        "soft": "#e2e8ee",
+        "blue": "#1f7a6b",
+        "sky": "#1f7a6b",
+        "on_ink": "#ffffff",
+        "on_ink_muted": "#8fa0ad",
         "panel_danger": "#C84535",
-        "panel_accent": "#0E7FAF",
-        "log_bg": "#0B1824",
-        "log_text": "#C4D4E3",
-        "scrollbar": "#31516B",
-        "nav_active": "#F5E7C6",
+        "panel_accent": "#1f7a6b",
+        "log_bg": "#ffffff",
+        "log_text": "#16212b",
+        "scrollbar": "#e2e8ee",
+        "nav_active": "#1f7a6b",
     },
     "dark": {
         "bg": "#08111A",
@@ -303,6 +303,11 @@ def card_style(appearance="dark"):
 def dashboard_style(appearance="dark"):
     """Surface, text and state colours for the main dashboard window."""
     return dict(DASHBOARD_COLORS[normalise_appearance(appearance)])
+
+
+def design_b_style():
+    """Design B is always the approved light grid."""
+    return dict(DASHBOARD_COLORS["light"])
 
 
 def muted_text(appearance="dark"):

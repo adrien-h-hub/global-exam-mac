@@ -1185,6 +1185,13 @@ class BotController:
         telemetry_callback,
         ready_callback=None,
         event_callback=None,
+        account_number=1,
+        profile_dir=None,
+        browser_name=None,
+        debug_port=None,
+        batch_state_path=None,
+        start_url=None,
+        cdp_port=None,
     ):
         self.log = log_callback
         self.set_status = status_callback
@@ -1192,6 +1199,14 @@ class BotController:
         self.update_telemetry = telemetry_callback
         self.ready_callback = ready_callback
         self.event_callback = event_callback
+        # Multi mode gives each account its own profile, browser and port.
+        self.account_number = account_number
+        self.profile_dir = profile_dir
+        self.browser_name = browser_name
+        self.debug_port = debug_port
+        self.batch_state_path = batch_state_path or BATCH_STATE_PATH
+        self.start_url = start_url or "https://auth.global-exam.com/login"
+        self.cdp_port = cdp_port
 
         self.current_props = None
         self.current_url = ""
@@ -1458,7 +1473,7 @@ class BotController:
         if self.batch_target < 1 or self.completed_activities >= self.batch_target:
             return
         orbit_state.save_batch(
-            BATCH_STATE_PATH,
+            self.batch_state_path,
             self.batch_target,
             self.completed_activities,
             url=self.resume_url or "",
@@ -2786,7 +2801,7 @@ class BotController:
         return sabotage_slides
 
     def _prepare_profile(self):
-        active_profile_dir = profile_directory()
+        active_profile_dir = self.profile_dir or profile_directory()
         try:
             os.makedirs(active_profile_dir, mode=0o700, exist_ok=True)
         except OSError:
@@ -2800,8 +2815,38 @@ class BotController:
         return active_profile_dir
 
     async def _launch_browser_context(self, playwright, browser_args, allow_install=True):
+        cdp_port = getattr(self, "cdp_port", None)
+        if cdp_port:
+            # A multi-mode browser was already opened with its own profile and
+            # debugging port.  Attach to that window instead of launching a
+            # second copy on the same profile.
+            try:
+                self.log(f"[SYSTEM] Connecting to browser on port {cdp_port}...")
+                browser = await playwright.chromium.connect_over_cdp(
+                    f"http://127.0.0.1:{cdp_port}", timeout=10000
+                )
+                if browser.contexts:
+                    context = browser.contexts[0]
+                else:
+                    context = await browser.new_context(
+                        viewport={"width": 1280, "height": 800}
+                    )
+                return context, browser
+            except Exception as err:
+                message = str(err).strip().splitlines()[0] if str(err).strip() else err.__class__.__name__
+                self.log(f"[WARNING] Browser on port {cdp_port} unavailable: {message[:160]}")
+                return None, None
         active_profile_dir = self._prepare_profile()
         installed, chromium_ready = ensure_browser(self.log, self.set_status)
+        forced_browser = getattr(self, "browser_name", None)
+        if forced_browser:
+            installed = [
+                candidate
+                for candidate in installed
+                if getattr(candidate, "name", candidate) == forced_browser
+            ]
+            # A multi-mode account never silently switches to another browser.
+            chromium_ready = False
         plan = build_launch_plan(active_profile_dir, browser_args, installed, chromium_ready)
 
         if not plan:
@@ -2960,6 +3005,8 @@ class BotController:
                 "--no-default-browser-check",
                 "--disable-extensions"
             ]
+            if getattr(self, "debug_port", None):
+                browser_args.append(f"--remote-debugging-port={self.debug_port}")
 
             self.context, self.browser = await self._launch_browser_context(playwright, browser_args)
             if not self.context:
@@ -2977,7 +3024,7 @@ class BotController:
 
             # A restart can reopen the exact activity saved by the previous
             # run, not just the login page.
-            saved_batch = orbit_state.load_batch(BATCH_STATE_PATH)
+            saved_batch = orbit_state.load_batch(self.batch_state_path)
             if saved_batch and saved_batch["target"] == self.target_activities:
                 self.batch_target = saved_batch["target"]
                 self.completed_activities = saved_batch["completed"]
@@ -2988,7 +3035,9 @@ class BotController:
                 if not self.resume_url:
                     self.resume_url = saved_batch["url"] or None
 
-            target_url = self.resume_url or "https://auth.global-exam.com/login"
+            target_url = self.resume_url or getattr(
+                self, "start_url", "https://auth.global-exam.com/login"
+            )
             if self.resume_url:
                 self.log(i18n.t("engine.resume_open", url=self.resume_url))
                 if self.resume_question:
@@ -3029,7 +3078,7 @@ class BotController:
                     continue
 
                 target_total = self.target_activities
-                saved = orbit_state.load_batch(BATCH_STATE_PATH)
+                saved = orbit_state.load_batch(self.batch_state_path)
                 if saved and saved["target"] == target_total:
                     completed_activities = saved["completed"]
                     self.last_result_url = saved["last_result"] or None
@@ -3053,7 +3102,7 @@ class BotController:
                     self.current_part_id = None
                     self.batch_id = uuid.uuid4().hex
                     orbit_state.save_batch(
-                        BATCH_STATE_PATH, target_total, 0, batch_id=self.batch_id
+                        self.batch_state_path, target_total, 0, batch_id=self.batch_id
                     )
                 if not self.batch_id:
                     self.batch_id = uuid.uuid4().hex
@@ -3116,7 +3165,7 @@ class BotController:
                         self.completed_activities = completed_activities
                         if completed_activities < target_total:
                             orbit_state.save_batch(
-                                BATCH_STATE_PATH,
+                                self.batch_state_path,
                                 target_total,
                                 completed_activities,
                                 url=self.resume_url or "",
@@ -3139,7 +3188,7 @@ class BotController:
                         self.log(f"\n[COMPLETED] Activity {completed_activities}/{target_total} finished!")
 
                         if completed_activities >= target_total:
-                            orbit_state.clear_batch(BATCH_STATE_PATH)
+                            orbit_state.clear_batch(self.batch_state_path)
                             self.resume_url = None
                             self.last_result_url = None
                             self.batch_target = 0

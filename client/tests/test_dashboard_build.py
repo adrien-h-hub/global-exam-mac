@@ -258,11 +258,10 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
     # the left rail, not a footer or a status column.
     assert dashboard.update_btn.args[0] is dashboard.tools_row
     assert dashboard.language_switch.args[0] is dashboard.tools_row
-    assert dashboard.history_btn in [button for button, _key in dashboard._tool_buttons]
     assert dashboard.update_btn.kwargs["state"] == "disabled"
     assert dashboard.email_lbl.kwargs["text"] == "test@example.com"
-    assert dashboard.activities_btn.kwargs["text"] == i18n.t("nav.activities")
-    assert dashboard.settings_btn.kwargs["text"] == i18n.t("nav.settings")
+    assert dashboard.activities_btn.kwargs["text"] == "☰"
+    assert dashboard.settings_btn.kwargs["text"] == "⚙"
     assert dashboard.activities_btn.args[0] is dashboard.rail_frame
     assert dashboard.settings_btn.args[0] is dashboard.rail_frame
     assert dashboard.language_switch is not None
@@ -280,7 +279,7 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
     dashboard.open_owner_panel = lambda: None
     app.GlobalExamDashboard._build_ui(dashboard)
     assert dashboard.owner_btn is not None
-    assert dashboard.owner_btn.kwargs["text"] == i18n.t("nav.owner")
+    assert dashboard.owner_btn.kwargs["text"] == "★"
     assert dashboard.owner_btn.args[0] is dashboard.rail_footer
 
 
@@ -423,7 +422,7 @@ def test_login_window_builds_without_a_display(monkeypatch):
     assert login.user_entry is not None
     assert login.pass_entry is not None
     assert login.key_entry is not None
-    assert login.login_btn.kwargs["text"] == "AUTHENTICATE"
+    assert login.login_btn.kwargs["text"] == i18n.t("login.authenticate")
     assert login.login_btn.kwargs["corner_radius"] == app.ui.BUTTON_RADIUS
     assert login.login_btn.kwargs["fg_color"] == app.ui.dashboard_style("light")["accent"]
     assert login.create_account_btn.kwargs["text"] == "Create account"

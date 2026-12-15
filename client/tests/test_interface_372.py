@@ -155,7 +155,7 @@ def test_left_column_holds_every_action_and_owner_panel(monkeypatch):
 
 def test_language_switch_and_controls_have_fixed_widths_across_languages(monkeypatch):
     assert app.LanguageSwitch.HALF_WIDTH == 32
-    assert app.LanguageSwitch.TOTAL_WIDTH == 72
+    assert app.LanguageSwitch.TOTAL_WIDTH == 64
     source = Path("client/app.py").read_text(encoding="utf-8")
     switch_source = source.split("class LanguageSwitch", 1)[1].split(
         "class StatusBadge", 1
@@ -251,8 +251,8 @@ def test_question_buttons_default_normal_and_fixed_widths():
     assert state.SETTINGS_DEFAULTS["questions"] == 20
     assert state.QUESTION_CHOICES == {"short": 10, "normal": 20, "all": 0}
     expected = {
-        "en": ("Short · 10 questions", "Normal · 20 questions", "Full exam"),
-        "fr": ("Court · 10 questions", "Normal · 20 questions", "Tout l'examen"),
+        "en": ("Short · 10", "Normal · 20", "Full exam"),
+        "fr": ("Court · 10", "Normal · 20", "Tout l'examen"),
     }
     for language, labels in expected.items():
         for code, label in zip(("short", "normal", "all"), labels):

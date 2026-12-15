@@ -38,6 +38,7 @@ ENTRY_FIELDS = (
     "status",
     "batch_id",
     "activity",
+    "account",
 )
 
 
@@ -192,6 +193,7 @@ def normalise_entry(raw):
         licence_state = "unknown"
     batch_id = str(raw.get("batch_id") or "").strip()
     activity = str(raw.get("activity") or "").strip()
+    account = str(raw.get("account") or "").strip()[:40]
     return {
         "finished_at": finished_at,
         "activities": activities,
@@ -207,6 +209,7 @@ def normalise_entry(raw):
         "status": status,
         "batch_id": batch_id,
         "activity": activity,
+        "account": account,
     }
 
 
@@ -393,6 +396,7 @@ def record_batch(
     licence_state="unknown",
     batch_id="",
     activity="",
+    account="",
 ):
     """Append one batch to the history and persist it atomically."""
     if finished_at is None:
@@ -421,6 +425,7 @@ def record_batch(
             "status": status,
             "batch_id": batch_id,
             "activity": activity,
+            "account": account,
         },
     )
 

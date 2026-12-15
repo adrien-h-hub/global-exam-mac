@@ -14,6 +14,8 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import types
+import webbrowser
 import zipfile
 from datetime import datetime
 from tkinter import filedialog
@@ -43,7 +45,9 @@ from .orbit import (
     i18n,
     keepalive,
     logging_setup,
+    design as design_b,
     macos as macos_module,
+    multi as multi_mode,
     notify,
     owner,
     pacing,
@@ -75,7 +79,6 @@ from .orbit.config import (
 )
 from .orbit.engine import (
     BotController,
-    browser_status_message,
     clear_engine_error,
     detect_installed_browsers,
     playwright_chromium_installed,
@@ -85,6 +88,51 @@ from .orbit.engine import (
 from .orbit.hwid import candidate_hwids
 from .orbit.macos import apply_scaling, fit_window_size, shortcut_bindings
 from .orbit.session import SessionStore
+
+# Design B layout constants, shared by every screen and by the tests.
+BG = design_b.BG
+RAIL_BG = design_b.STRIP
+CARD_BG = design_b.CARD
+INK = design_b.INK
+MUTED = design_b.MUTED
+SOFT = design_b.SOFT
+ACCENT = design_b.ACCENT
+STRIP_WIDTH = design_b.STRIP_WIDTH
+RAIL_WIDTH = design_b.RAIL_WIDTH
+SIDEBAR_WIDTH = design_b.SIDEBAR_WIDTH
+STRIP_PADDING = design_b.STRIP_PADDING
+STRIP_GAP = design_b.STRIP_GAP
+PAGE_PADDING = design_b.PAGE_PADDING
+PAGE_GAP = design_b.PAGE_GAP
+CARD_RADIUS = design_b.CARD_RADIUS
+CARD_PADDING = design_b.CARD_PADDING
+CARD_GAP = design_b.CARD_GAP
+LOGIN_CARD_WIDTH = design_b.LOGIN_CARD_WIDTH
+LOGIN_CARD_RADIUS = design_b.LOGIN_CARD_RADIUS
+CONSOLE_LEFT_WIDTH = design_b.CONSOLE_LEFT_WIDTH
+CONSOLE_RIGHT_WIDTH = design_b.CONSOLE_RIGHT_WIDTH
+CONSOLE_GAP = design_b.CONSOLE_GAP
+ACTIVITIES_ROW_WIDTH = design_b.ACTIVITIES_ROW_WIDTH
+SETTINGS_CARD_WIDTH = design_b.SETTINGS_CARD_WIDTH
+HISTORY_STAT_WIDTH = design_b.HISTORY_STAT_WIDTH
+HISTORY_CHART_WIDTH = design_b.HISTORY_CHART_WIDTH
+MULTI_CARD_WIDTH = design_b.MULTI_CARD_WIDTH
+MULTI_ROW_WIDTH = design_b.MULTI_ROW_WIDTH
+OWNER_CARD_WIDTH = design_b.OWNER_CARD_WIDTH
+OWNER_ROW_WIDTH = design_b.OWNER_ROW_WIDTH
+LANGUAGE_SWITCH_WIDTH = design_b.LANGUAGE_SWITCH_WIDTH
+LANGUAGE_HALF_WIDTH = design_b.LANGUAGE_HALF_WIDTH
+QUESTION_BUTTON_WIDTH = design_b.QUESTION_BUTTON_WIDTH
+RHYTHM_BUTTON_WIDTH = design_b.RHYTHM_BUTTON_WIDTH
+START_BUTTON_WIDTH = design_b.START_BUTTON_WIDTH
+UPDATE_CARD_WIDTH = design_b.UPDATE_CARD_WIDTH
+UPDATE_LATER_WIDTH = design_b.UPDATE_LATER_WIDTH
+UPDATE_NOW_WIDTH = design_b.UPDATE_NOW_WIDTH
+RAIL_ICONS = design_b.RAIL_ICONS
+HISTORY_CHART_BARS = design_b.HISTORY_CHART_BARS
+HISTORY_CHART_DAYS = design_b.HISTORY_CHART_DAYS
+WINDOW_WIDTH = design_b.WINDOW_WIDTH
+WINDOW_HEIGHT = design_b.WINDOW_HEIGHT
 
 # Follow the macOS appearance: CustomTkinter restyles its chrome live and the
 # badge/text palettes are re-synced by the dashboard's low-frequency watcher.
@@ -712,24 +760,23 @@ class OrbitDial(tk.Canvas):
 
 
 class LanguageSwitch(ctk.CTkFrame):
-    """The Night Orbit EN/FR switch: rounded border, amber active pill."""
+    """Design B language switch: 64 px total, two fixed 32 px halves."""
 
-    HALF_WIDTH = 32
-    TOTAL_WIDTH = 72
+    HALF_WIDTH = design_b.LANGUAGE_HALF_WIDTH
+    TOTAL_WIDTH = design_b.LANGUAGE_SWITCH_WIDTH
 
     def __init__(self, parent, command=None, appearance="light"):
-        self.appearance = ui.normalise_appearance(appearance)
+        self.appearance = "light"
         self.command = command
         self.value = "EN"
-        colors = ui.dashboard_style(self.appearance)
+        colors = ui.design_b_style()
         super().__init__(
             parent,
             corner_radius=8,
-            border_width=1,
-            fg_color="transparent",
-            border_color=colors["line"],
+            border_width=0,
+            fg_color=colors["soft"],
             width=self.TOTAL_WIDTH,
-            height=26,
+            height=30,
         )
         self.pack_propagate(False)
         self.buttons = {}
@@ -738,22 +785,17 @@ class LanguageSwitch(ctk.CTkFrame):
                 self,
                 text=code,
                 width=self.HALF_WIDTH,
-                height=20,
-                corner_radius=5,
+                height=30,
+                corner_radius=8,
                 border_width=0,
-                font=_font("mono", 7, "bold"),
+                font=_font("body", 8, "bold"),
                 command=lambda value=code: self.select(value),
             )
-            button.pack(side="left", padx=(2, 0), pady=2)
-
-            def on_key(_event, value=code):
-                self.select(value)
-                return "break"
-
+            button.pack(side="left")
             try:
                 button._canvas.configure(takefocus=True)
-                button._canvas.bind("<Return>", on_key)
-                button._canvas.bind("<space>", on_key)
+                button._canvas.bind("<Return>", lambda _e, value=code: self.select(value) or "break")
+                button._canvas.bind("<space>", lambda _e, value=code: self.select(value) or "break")
             except Exception:
                 pass
             ui.describe_widget(button, code, i18n.t("a11y.language"))
@@ -767,26 +809,26 @@ class LanguageSwitch(ctk.CTkFrame):
 
     def set(self, value):
         self.value = "FR" if str(value).upper() == "FR" else "EN"
-        colors = ui.dashboard_style(self.appearance)
+        colors = ui.design_b_style()
         for code, button in self.buttons.items():
             if code == self.value:
                 button.configure(
                     fg_color=colors["accent"],
                     hover_color=colors["accent"],
-                    text_color=colors["accent_text"],
+                    text_color="#ffffff",
                 )
             else:
                 button.configure(
-                    fg_color="transparent",
-                    hover_color=colors["soft"],
+                    fg_color=colors["soft"],
+                    hover_color=colors["line_soft"],
                     text_color=colors["muted"],
                 )
             ui.describe_widget(button, code, i18n.t("a11y.language"))
 
     def set_appearance(self, appearance):
-        self.appearance = ui.normalise_appearance(appearance)
-        colors = ui.dashboard_style(self.appearance)
-        self.configure(fg_color="transparent", border_color=colors["line"])
+        self.appearance = "light"
+        colors = ui.design_b_style()
+        self.configure(fg_color=colors["soft"])
         self.set(self.value)
 
 
@@ -1190,113 +1232,155 @@ class LoginWindow(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _build_ui(self):
-        style = ui.dashboard_style(self.appearance)
+        style = ui.design_b_style()
         try:
             self.configure(fg_color=style["bg"])
-        except tk.TclError:
+            self.geometry("960x700")
+            self.minsize(820, 620)
+        except (tk.TclError, AttributeError):
             pass
         outer = ctk.CTkFrame(self, fg_color=style["bg"], corner_radius=0)
         outer.pack(fill="both", expand=True)
 
-        _window_header(outer, style, "login.meta", self.version, self.platform_name, 34)
+        header = ctk.CTkFrame(outer, fg_color="transparent")
+        header.pack(fill="x", padx=design_b.PAGE_PADDING, pady=(18, 0))
+        brand = ctk.CTkLabel(
+            header,
+            text="Orbit AutoPilot",
+            text_color=style["text"],
+            font=_font("display", 16, "bold"),
+            anchor="w",
+        )
+        brand.pack(side="left")
+        self._login_static = [(brand, "text", None, {})]
+        try:
+            self.language_switch = LanguageSwitch(
+                header, command=self.on_language_toggle, appearance="light"
+            )
+            self.language_switch.pack(side="right")
+            self.language_switch.set("FR" if i18n.get_language() == "fr" else "EN")
+        except Exception:
+            self.language_switch = None
 
         body = ctk.CTkFrame(outer, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=34, pady=(18, 28))
+        body.pack(fill="both", expand=True)
+        body.grid_rowconfigure(0, weight=1)
+        body.grid_rowconfigure(2, weight=1)
+        body.grid_columnconfigure(0, weight=1)
 
-        left = ctk.CTkFrame(body, fg_color="transparent")
-        left.pack(side="left", fill="both", expand=True, padx=(0, 30))
-        left_body = ctk.CTkFrame(left, fg_color="transparent")
-        left_body.pack(anchor="w", expand=True)
-        _eyebrow_row(left_body, i18n.t("login.eyebrow"), style, font_size=8).pack(
-            anchor="w", pady=(0, 14)
-        )
-        ctk.CTkLabel(
-            left_body,
-            text=i18n.t("login.headline"),
-            text_color=style["text"],
-            font=_font("display", 36, "bold"),
-            justify="left",
-            anchor="w",
-        ).pack(anchor="w")
-        ctk.CTkLabel(
-            left_body,
-            text=i18n.t("login.lede"),
-            text_color=style["muted"],
-            font=_font("body", 11),
-            wraplength=290,
-            justify="left",
-            anchor="w",
-        ).pack(anchor="w", pady=(16, 0))
-        ctk.CTkLabel(
-            left,
-            text=i18n.t("login.footer_note", version=self.version).upper(),
-            text_color=style["faint"],
-            font=_font("mono", 7),
-            anchor="w",
-            justify="left",
-        ).pack(side="bottom", anchor="w")
-
-        panel = ctk.CTkFrame(
+        card = ctk.CTkFrame(
             body,
             fg_color=style["surface"],
-            border_width=1,
-            border_color=style["line"],
-            corner_radius=ui.DIALOG_RADIUS,
+            corner_radius=design_b.LOGIN_CARD_RADIUS,
+            border_width=0,
+            width=design_b.LOGIN_CARD_WIDTH,
         )
-        panel.pack(side="right", anchor="center")
-        panel_head = ctk.CTkFrame(panel, fg_color="transparent")
-        panel_head.pack(fill="x", padx=22, pady=(20, 10))
-        _eyebrow_row(panel_head, i18n.t("login.panel"), style, font_size=8).pack(
-            side="left"
-        )
+        card.grid(row=1, column=0, padx=24, pady=24, sticky="n")
+        self.card = card
+        self.login_card = card
+        form = ctk.CTkFrame(card, fg_color="transparent")
+        form.pack(fill="both", expand=True, padx=design_b.LOGIN_CARD_PADDING, pady=24)
+
+        def label(key, role="muted", size=9, bold=False, **kwargs):
+            widget = ctk.CTkLabel(
+                form,
+                text=i18n.t(key, **kwargs),
+                text_color=style[role],
+                font=_font("body", size, "bold" if bold else "normal"),
+                anchor="w",
+                justify="left",
+            )
+            self._login_static.append((widget, "text", key, kwargs))
+            return widget
+
+        title = label("login.title", role="text", size=22, bold=True)
+        title.configure(font=_font("display", 22, "bold"))
+        title.pack(anchor="w", pady=(0, 14))
+
+        def field_label(parent, key):
+            widget = ctk.CTkLabel(
+                parent,
+                text=i18n.t(key),
+                text_color=style["muted"],
+                font=_font("body", 9),
+                anchor="w",
+            )
+            widget.pack(anchor="w", pady=(0, 6))
+            self._login_static.append((widget, "text", key, {}))
+            return widget
+
+        def field_entry(parent, placeholder_key, **extra):
+            options = {
+                "height": 42,
+                "corner_radius": design_b.INPUT_RADIUS,
+                "border_width": 0,
+                "fg_color": design_b.FIELD,
+                "text_color": style["text"],
+                "placeholder_text_color": style["muted"],
+                "font": _font("body", 11),
+            }
+            options.update(extra)
+            return ctk.CTkEntry(parent, **options)
 
         saved = self.session.load() or {}
         saved_user = str(saved.get("username") or "")
         saved_key = str(saved.get("license_key") or "")
-        form = ctk.CTkFrame(panel, fg_color="transparent")
-        form.pack(fill="both", expand=True, padx=22, pady=(4, 18))
 
-        def field_label(parent, key):
-            ctk.CTkLabel(
-                parent,
-                text=i18n.t(key).upper(),
-                text_color=style["muted"],
-                font=_font("mono", 7, "bold"),
-                anchor="w",
-            ).pack(anchor="w", pady=(0, 5))
-
-        def field_style():
-            return {
-                "width": 320,
-                "height": 36,
-                "corner_radius": ui.INPUT_RADIUS,
-                "border_width": 1,
-                "border_color": style["line"],
-                "fg_color": style["rail"],
-                "text_color": style["text"],
-                "placeholder_text_color": style["faint"],
-                "font": _font("body", 11),
-            }
-
-        field_label(form, "login.field.account")
-        self.user_entry = ctk.CTkEntry(
-            form, placeholder_text=i18n.t("login.username"), **field_style()
+        field_label(form, "login.key_label")
+        self.key_entry = field_entry(form, "login.license_key")
+        self.key_entry.pack(fill="x", pady=(0, 12))
+        ui.describe_widget(
+            self.key_entry, i18n.t("login.license_key"), i18n.t("login.a11y_key")
         )
-        self.user_entry.pack(fill="x", pady=(0, 12))
+        if saved_key:
+            self.key_entry.insert(0, saved_key)
+
+        account_row = ctk.CTkFrame(form, fg_color="transparent")
+        account_row.pack(fill="x", pady=(0, 10))
+        account_row.grid_columnconfigure(0, weight=1)
+        account_row.grid_columnconfigure(1, weight=1)
+        user_box = ctk.CTkFrame(account_row, fg_color="transparent")
+        user_box.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        pass_box = ctk.CTkFrame(account_row, fg_color="transparent")
+        pass_box.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+        user_label = ctk.CTkLabel(
+            user_box,
+            text=i18n.t("login.username"),
+            text_color=style["muted"],
+            font=_font("body", 9),
+            anchor="w",
+        )
+        user_label.pack(anchor="w", pady=(0, 6))
+        self._login_static.append((user_label, "text", "login.username", {}))
+        pass_label = ctk.CTkLabel(
+            pass_box,
+            text=i18n.t("login.password"),
+            text_color=style["muted"],
+            font=_font("body", 9),
+            anchor="w",
+        )
+        pass_label.pack(anchor="w", pady=(0, 6))
+        self._login_static.append((pass_label, "text", "login.password", {}))
+
+        self.user_entry = field_entry(
+            user_box, "login.username", height=38, placeholder_text=i18n.t("login.username")
+        )
+        self.user_entry.pack(fill="x")
         ui.describe_widget(
             self.user_entry, i18n.t("login.username"), i18n.t("login.a11y_username")
         )
         if saved_user:
             self.user_entry.insert(0, saved_user)
 
-        field_label(form, "login.field.password")
-        pass_row = ctk.CTkFrame(form, fg_color="transparent")
-        pass_row.pack(fill="x", pady=(0, 12))
-        self.pass_entry = ctk.CTkEntry(
+        pass_row = ctk.CTkFrame(pass_box, fg_color="transparent")
+        pass_row.pack(fill="x")
+        self.pass_entry = field_entry(
             pass_row,
-            placeholder_text=i18n.t("login.password"),
+            "login.password",
+            height=38,
             show="*",
-            **{**field_style(), "width": 250},
+            placeholder_text=i18n.t("login.password"),
         )
         self.pass_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
         ui.describe_widget(
@@ -1305,40 +1389,30 @@ class LoginWindow(ctk.CTk):
         self.eye_btn = ctk.CTkButton(
             pass_row,
             text=i18n.t("login.show_short"),
-            width=64,
-            height=36,
-            corner_radius=ui.BUTTON_RADIUS,
-            font=_font("mono", 8, "bold"),
+            width=48,
+            height=38,
+            corner_radius=design_b.INPUT_RADIUS,
+            font=_font("body", 8, "bold"),
             command=self.toggle_password_visibility,
-            **ui.button_style("outline", self.appearance),
+            **ui.button_style("secondary", "light"),
         )
         self.eye_btn.pack(side="right")
         ui.describe_widget(
             self.eye_btn, i18n.t("login.show_password"), i18n.t("login.a11y_password")
         )
 
-        field_label(form, "login.field.key")
-        self.key_entry = ctk.CTkEntry(
-            form, placeholder_text=i18n.t("login.license_key"), **field_style()
-        )
-        self.key_entry.pack(fill="x", pady=(0, 16))
-        ui.describe_widget(
-            self.key_entry, i18n.t("login.license_key"), i18n.t("login.a11y_key")
-        )
-        if saved_key:
-            self.key_entry.insert(0, saved_key)
-
         self.login_btn = ctk.CTkButton(
             form,
             text=i18n.t("login.authenticate"),
-            width=320,
-            height=40,
-            corner_radius=ui.BUTTON_RADIUS,
-            font=_font("display", 10, "bold"),
+            width=200,
+            height=44,
+            corner_radius=design_b.BUTTON_RADIUS,
+            font=_font("body", 11, "bold"),
             command=self.verify_license,
-            **ui.button_style("primary", self.appearance),
+            **ui.button_style("primary", "light"),
         )
-        self.login_btn.pack(fill="x", pady=(0, 10))
+        self.login_btn.pack(anchor="w", pady=(8, 8))
+        self._login_static.append((self.login_btn, "text", "login.authenticate", {}))
         ui.describe_widget(
             self.login_btn, i18n.t("login.authenticate"), i18n.t("login.a11y_submit")
         )
@@ -1346,14 +1420,15 @@ class LoginWindow(ctk.CTk):
         self.create_account_btn = ctk.CTkButton(
             form,
             text=i18n.t("login.create_account"),
-            width=320,
+            width=200,
             height=36,
-            corner_radius=ui.BUTTON_RADIUS,
-            font=_font("body", 9, "bold"),
+            corner_radius=design_b.BUTTON_RADIUS,
+            font=_font("body", 10),
             command=getattr(self, "open_account_request", lambda: None),
-            **ui.button_style("outline", self.appearance),
+            **ui.button_style("ghost", "light"),
         )
-        self.create_account_btn.pack(fill="x", pady=(0, 10))
+        self.create_account_btn.pack(anchor="w")
+        self._login_static.append((self.create_account_btn, "text", "login.create_account", {}))
         ui.describe_widget(
             self.create_account_btn,
             i18n.t("login.create_account"),
@@ -1363,23 +1438,22 @@ class LoginWindow(ctk.CTk):
         self.error_lbl = ctk.CTkLabel(
             form,
             text="",
-            text_color=ui.text_color("danger", self.appearance),
+            text_color=style["danger"],
             font=_font("body", 9),
-            wraplength=310,
+            wraplength=460,
             justify="left",
             anchor="w",
         )
-        self.error_lbl.pack(fill="x")
+        self.error_lbl.pack(fill="x", pady=(8, 0))
 
         # Shown only when the server says this computer has no device slot yet.
         self.approval_frame = ctk.CTkFrame(form, fg_color="transparent")
         self.machine_code_entry = ctk.CTkEntry(
             self.approval_frame,
             height=32,
-            corner_radius=ui.INPUT_RADIUS,
-            border_width=1,
-            border_color=style["line"],
-            fg_color=style["rail"],
+            corner_radius=design_b.INPUT_RADIUS,
+            border_width=0,
+            fg_color=design_b.FIELD,
             text_color=style["text"],
             font=_font("mono", 9),
         )
@@ -1390,16 +1464,18 @@ class LoginWindow(ctk.CTk):
             text=i18n.t("login.approval_hint"),
             text_color=style["muted"],
             font=_font("body", 8),
-            wraplength=310,
+            wraplength=460,
             justify="left",
             anchor="w",
         ).pack(fill="x", pady=(0, 6))
         code_row = ctk.CTkFrame(self.approval_frame, fg_color="transparent")
         code_row.pack(fill="x")
-        self.approval_entry = ctk.CTkEntry(
+        self.approval_entry = field_entry(
             code_row,
+            "login.approval_placeholder",
+            width=190,
+            height=34,
             placeholder_text=i18n.t("login.approval_placeholder"),
-            **{**field_style(), "width": 190, "height": 34},
         )
         self.approval_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
         ui.describe_widget(
@@ -1412,10 +1488,10 @@ class LoginWindow(ctk.CTk):
             text=i18n.t("login.approval_activate"),
             width=124,
             height=34,
-            corner_radius=ui.BUTTON_RADIUS,
+            corner_radius=design_b.BUTTON_RADIUS,
             font=_font("body", 8, "bold"),
             command=self.activate_device,
-            **ui.button_style("primary", self.appearance),
+            **ui.button_style("primary", "light"),
         )
         self.approval_btn.pack(side="right")
         ui.describe_widget(
@@ -1431,23 +1507,56 @@ class LoginWindow(ctk.CTk):
             text="",
             text_color=style["muted"],
             font=_font("body", 8),
-            wraplength=310,
+            wraplength=460,
             justify="left",
             anchor="w",
         )
         self.renew_btn = ctk.CTkButton(
             self.renew_frame,
             text=i18n.t("renew.button"),
-            width=320,
+            width=280,
             height=36,
-            corner_radius=ui.BUTTON_RADIUS,
+            corner_radius=design_b.BUTTON_RADIUS,
             font=_font("body", 9, "bold"),
-            command=self.open_renew_url,
-            **ui.button_style("primary", self.appearance),
+            command=lambda: self.open_renew_url(),
+            **ui.button_style("primary", "light"),
         )
         ui.describe_widget(
             self.renew_btn, i18n.t("renew.button"), i18n.t("renew.a11y")
         )
+
+    def on_language_toggle(self, value):
+        choice = "fr" if str(value).upper() == "FR" else "en"
+        i18n.set_language(choice)
+        for widget, option, key, kwargs in getattr(self, "_login_static", []):
+            try:
+                if key is None:
+                    continue
+                widget.configure(**{option: i18n.t(key, **kwargs)})
+            except (tk.TclError, AttributeError):
+                continue
+        for attr, key in (
+            ("login_btn", "login.authenticate"),
+            ("create_account_btn", "login.create_account"),
+        ):
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                try:
+                    widget.configure(text=i18n.t(key))
+                except (tk.TclError, AttributeError):
+                    pass
+        try:
+            self.key_entry.configure(placeholder_text=i18n.t("login.license_key"))
+            self.user_entry.configure(placeholder_text=i18n.t("login.username"))
+            self.pass_entry.configure(placeholder_text=i18n.t("login.password"))
+        except (tk.TclError, AttributeError):
+            pass
+        try:
+            settings = orbit_state.load_settings(config.SETTINGS_PATH)
+            settings["language"] = choice
+            orbit_state.save_settings(config.SETTINGS_PATH, settings)
+        except Exception:
+            pass
 
     def _show_error(self, text, role="danger"):
         self.error_lbl.configure(
@@ -2634,43 +2743,43 @@ class GlobalExamDashboard(ctk.CTk):
         )
 
         self.btn_frame = ctk.CTkFrame(self.action_area, fg_color="transparent")
-        self.btn_frame.grid_columnconfigure(0, weight=3)
-        self.btn_frame.grid_columnconfigure(1, weight=2)
-        self.start_btn = self._static(
-            self._button(
-                self.btn_frame,
-                role="accent",
-                text="",
-                height=38,
-                corner_radius=ui.BUTTON_RADIUS,
-                font=_font("display", 10, "bold"),
-                command=self.start_bot,
-            ),
-            "start",
-        )
-        self.start_btn.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-        self.stop_btn = self._static(
-            self._button(
-                self.btn_frame,
-                role="outline",
-                text="",
-                height=38,
-                corner_radius=ui.BUTTON_RADIUS,
-                font=_font("display", 10, "bold"),
-                command=self.stop_bot,
-            ),
-            "pause",
-        )
-        self.stop_btn.grid(row=0, column=1, sticky="ew")
-        self.btn_frame.pack(fill="x")
-        ui.describe_widget(self.start_btn, self._tr("a11y.start"), self._tr("a11y.start"))
-        ui.describe_widget(self.stop_btn, self._tr("a11y.pause"), self._tr("a11y.pause"))
+        if getattr(self, "start_btn", None) is None:
+            self.btn_frame.grid_columnconfigure(0, weight=3)
+            self.btn_frame.grid_columnconfigure(1, weight=2)
+            self.start_btn = self._static(
+                self._button(
+                    self.btn_frame,
+                    role="neutral",
+                    text="",
+                    width=design_b.START_BUTTON_WIDTH,
+                    height=42,
+                    corner_radius=design_b.BUTTON_RADIUS,
+                    font=_font("body", 10, "bold"),
+                    command=lambda: self.start_bot(),
+                ),
+                "start",
+            )
+            self.start_btn.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+            self.stop_btn = self._static(
+                self._button(
+                    self.btn_frame,
+                    role="outline",
+                    text="",
+                    height=42,
+                    corner_radius=design_b.BUTTON_RADIUS,
+                    font=_font("body", 10, "bold"),
+                    command=lambda: self.stop_bot(),
+                ),
+                "pause",
+            )
+            self.stop_btn.grid(row=0, column=1, sticky="ew")
+            self.btn_frame.pack(fill="x")
+            ui.describe_widget(self.start_btn, self._tr("a11y.start"), self._tr("a11y.start"))
+            ui.describe_widget(self.stop_btn, self._tr("a11y.pause"), self._tr("a11y.pause"))
 
     def _build_ui(self):
         self._themed_buttons = []
         self._tool_buttons = []
-        self.QUESTION_BUTTON_WIDTH = 168
-        self.CUSTOM_LINK_WIDTH = 124
         self._appearance_frames = []
         self._appearance_labels = []
         self._appearance_lines = []
@@ -2680,260 +2789,165 @@ class GlobalExamDashboard(ctk.CTk):
         self._appearance_switches = []
         self._appearance_bars = []
         self._appearance_textboxes = []
-        colors = ui.dashboard_style(self.appearance)
+        self.QUESTION_BUTTON_WIDTH = design_b.QUESTION_BUTTON_WIDTH
+        self.CUSTOM_LINK_WIDTH = 124
+        self.appearance = "light"
+        colors = ui.design_b_style()
+        self._design_colors = colors
         self.configure(fg_color=colors["bg"])
+        self._full_size = (design_b.WINDOW_WIDTH, design_b.WINDOW_HEIGHT)
+        self.pages = {}
+        self.current_page = "console"
+        multi_state = multi_mode.load_state()
+        self._multi_enabled = bool(multi_state.get("enabled"))
+        self._multi_account2_connected = bool(multi_state.get("account_2_connected"))
+        self._multi_bot = None
+        self._multi_thread = None
+        self._multi_launch_result = None
+        self._multi_missing_browser = ""
+        history_loader = getattr(self, "_history_entries", None)
+        history_rows = (
+            history_loader()
+            if callable(history_loader)
+            else history.load_entries(config.HISTORY_PATH)
+        )
+        self._history_series = history.daily_series(
+            history_rows, design_b.HISTORY_CHART_DAYS
+        )
+        self.history_chart_bars = []
+        self.history_chart_score_points = []
+        self.history_chart_score_line = None
+        self.history_bars = []
+        self.history_score_line = None
 
-        def section_label(parent, key, role="faint"):
+        def kicker(parent, key, **kwargs):
             label = self._static(
                 ctk.CTkLabel(
                     parent,
                     text="",
-                    text_color=colors[role],
+                    text_color=colors["muted"],
                     font=_font("mono", 8, "bold"),
                     anchor="w",
                     height=14,
                 ),
                 key,
+                **kwargs,
             )
-            self._appearance_labels.append((label, role))
+            self._appearance_labels.append((label, "muted"))
             return label
 
-        # -- left rail: brand, workspace nav, sensors, licence ------------
+        def card_frame(parent, width=None, radius=design_b.CARD_RADIUS):
+            options = {
+                "fg_color": colors["surface"],
+                "corner_radius": radius,
+                "border_width": 0,
+            }
+            if width is not None:
+                options["width"] = width
+            frame = ctk.CTkFrame(parent, **options)
+            self._appearance_frames.append((frame, "surface", None))
+            return frame
+
+        def page_inner(name):
+            page = ctk.CTkFrame(self.page_scroll, fg_color=colors["bg"], corner_radius=0)
+            self.pages[name] = page
+            inner = ctk.CTkFrame(page, fg_color="transparent")
+            inner.pack(fill="x", padx=design_b.PAGE_PADDING, pady=(14, 24))
+            return page, inner
+
+        # -- 64 px icon strip ------------------------------------------------
         self.rail_frame = ctk.CTkFrame(
-            self, fg_color=colors["rail"], corner_radius=0, width=204
+            self,
+            fg_color=colors["rail"],
+            corner_radius=0,
+            width=design_b.STRIP_WIDTH,
         )
         self.rail_frame.pack(side="left", fill="y")
         self.rail_frame.pack_propagate(False)
         self._appearance_frames.append((self.rail_frame, "rail", None))
-        rail = self.rail_frame
+        self.rail_logo = ctk.CTkLabel(
+            self.rail_frame,
+            text=design_b.RAIL_ICONS["logo"],
+            text_color=design_b.STRIP_ORANGE,
+            font=_font("display", 22, "bold"),
+            width=36,
+            height=36,
+        )
+        self.rail_logo.pack(pady=(design_b.STRIP_PADDING, design_b.STRIP_GAP))
+        self.rail_icons = dict(design_b.RAIL_ICONS)
+        self.nav_buttons = {}
+        def go(page):
+            handler = getattr(self, "show_page", None)
+            if callable(handler):
+                handler(page)
 
-        brand = ctk.CTkFrame(rail, fg_color="transparent")
-        brand.pack(fill="x", padx=16, pady=(20, 0))
-        self.brand_mark = BrandMark(brand, 34, colors["rail"])
-        self.brand_mark.pack(side="left", padx=(0, 10))
-        wordmark = _wordmark(brand, colors, stacked=True, size=13)
-        wordmark.pack(side="left")
-        self.wordmark_lbl = wordmark.primary_label
-        self.wordmark_accent_lbl = wordmark.accent_label
-        self._appearance_labels.append((self.wordmark_lbl, "text"))
-        self._appearance_labels.append((self.wordmark_accent_lbl, "accent"))
-        ui.describe_widget(self.wordmark_lbl, "Orbit AutoPilot", "Application title")
-
-        self.nav_frame = ctk.CTkFrame(rail, fg_color="transparent")
-        self.nav_frame.pack(fill="x", padx=12, pady=(24, 0))
-        nav_title = self._static(
-            ctk.CTkLabel(
-                self.nav_frame,
-                text="",
-                text_color=colors["faint"],
-                font=_font("mono", 7, "bold"),
-                anchor="w",
-                height=14,
-            ),
-            "nav.workspace",
-        )
-        nav_title.pack(fill="x", padx=8, pady=(0, 8))
-        self._appearance_labels.append((nav_title, "faint"))
-        active_nav = ctk.CTkFrame(
-            self.nav_frame,
-            fg_color=colors["nav_active"],
-            corner_radius=ui.NAV_RADIUS,
-            height=34,
-        )
-        active_nav.pack(fill="x", pady=(0, 3))
-        active_nav.pack_propagate(False)
-        self._appearance_frames.append((active_nav, "nav_active", None))
-        active_dot = _dot(active_nav, colors["accent"], 6)
-        active_dot.pack(side="left", padx=(12, 9))
-        self._appearance_frames.append((active_dot, "accent", None))
-        console_lbl = self._static(
-            ctk.CTkLabel(
-                active_nav,
-                text="",
-                text_color=colors["text"],
-                font=_font("body", 10, "bold"),
-                anchor="w",
-                height=18,
-            ),
-            "nav.console",
-        )
-        console_lbl.pack(side="left")
-        self._appearance_labels.append((console_lbl, "text"))
-
-        self.activities_btn = self._tool_button(
-            rail,
-            "nav.activities",
-            self.open_history,
-            role="ghost",
-            height=34,
-            corner_radius=ui.NAV_RADIUS,
-            font_role="body",
-            font_size=10,
-            anchor="w",
-        )
-        self.activities_btn.pack(fill="x", padx=12, pady=(0, 3))
-        self.settings_btn = self._tool_button(
-            rail,
-            "nav.settings",
-            self.open_preferences,
-            role="ghost",
-            height=34,
-            corner_radius=ui.NAV_RADIUS,
-            font_role="body",
-            font_size=10,
-            anchor="w",
-        )
-        self.settings_btn.pack(fill="x", padx=12, pady=(0, 3))
-
-        sensors = ctk.CTkFrame(rail, fg_color="transparent")
-        sensors.pack(fill="x", padx=16, pady=(20, 0))
-        status_title_lbl = self._static(
-            ctk.CTkLabel(
-                sensors,
-                text="",
-                text_color=colors["faint"],
-                font=_font("mono", 7, "bold"),
-                anchor="w",
-                height=14,
-            ),
-            "status.systems",
-        )
-        status_title_lbl.pack(fill="x", padx=4, pady=(0, 7))
-        self._appearance_labels.append((status_title_lbl, "faint"))
-        self.badges = {}
-        self._sensor_keys = {
-            "DB": "sensor.db",
-            "LIC": "sensor.lic",
-            "NET": "sensor.net",
-            "ENG": "sensor.eng",
-        }
-        for name, key in self._sensor_keys.items():
-            badge = StatusBadge(
-                sensors, name, self.appearance, label=self._tr(key)
+        for page_name in design_b.RAIL_PAGES:
+            label_key = design_b.RAIL_LABEL_KEYS[page_name]
+            button = ctk.CTkButton(
+                self.rail_frame,
+                text=self.rail_icons[page_name],
+                width=36,
+                height=36,
+                corner_radius=10,
+                fg_color="transparent",
+                hover_color="#1d2c38",
+                text_color=design_b.STRIP_MUTED,
+                border_width=0,
+                font=_font("body", 17, "bold"),
+                command=lambda value=page_name: go(value),
             )
-            badge.pack(side="top", fill="x", pady=2)
-            self.badges[name] = badge
-        self.badges["DB"].set(
-            "ok" if self.db_status else "error", "OK" if self.db_status else "DOWN"
-        )
-        self.badges["LIC"].set("ok", "OK")
-        self.badges["NET"].set("idle", "-")
-        self.badges["ENG"].set("idle", "IDLE")
+            button.pack(pady=(0, design_b.STRIP_GAP))
+            ui.describe_widget(button, self._tr(label_key), self._tr(label_key))
+            self.nav_buttons[page_name] = button
+            self._appearance_labels.append((button, "nav"))
+        self.console_btn = self.nav_buttons["console"]
+        self.activities_btn = self.nav_buttons["activities"]
+        self.settings_btn = self.nav_buttons["settings"]
+        self.history_btn = self.nav_buttons["history"]
+        self.multi_btn = self.nav_buttons["multi"]
 
-        rail_footer = ctk.CTkFrame(rail, fg_color="transparent")
-        self.rail_footer = rail_footer
-        rail_footer.pack(side="bottom", fill="x", padx=16, pady=(0, 16))
-        footer_line = ctk.CTkFrame(
-            rail_footer, height=1, corner_radius=0, fg_color=colors["line"]
-        )
-        footer_line.pack(fill="x", pady=(0, 12))
-        self._appearance_lines.append(footer_line)
+        self.rail_footer = ctk.CTkFrame(self.rail_frame, fg_color="transparent")
+        self.rail_footer.pack(side="bottom", fill="x", pady=(0, design_b.STRIP_PADDING))
         self.owner_btn = None
         if plans.is_owner(getattr(self, "license_data", {})):
-            self.owner_btn = self._tool_button(
-                rail_footer,
-                "nav.owner",
-                self.open_owner_panel,
-                role="ghost",
-                height=32,
-                corner_radius=ui.NAV_RADIUS,
-                font_role="body",
-                font_size=9,
-                anchor="w",
+            self.owner_btn = ctk.CTkButton(
+                self.rail_footer,
+                text=design_b.RAIL_ICONS["owner"],
+                width=36,
+                height=36,
+                corner_radius=10,
+                fg_color="transparent",
+                hover_color="#1d2c38",
+                text_color=design_b.STRIP_ORANGE,
+                border_width=0,
+                font=_font("body", 17, "bold"),
+                command=lambda: getattr(self, "open_owner_panel")(),
             )
-            self.owner_btn.pack(fill="x", pady=(0, 10))
-        licence_title_row = ctk.CTkFrame(rail_footer, fg_color="transparent")
-        licence_title_row.pack(fill="x")
-        licence_dot = _dot(licence_title_row, colors["ok"], 5)
-        licence_dot.pack(side="left", padx=(0, 6))
-        self._appearance_frames.append((licence_dot, "ok", None))
-        licence_title = self._static(
-            ctk.CTkLabel(
-                licence_title_row,
-                text="",
-                text_color=colors["ok"],
-                font=_font("body", 9, "bold"),
-                anchor="w",
-                height=14,
-            ),
-            "licence.active",
-        )
-        licence_title.pack(side="left")
-        self._appearance_labels.append((licence_title, "ok"))
-        self.email_lbl = ctk.CTkLabel(
-            rail_footer,
-            text=self._short_licence(),
-            text_color=colors["text"],
-            font=_font("body", 9),
-            anchor="w",
-            justify="left",
-            wraplength=172,
-            height=16,
-        )
-        self.email_lbl.pack(fill="x", pady=(4, 2))
-        self._appearance_labels.append((self.email_lbl, "text"))
-        self.licence_plan_lbl = ctk.CTkLabel(
-            rail_footer,
-            text="",
-            text_color=colors["muted"],
-            font=_font("body", 8),
-            anchor="w",
-            justify="left",
-            wraplength=172,
-            height=14,
-        )
-        self.licence_plan_lbl.pack(fill="x", pady=(0, 2))
-        self._appearance_labels.append((self.licence_plan_lbl, "muted"))
-        refresh_plan = getattr(self, "_refresh_licence_plan", None)
-        if callable(refresh_plan):
-            refresh_plan()
-        meta_row = ctk.CTkFrame(rail_footer, fg_color="transparent")
-        meta_row.pack(fill="x")
-        licence_square = _dot(meta_row, colors["faint"], 4)
-        licence_square.pack(side="left", padx=(0, 6))
-        self._appearance_frames.append((licence_square, "faint", None))
-        self.licence_meta_lbl = ctk.CTkLabel(
-            meta_row,
-            text=self._tr(
-                "licence.meta", version=self.version, platform=self.platform_name
-            ).upper(),
-            text_color=colors["faint"],
-            font=_font("mono", 7),
-            anchor="w",
-            justify="left",
-            wraplength=160,
-            height=12,
-        )
-        self.licence_meta_lbl.pack(side="left", fill="x", expand=True)
-        self._appearance_labels.append((self.licence_meta_lbl, "faint"))
-        lang_line = ctk.CTkFrame(
-            rail_footer, height=1, corner_radius=0, fg_color=colors["line"]
-        )
-        lang_line.pack(fill="x", pady=(12, 10))
-        self._appearance_lines.append(lang_line)
-        # -- main column: top bar, hero, questions, plan, progress, log --
+            self.owner_btn.pack(pady=(0, design_b.STRIP_GAP))
+            ui.describe_widget(
+                self.owner_btn,
+                self._tr("nav.owner"),
+                self._tr("nav.owner"),
+            )
+
+        # -- main column and shared header ----------------------------------
         self.main_frame = ctk.CTkFrame(self, fg_color=colors["bg"], corner_radius=0)
         self.main_frame.pack(side="left", fill="both", expand=True)
         self._appearance_frames.append((self.main_frame, "bg", None))
-
-        self.header_frame = ctk.CTkFrame(
-            self.main_frame, fg_color=colors["bg"], corner_radius=0
-        )
-        self.header_frame.pack(fill="x", padx=28, pady=(12, 0))
+        self.header_frame = ctk.CTkFrame(self.main_frame, fg_color=colors["bg"], corner_radius=0)
+        self.header_frame.pack(fill="x", padx=design_b.PAGE_PADDING, pady=(20, 0))
         self._appearance_frames.append((self.header_frame, "bg", None))
-        self.breadcrumb_lbl = self._static(
-            ctk.CTkLabel(
-                self.header_frame,
-                text="",
-                text_color=colors["sky"],
-                font=_font("mono", 8, "bold"),
-                anchor="w",
-                height=16,
-            ),
-            "nav.console",
+        self.page_title_lbl = ctk.CTkLabel(
+            self.header_frame,
+            text="",
+            text_color=colors["text"],
+            font=_font("display", 22, "bold"),
+            anchor="w",
+            height=34,
         )
-        self.breadcrumb_lbl.pack(side="left", pady=(4, 0))
-        self._appearance_labels.append((self.breadcrumb_lbl, "sky"))
+        self.page_title_lbl.pack(side="left")
+        self._appearance_labels.append((self.page_title_lbl, "text"))
+        self.breadcrumb_lbl = self.page_title_lbl
         self.tools_row = ctk.CTkFrame(self.header_frame, fg_color="transparent")
         self.tools_row.pack(side="right")
         self.update_btn = self._button(
@@ -2941,28 +2955,35 @@ class GlobalExamDashboard(ctk.CTk):
             role="outline",
             text="",
             width=self._update_button_width(),
-            height=28,
-            corner_radius=ui.NAV_RADIUS,
+            height=34,
+            corner_radius=8,
             font=_font("body", 9),
             command=self.on_update_press,
         )
         self.update_btn.pack(side="right", padx=(8, 0))
         self.language_switch = LanguageSwitch(
-            self.tools_row, command=self.on_language_toggle, appearance=self.appearance
+            self.tools_row, command=self.on_language_toggle, appearance="light"
         )
         self.language_switch.pack(side="right")
         self.language_switch.set("FR" if i18n.get_language() == "fr" else "EN")
 
-        # Renewal banner: shown when 5 days or less remain, or when expired.
-        self.renew_frame = ctk.CTkFrame(
+        self.page_scroll = ctk.CTkScrollableFrame(
             self.main_frame,
-            fg_color=colors["surface_2"],
-            border_width=1,
-            border_color=colors["line"],
-            corner_radius=ui.CARD_RADIUS,
+            fg_color=colors["bg"],
+            corner_radius=0,
+            scrollbar_button_color=colors["line"],
+            scrollbar_button_hover_color=colors["border_strong"],
         )
+        self.page_scroll.pack(fill="both", expand=True)
+
+        # ==================================================================
+        # 2 -- CONSOLE
+        # ==================================================================
+        self.console_page, console_inner = page_inner("console")
+        self.console_inner = console_inner
+        self.renew_frame = card_frame(console_inner, width=design_b.CONSOLE_LEFT_WIDTH)
         renew_row = ctk.CTkFrame(self.renew_frame, fg_color="transparent")
-        renew_row.pack(fill="x", padx=16, pady=10)
+        renew_row.pack(fill="x", padx=18, pady=12)
         self.renew_lbl = ctk.CTkLabel(
             renew_row,
             text="",
@@ -2970,29 +2991,26 @@ class GlobalExamDashboard(ctk.CTk):
             font=_font("body", 10, "bold"),
             anchor="w",
             justify="left",
-            wraplength=430,
+            wraplength=380,
         )
         self.renew_lbl.pack(side="left", fill="x", expand=True)
-        self.renew_btn = self._button(
-            renew_row,
-            role="primary",
-            text="",
-            width=120,
-            height=30,
-            corner_radius=ui.BUTTON_RADIUS,
-            font=_font("body", 9, "bold"),
-            command=self.open_renew_url,
+        self.renew_btn = self._static(
+            self._button(
+                renew_row,
+                role="primary",
+                text="",
+                width=120,
+                height=32,
+                corner_radius=design_b.BUTTON_RADIUS,
+                font=_font("body", 9, "bold"),
+                command=self.open_renew_url,
+            ),
+            "renew.button",
         )
-        self._static(self.renew_btn, "renew.button")
         ui.describe_widget(
             self.renew_btn, self._tr("renew.button"), self._tr("renew.a11y")
         )
-
-        # The updater gets its own quiet progress line under the top bar. It
-        # stays hidden until a download starts.
-        self.update_panel = ctk.CTkFrame(
-            self.main_frame, fg_color="transparent", corner_radius=0
-        )
+        self.update_panel = ctk.CTkFrame(console_inner, fg_color="transparent", corner_radius=0)
         self.update_note = ctk.CTkLabel(
             self.update_panel,
             text="",
@@ -3002,187 +3020,76 @@ class GlobalExamDashboard(ctk.CTk):
             justify="left",
         )
         self.update_note.pack(fill="x")
-        self._appearance_labels.append((self.update_note, "accent"))
         self.update_bar = SegmentBar(
-            self.update_panel, segments=10, height=4, appearance=self.appearance, gap=0
+            self.update_panel, segments=10, height=4, appearance="light", gap=0
         )
         self.update_bar.set(0.0)
         self.update_bar.pack(fill="x", pady=(4, 0))
         self._appearance_bars.append(self.update_bar)
 
-        # -- hero: editorial status + orbit dial -------------------------
-        self.hero_frame = ctk.CTkFrame(
-            self.main_frame, fg_color="transparent", corner_radius=0
-        )
-        self.hero_frame.pack(fill="x", padx=28, pady=(8, 0))
-        self.hero_copy = ctk.CTkFrame(self.hero_frame, fg_color="transparent")
-        self.status_row = ctk.CTkFrame(self.hero_copy, fg_color="transparent")
-        self.status_row.pack(fill="x")
-        self.status_dot = _dot(self.status_row, colors["accent"], 6)
-        self.status_dot.pack(side="left", padx=(0, 8))
-        installed = detect_installed_browsers()
-        chromium_ready = playwright_chromium_installed()
-        initial_status = browser_status_message(installed, chromium_ready)
-        self.status_lbl = ctk.CTkLabel(
-            self.status_row,
-            text=f"{self._tr('status.prefix')} {initial_status}".upper(),
-            text_color=colors["ok"],
-            font=_font("mono", 8, "bold"),
-            wraplength=520,
-            justify="left",
-            anchor="w",
-            height=16,
-        )
-        self.status_lbl.pack(side="left", fill="x", expand=True)
-        ui.describe_widget(self.status_lbl, self._tr("status.prefix"), initial_status)
-        self.headline_lbl = ctk.CTkLabel(
-            self.hero_copy,
-            text=self._tr("hero.headline.idle"),
-            text_color=colors["text"],
-            font=_font("display", 30, "bold"),
-            wraplength=500,
-            justify="left",
-            anchor="w",
-        )
-        self.headline_lbl.pack(fill="x", pady=(6, 0))
-        self._appearance_labels.append((self.headline_lbl, "text"))
-        self.hero_lede_lbl = self._static(
-            ctk.CTkLabel(
-                self.hero_copy,
-                text="",
-                text_color=colors["muted"],
-                font=_font("body", 10),
-                wraplength=500,
-                justify="left",
-                anchor="w",
-                height=18,
-            ),
-            "hero.lede",
-        )
-        self.hero_lede_lbl.pack(anchor="w", pady=(8, 0))
-        self._appearance_labels.append((self.hero_lede_lbl, "muted"))
+        self.hero_frame = ctk.CTkFrame(console_inner, fg_color="transparent")
+        self.hero_frame.pack(fill="x")
+        self.console_content = self.hero_frame
 
-        hero_meta = ctk.CTkFrame(self.hero_copy, fg_color="transparent")
-        hero_meta.pack(fill="x", pady=(12, 0))
+        console_row = ctk.CTkFrame(self.hero_frame, fg_color="transparent")
+        console_row.pack(fill="x", anchor="w")
+        console_row.grid_columnconfigure(0, minsize=design_b.CONSOLE_LEFT_WIDTH)
+        console_row.grid_columnconfigure(1, minsize=design_b.CONSOLE_RIGHT_WIDTH)
 
-        def meta_item(label_key, value_text):
-            group = ctk.CTkFrame(hero_meta, fg_color="transparent")
-            group.pack(side="left", padx=(0, 16))
-            label = self._static(
-                ctk.CTkLabel(
-                    group,
-                    text="",
-                    text_color=colors["faint"],
-                    font=_font("mono", 7),
-                    height=12,
-                ),
-                label_key,
-            )
-            label.pack(side="left", padx=(0, 5))
-            self._appearance_labels.append((label, "faint"))
-            value = ctk.CTkLabel(
-                group,
-                text=value_text,
-                text_color=colors["text"],
-                font=_font("mono", 7, "bold"),
-                height=12,
-            )
-            value.pack(side="left")
-            self._appearance_labels.append((value, "text"))
-            return value
-
-        today_text = datetime.now().strftime("%a %d %b").upper()
-        if installed:
-            browser_text = str(getattr(installed[0], "name", installed[0])).upper()
-        elif chromium_ready:
-            browser_text = "CHROMIUM"
-        else:
-            browser_text = self._tr("hero.browser.auto").upper()
-        self.today_meta_lbl = meta_item("hero.meta.today", today_text)
-        self.browser_meta_lbl = meta_item("hero.meta.browser", browser_text)
-
-        self.hero_dial = OrbitDial(
-            self.hero_frame,
-            size=152,
-            appearance=self.appearance,
-            variant="dashboard",
-            background=colors["bg"],
+        self.questions_frame = card_frame(
+            console_row, width=design_b.CONSOLE_LEFT_WIDTH
         )
-        self.hero_dial.pack(side="right", padx=(14, 2), pady=(4, 0))
-        self.hero_copy.pack(side="left", fill="both", expand=True)
-        self.hero_frame.bind("<Configure>", self._fit_hero_wraps)
-
-        # -- question length card: variant A, three fixed choices --------
-        self.questions_frame = ctk.CTkFrame(
-            self.main_frame,
-            fg_color=colors["surface"],
-            border_width=1,
-            border_color=colors["line"],
-            corner_radius=ui.CARD_RADIUS,
-        )
-        self.questions_frame.pack(fill="x", padx=28, pady=(10, 0))
-        self._appearance_frames.append((self.questions_frame, "surface", "line"))
+        self.questions_frame.grid(row=0, column=0, sticky="nw")
         q_inner = ctk.CTkFrame(self.questions_frame, fg_color="transparent")
-        q_inner.pack(fill="x", padx=20, pady=(10, 12))
-        q_head = ctk.CTkFrame(q_inner, fg_color="transparent")
-        q_head.pack(fill="x")
+        q_inner.pack(fill="both", expand=True, padx=20, pady=20)
+        kicker(q_inner, "questions.kicker").pack(anchor="w")
         q_title = self._static(
             ctk.CTkLabel(
-                q_head,
+                q_inner,
                 text="",
-                text_color=colors["muted"],
-                font=_font("body", 9),
+                text_color=colors["text"],
+                font=_font("display", 21, "bold"),
                 anchor="w",
-                height=14,
+                height=28,
             ),
-            "questions.label",
+            "questions.heading",
         )
-        q_title.pack(side="left")
-        self._appearance_labels.append((q_title, "muted"))
-        q_hint = self._static(
-            ctk.CTkLabel(
-                q_head,
-                text="",
-                text_color=colors["faint"],
-                font=_font("mono", 7),
-                anchor="e",
-                height=12,
-            ),
-            "questions.hint",
+        q_title.pack(anchor="w", pady=(4, 14))
+        self._appearance_labels.append((q_title, "text"))
+        q_track = ctk.CTkFrame(
+            q_inner, fg_color=colors["soft"], corner_radius=10
         )
-        q_hint.pack(side="right")
-        self._appearance_labels.append((q_hint, "faint"))
-        q_row = ctk.CTkFrame(q_inner, fg_color="transparent")
-        q_row.pack(fill="x", pady=(8, 0))
+        q_track.pack(anchor="w", pady=(0, 10))
+        q_row = ctk.CTkFrame(q_track, fg_color="transparent")
+        q_row.pack(padx=4, pady=4)
         self.question_buttons = {}
-        for code in ("short", "normal", "all"):
+        for index, code in enumerate(("short", "normal", "all")):
             button = self._button(
                 q_row,
                 role="outline",
                 text="",
-                width=self.QUESTION_BUTTON_WIDTH,
-                height=32,
-                corner_radius=ui.BUTTON_RADIUS,
+                width=design_b.QUESTION_BUTTON_WIDTH,
+                height=38,
+                corner_radius=8,
                 font=_font("body", 9, "bold"),
-                command=lambda value=orbit_state.QUESTION_CHOICES[code]: self.on_questions_change(
-                    value
-                ),
+                command=lambda value=orbit_state.QUESTION_CHOICES[code]: self.on_questions_change(value),
             )
             self._static(button, "questions." + code)
-            button.pack(side="left", padx=(0, 8))
+            button.pack(side="left", padx=(0, 6 if index < 2 else 0))
             self.question_buttons[code] = button
+            self._appearance_labels.append((button, "button"))
         self.question_custom_btn = self._tool_button(
-            q_row,
+            q_inner,
             "questions.other",
             self.toggle_custom_questions,
             role="ghost",
             height=30,
-            corner_radius=ui.NAV_RADIUS,
+            corner_radius=8,
             font_role="body",
             font_size=9,
         )
         self.question_custom_btn.configure(width=self.CUSTOM_LINK_WIDTH)
-        self.question_custom_btn.pack(side="right")
+        self.question_custom_btn.pack(anchor="w")
         self.question_custom_row = ctk.CTkFrame(q_inner, fg_color="transparent")
         self.question_custom_lbl = self._static(
             ctk.CTkLabel(
@@ -3196,30 +3103,30 @@ class GlobalExamDashboard(ctk.CTk):
             "questions.custom_label",
         )
         self.question_custom_lbl.pack(side="left", padx=(0, 8))
-        self._appearance_labels.append((self.question_custom_lbl, "muted"))
         self.question_custom_entry = ctk.CTkEntry(
             self.question_custom_row,
             width=88,
             height=30,
-            corner_radius=ui.INPUT_RADIUS,
-            border_width=1,
-            border_color=colors["line"],
-            fg_color=colors["bg"],
+            corner_radius=10,
+            border_width=0,
+            fg_color=design_b.FIELD,
             text_color=colors["text"],
             font=_font("mono", 9),
         )
         self.question_custom_entry.pack(side="left")
-        self.question_custom_ok = self._button(
-            self.question_custom_row,
-            role="primary",
-            text="",
-            width=56,
-            height=30,
-            corner_radius=ui.BUTTON_RADIUS,
-            font=_font("body", 9, "bold"),
-            command=self.save_custom_questions,
+        self.question_custom_ok = self._static(
+            self._button(
+                self.question_custom_row,
+                role="primary",
+                text="",
+                width=56,
+                height=30,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: self.save_custom_questions(),
+            ),
+            "questions.custom_ok",
         )
-        self._static(self.question_custom_ok, "questions.custom_ok")
         self.question_custom_ok.pack(side="left", padx=(8, 0))
         self.question_custom_msg = ctk.CTkLabel(
             self.question_custom_row,
@@ -3231,22 +3138,515 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.question_custom_msg.pack(side="left", padx=(8, 0))
 
-        # -- plan card: next batch, sliders, auto-chain and actions ------
-        self.plan_frame = ctk.CTkFrame(
-            self.main_frame,
-            fg_color=colors["surface"],
-            border_width=1,
-            border_color=colors["line"],
-            corner_radius=ui.CARD_RADIUS,
+        eta = ctk.CTkFrame(q_inner, fg_color="transparent")
+        eta.pack(anchor="w", pady=(10, 0))
+        eta_label = self._static(
+            ctk.CTkLabel(
+                eta,
+                text="",
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                height=16,
+            ),
+            "eta.short",
         )
-        self.plan_frame.pack(fill="x", padx=28, pady=(10, 0))
-        self._appearance_frames.append((self.plan_frame, "surface", "line"))
-        plan_inner = ctk.CTkFrame(self.plan_frame, fg_color="transparent")
-        plan_inner.pack(fill="x", padx=20, pady=(12, 12))
+        eta_label.pack(side="left", padx=(0, 6))
+        self.est_val_lbl = ctk.CTkLabel(
+            eta,
+            text="",
+            text_color=colors["text"],
+            font=_font("mono", 9, "bold"),
+            height=16,
+        )
+        self.est_val_lbl.pack(side="left")
 
+        start_row = ctk.CTkFrame(q_inner, fg_color="transparent")
+        start_row.pack(fill="x", pady=(14, 0))
+        self.start_btn = self._static(
+            self._button(
+                start_row,
+                role="neutral",
+                text="",
+                width=design_b.START_BUTTON_WIDTH,
+                height=44,
+                corner_radius=design_b.BUTTON_RADIUS,
+                font=_font("body", 11, "bold"),
+                command=lambda: self.start_bot(),
+            ),
+            "start",
+        )
+        self.start_btn.pack(side="left")
+        self.next_slot = ctk.CTkFrame(q_inner, fg_color="transparent")
+        self.next_slot.pack(fill="x", pady=(12, 0))
+        self.action_area = ctk.CTkFrame(q_inner, fg_color="transparent")
+        self.action_area.pack(fill="x", pady=(6, 0))
+        self._build_next_step_card(colors)
+
+        # Right column: État and Licence cards, 340 px wide.
+        console_side = ctk.CTkFrame(
+            console_row, fg_color="transparent", width=design_b.CONSOLE_RIGHT_WIDTH
+        )
+        console_side.grid(row=0, column=1, sticky="nw", padx=(design_b.CONSOLE_GAP, 0))
+        self.etat_card = card_frame(console_side, width=design_b.CONSOLE_RIGHT_WIDTH)
+        self.etat_card.pack(fill="x")
+        etat_inner = ctk.CTkFrame(self.etat_card, fg_color="transparent")
+        etat_inner.pack(fill="both", expand=True, padx=18, pady=18)
+        kicker(etat_inner, "console.status").pack(anchor="w")
+        state_row = ctk.CTkFrame(etat_inner, fg_color="transparent")
+        state_row.pack(fill="x", pady=(8, 0))
+        self.status_dot = _dot(state_row, colors["accent"], 6)
+        self.status_dot.pack(side="left", padx=(0, 8))
+        self.status_lbl = ctk.CTkLabel(
+            state_row,
+            text=self._tr("console.waiting"),
+            text_color=colors["text"],
+            font=_font("body", 11),
+            wraplength=260,
+            justify="left",
+            anchor="w",
+        )
+        self.status_lbl.pack(side="left", fill="x", expand=True)
+        self.console_state_lbl = self.status_lbl
+        self.headline_lbl = ctk.CTkLabel(
+            etat_inner,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=280,
+        )
+        self.badge_frame = ctk.CTkFrame(etat_inner, fg_color="transparent")
+        self.badges = {}
+        self._sensor_keys = {
+            "DB": "sensor.db",
+            "LIC": "sensor.lic",
+            "NET": "sensor.net",
+            "ENG": "sensor.eng",
+        }
+        for name, key in self._sensor_keys.items():
+            badge = StatusBadge(
+                self.badge_frame, name, appearance="light", label=self._tr(key)
+            )
+            badge.pack(side="top", fill="x", pady=2)
+            self.badges[name] = badge
+        self.badges["DB"].set(
+            "ok" if self.db_status else "error", "OK" if self.db_status else "DOWN"
+        )
+        self.badges["LIC"].set("ok", "OK")
+        self.badges["NET"].set("idle", "-")
+        self.badges["ENG"].set("idle", "IDLE")
+
+        self.licence_card = card_frame(console_side, width=design_b.CONSOLE_RIGHT_WIDTH)
+        self.licence_card.pack(fill="x", pady=(14, 0))
+        licence_inner = ctk.CTkFrame(self.licence_card, fg_color="transparent")
+        licence_inner.pack(fill="both", expand=True, padx=18, pady=18)
+        kicker(licence_inner, "console.licence").pack(anchor="w")
+        self.licence_plan_lbl = ctk.CTkLabel(
+            licence_inner,
+            text="",
+            text_color=colors["text"],
+            font=_font("body", 11),
+            anchor="w",
+            justify="left",
+            wraplength=280,
+        )
+        self.licence_plan_lbl.pack(fill="x", pady=(8, 0))
+        self.licence_value_lbl = self.licence_plan_lbl
+        self.email_lbl = ctk.CTkLabel(
+            licence_inner,
+            text=self._short_licence(),
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=280,
+        )
+        self.licence_meta_lbl = ctk.CTkLabel(
+            licence_inner,
+            text=self._tr(
+                "licence.meta", version=self.version, platform=self.platform_name
+            ).upper(),
+            text_color=colors["muted"],
+            font=_font("mono", 7),
+            anchor="w",
+        )
+
+        # Progress/live card and activity log, same 600 px width.
+        self.progress_card = card_frame(
+            self.hero_frame, width=design_b.CONSOLE_LEFT_WIDTH
+        )
+        self.progress_card.pack(anchor="w", pady=(16, 0))
+        prog_inner = ctk.CTkFrame(self.progress_card, fg_color="transparent")
+        prog_inner.pack(fill="both", expand=True, padx=18, pady=16)
+        self.prog_frame = ctk.CTkFrame(prog_inner, fg_color="transparent")
+        self.prog_frame.pack(fill="x")
+        batch_top = ctk.CTkFrame(self.prog_frame, fg_color="transparent")
+        batch_top.pack(fill="x")
+        self.prog_lbl = ctk.CTkLabel(
+            batch_top,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+        )
+        self.prog_lbl.pack(side="left", fill="x", expand=True)
+        self.prog_pct_lbl = ctk.CTkLabel(
+            batch_top,
+            text="0 %",
+            text_color=colors["text"],
+            font=_font("mono", 8, "bold"),
+            anchor="e",
+        )
+        self.prog_pct_lbl.pack(side="right")
+        self.prog_bar = SegmentBar(
+            self.prog_frame, segments=10, height=6, appearance="light", gap=0
+        )
+        self.prog_bar.set(0.0)
+        self.prog_bar.pack(fill="x", pady=(7, 0))
+        self._appearance_bars.append(self.prog_bar)
+        self.live_frame = ctk.CTkFrame(
+            prog_inner,
+            fg_color=design_b.FIELD,
+            corner_radius=10,
+            border_width=0,
+        )
+        self.live_frame.pack(fill="x", pady=(10, 0))
+        live_top = ctk.CTkFrame(self.live_frame, fg_color="transparent")
+        live_top.pack(fill="x", padx=12, pady=(8, 0))
+        self.live_state_lbl = ctk.CTkLabel(
+            live_top,
+            text="",
+            text_color=colors["accent"],
+            font=_font("mono", 8, "bold"),
+            anchor="w",
+            height=14,
+        )
+        self.live_state_lbl.pack(side="left")
+        self.live_activity_lbl = ctk.CTkLabel(
+            live_top,
+            text="",
+            text_color=colors["text"],
+            font=_font("body", 10, "bold"),
+            anchor="w",
+            height=16,
+        )
+        self.live_activity_lbl.pack(side="left", padx=(10, 0), fill="x", expand=True)
+        self.live_step_lbl = ctk.CTkLabel(
+            live_top,
+            text="",
+            text_color=colors["muted"],
+            font=_font("mono", 8),
+            anchor="e",
+            height=14,
+        )
+        self.live_step_lbl.pack(side="right")
+        live_caption = self._static(
+            ctk.CTkLabel(
+                self.live_frame,
+                text="",
+                text_color=colors["muted"],
+                font=_font("mono", 7),
+                anchor="w",
+                height=12,
+            ),
+            "live.activity_progress",
+        )
+        live_caption.pack(fill="x", padx=12, pady=(4, 0))
+        self.live_activity_bar = SegmentBar(
+            self.live_frame, segments=10, height=4, appearance="light", gap=0
+        )
+        self.live_activity_bar.set(0.0)
+        self.live_activity_bar.pack(fill="x", padx=12, pady=(4, 0))
+        self._appearance_bars.append(self.live_activity_bar)
+        live_bottom = ctk.CTkFrame(self.live_frame, fg_color="transparent")
+        live_bottom.pack(fill="x", padx=12, pady=(6, 8))
+        self.live_elapsed_lbl = ctk.CTkLabel(
+            live_bottom, text="", text_color=colors["muted"], font=_font("mono", 8), anchor="w", height=14
+        )
+        self.live_elapsed_lbl.pack(side="left")
+        self.live_eta_lbl = ctk.CTkLabel(
+            live_bottom, text="", text_color=colors["text"], font=_font("mono", 8, "bold"), anchor="w", height=14
+        )
+        self.live_eta_lbl.pack(side="left", padx=(12, 0))
+        self.live_score_lbl = ctk.CTkLabel(
+            live_bottom, text="", text_color=colors["muted"], font=_font("mono", 8), anchor="e", height=14
+        )
+        self.live_score_lbl.pack(side="right")
+        self.live_answers_lbl = ctk.CTkLabel(
+            live_bottom, text="", text_color=colors["muted"], font=_font("mono", 8), anchor="e", height=14
+        )
+        self.live_answers_lbl.pack(side="right", padx=(0, 12))
+        self.stop_btn = self._static(
+            self._button(
+                prog_inner,
+                role="outline",
+                text="",
+                width=design_b.STOP_BUTTON_WIDTH,
+                height=34,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: self.stop_bot(),
+            ),
+            "pause",
+        )
+        self.stop_btn.pack(anchor="w", pady=(10, 0))
+        ui.describe_widget(self.stop_btn, self._tr("a11y.pause"), self._tr("a11y.pause"))
+
+        self.bottom_frame = ctk.CTkFrame(
+            self.hero_frame, fg_color="transparent", width=design_b.CONSOLE_LEFT_WIDTH
+        )
+        self.bottom_frame.pack(anchor="w", pady=(16, 0))
+        self.log_frame = ctk.CTkFrame(
+            self.bottom_frame,
+            corner_radius=ui.LOG_RADIUS,
+            border_width=0,
+            fg_color=colors["log_bg"],
+            width=design_b.CONSOLE_LEFT_WIDTH,
+        )
+        self.log_frame.pack(fill="x")
+        self._appearance_frames.append((self.log_frame, "log_bg", None))
+        log_toolbar = ctk.CTkFrame(self.log_frame, fg_color="transparent")
+        log_toolbar.pack(fill="x", padx=18, pady=(12, 0))
+        kicker(log_toolbar, "console.log").pack(side="left")
+        self.copy_log_btn = self._tool_button(
+            log_toolbar,
+            "log.copy",
+            self.copy_log,
+            role="ghost",
+            height=26,
+            corner_radius=8,
+            font_role="body",
+            font_size=8,
+        )
+        self.copy_log_btn.pack(side="right")
+        ui.describe_widget(
+            self.copy_log_btn, self._tr("a11y.log"), self._tr("log.copy")
+        )
+        self.log_box = ctk.CTkTextbox(
+            self.log_frame,
+            height=max(44, getattr(self, "_log_box_height", 120)),
+            corner_radius=8,
+            border_width=0,
+            fg_color=colors["log_bg"],
+            text_color=colors["log_text"],
+            font=_font("mono", 9),
+            scrollbar_button_color=colors["line"],
+            scrollbar_button_hover_color=colors["border_strong"],
+        )
+        self.log_box.pack(fill="both", expand=True, padx=12, pady=(8, 12))
+        self.log_box.configure(state="disabled")
+        self._appearance_textboxes.append((self.log_box, "log_text"))
+        ui.describe_widget(self.log_box, self._tr("a11y.log"), self._tr("a11y.log"))
+
+        # ==================================================================
+        # 3 -- ACTIVITÉS (640 px rows + Enregistrer)
+        # ==================================================================
+        self.activities_page, activities_inner = page_inner("activities")
+        self.activity_rows_frame = ctk.CTkFrame(
+            activities_inner,
+            fg_color="transparent",
+            width=design_b.ACTIVITIES_ROW_WIDTH,
+        )
+        self.activity_rows_frame.pack(anchor="w")
+        self.activity_buttons = {}
+        self._activity_order = ("oral", "written", "grammar")
+        saved_activity_modes = ""
+        try:
+            with open(
+                os.path.join(config.DATA_DIR, "activities.json"), "r", encoding="utf-8"
+            ) as handle:
+                saved_activity_modes = str(json.load(handle).get("modes") or "")
+        except (OSError, ValueError, TypeError, AttributeError):
+            saved_activity_modes = ""
+        self._selected_activities = [
+            code
+            for code in self._activity_order
+            if code in saved_activity_modes.split(",")
+        ] or list(self._activity_order)
+        for code in self._activity_order:
+            button = ctk.CTkButton(
+                self.activity_rows_frame,
+                text="",
+                width=design_b.ACTIVITIES_ROW_WIDTH,
+                height=52,
+                corner_radius=12,
+                border_width=0,
+                fg_color=colors["surface"],
+                hover_color=colors["soft"],
+                text_color=colors["text"],
+                anchor="w",
+                font=_font("body", 11),
+                command=lambda value=code: getattr(self, "toggle_activity")(value),
+            )
+            button.pack(anchor="w", pady=(0, 10))
+            self.activity_buttons[code] = button
+        self.save_activities_btn = self._static(
+            self._button(
+                activities_inner,
+                role="primary",
+                text="",
+                width=design_b.SAVE_BUTTON_WIDTH,
+                height=42,
+                corner_radius=10,
+                font=_font("body", 11, "bold"),
+                command=lambda: getattr(self, "save_activities")(),
+            ),
+            "activities.save",
+        )
+        self.save_activities_btn.pack(anchor="w", pady=(4, 0))
+        self.activities_status_lbl = ctk.CTkLabel(
+            activities_inner,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+        )
+        self.activities_status_lbl.pack(anchor="w", pady=(8, 0))
+
+        # ==================================================================
+        # 4 -- RÉGLAGES (640 px cards)
+        # ==================================================================
+        self.settings_page, settings_inner = page_inner("settings")
+
+        def settings_card(key):
+            card = card_frame(settings_inner, width=design_b.SETTINGS_CARD_WIDTH)
+            card.pack(anchor="w", pady=(0, 14))
+            body = ctk.CTkFrame(card, fg_color="transparent")
+            body.pack(fill="both", expand=True, padx=18, pady=18)
+            kicker(body, key).pack(anchor="w", pady=(0, 10))
+            return body
+
+        # Rhythm: three fixed 180 px buttons.
+        rhythm_body = settings_card("settings.rhythm")
+        rhythm_track = ctk.CTkFrame(rhythm_body, fg_color=colors["soft"], corner_radius=10)
+        rhythm_track.pack(anchor="w")
+        rhythm_row = ctk.CTkFrame(rhythm_track, fg_color="transparent")
+        rhythm_row.pack(padx=4, pady=4)
+        self.rhythm_buttons = {}
+        for index, code in enumerate(pacing.RHYTHM_ORDER):
+            button = self._button(
+                rhythm_row,
+                role="outline",
+                text="",
+                width=design_b.RHYTHM_BUTTON_WIDTH,
+                height=38,
+                corner_radius=8,
+                font=_font("body", 9, "bold"),
+                command=lambda value=code: self.set_rhythm(value),
+            )
+            self._static(button, "rhythm." + code)
+            button.pack(side="left", padx=(0, 6 if index < len(pacing.RHYTHM_ORDER) - 1 else 0))
+            self.rhythm_buttons[code] = button
+        self._sync_rhythm_buttons()
+
+        # 24/7.
+        auto_body = settings_card("settings.auto_start")
+        auto_row = ctk.CTkFrame(auto_body, fg_color="transparent")
+        auto_row.pack(fill="x")
+        self.auto_start_status_lbl = ctk.CTkLabel(
+            auto_row,
+            text="",
+            text_color=colors["text"],
+            font=_font("body", 11),
+            anchor="w",
+            justify="left",
+            wraplength=450,
+        )
+        self.auto_start_status_lbl.pack(side="left", fill="x", expand=True)
+        self._auto_start_switch = ctk.CTkSwitch(
+            auto_row,
+            text=self._tr("prefs.auto_start"),
+            font=_font("body", 9),
+            text_color=colors["muted"],
+            fg_color=colors["track"],
+            progress_color=colors["accent"],
+            button_color=colors["text"],
+            button_hover_color=colors["text"],
+            corner_radius=9,
+            border_width=0,
+            width=200,
+            command=lambda: self.on_preferences_toggle(),
+        )
+        if self.settings["auto_start"]:
+            self._auto_start_switch.select()
+        else:
+            self._auto_start_switch.deselect()
+        self._auto_start_switch.pack(side="right")
+        self.auto_start_switch = self._auto_start_switch
+        ui.describe_widget(
+            self._auto_start_switch,
+            self._tr("prefs.auto_start"),
+            self._tr("prefs.auto_start"),
+        )
+        self._appearance_switches.append(self._auto_start_switch)
+
+        # Language.
+        language_body = settings_card("settings.language")
+        language_row = ctk.CTkFrame(language_body, fg_color="transparent")
+        language_row.pack(fill="x")
+        self.language_value_lbl = ctk.CTkLabel(
+            language_row,
+            text="Français" if i18n.get_language() == "fr" else "English",
+            text_color=colors["text"],
+            font=_font("body", 11),
+            anchor="w",
+        )
+        self.language_value_lbl.pack(side="left")
+        self.settings_language_switch = LanguageSwitch(
+            language_row, command=self.on_language_toggle, appearance="light"
+        )
+        self.settings_language_switch.pack(side="right")
+        self.settings_language_switch.set("FR" if i18n.get_language() == "fr" else "EN")
+
+        # Actions moved from the old left column.
+        actions_body = settings_card("settings.actions")
+        self.settings_action_buttons = {}
+        support_command = (
+            getattr(self, "create_support_report", None)
+            or getattr(self, "export_support_bundle", None)
+            or (lambda: None)
+        )
+        action_rows = (
+            ("prefs.history", lambda: getattr(self, "open_history")()),
+            ("prefs.setup", lambda: getattr(self, "open_setup_check")()),
+            ("prefs.devices", lambda: getattr(self, "open_devices")()),
+            ("prefs.restart", lambda: getattr(self, "restart_engine")()),
+            ("prefs.click_test", lambda: getattr(self, "test_validation_click")()),
+            ("prefs.rollback", lambda: getattr(self, "rollback_app")()),
+            ("prefs.about", lambda: getattr(self, "show_about")()),
+            ("prefs.support_report", lambda: support_command()),
+            ("prefs.open_data", lambda: getattr(self, "_open_data_folder")()),
+            ("history.export", lambda: getattr(self, "export_history")()),
+            ("history.clear", lambda: getattr(self, "clear_history")()),
+        )
+        for index, (key, command) in enumerate(action_rows):
+            width = max(270, self._stable_button_width(key, minimum=270, padding=24))
+            button = self._static(
+                self._button(
+                    actions_body,
+                    role="outline",
+                    text="",
+                    width=width,
+                    height=38,
+                    corner_radius=10,
+                    font=_font("body", 9, "bold"),
+                    command=lambda handler=command: handler(),
+                ),
+                key,
+            )
+            row, column = divmod(index, 2)
+            button.grid(row=row, column=column, padx=(0, 10) if column == 0 else 0, pady=(0, 8), sticky="w")
+            self.settings_action_buttons[key] = button
+
+        # Plan controls: sliders, preset and auto-chain (same 640 px width).
+        self.plan_frame = card_frame(settings_inner, width=design_b.SETTINGS_CARD_WIDTH)
+        self.plan_frame.pack(anchor="w", pady=(0, 14))
+        plan_inner = ctk.CTkFrame(self.plan_frame, fg_color="transparent")
+        plan_inner.pack(fill="both", expand=True, padx=18, pady=18)
         plan_head = ctk.CTkFrame(plan_inner, fg_color="transparent")
         plan_head.pack(fill="x")
-        self.next_slot = ctk.CTkFrame(plan_head, fg_color="transparent")
+        kicker(plan_head, "plan.kicker").pack(side="left")
         self.preset_menu = ctk.CTkOptionMenu(
             plan_head,
             values=self._preset_menu_values(),
@@ -3255,23 +3655,22 @@ class GlobalExamDashboard(ctk.CTk):
             corner_radius=8,
             font=_font("body", 9),
             dropdown_font=_font("body", 10),
-            fg_color=colors["surface_2"],
-            button_color=colors["surface_2"],
-            button_hover_color=colors["soft"],
+            fg_color=colors["soft"],
+            button_color=colors["soft"],
+            button_hover_color=colors["line"],
             text_color=colors["text"],
             dropdown_fg_color=colors["surface"],
             dropdown_hover_color=colors["soft"],
             dropdown_text_color=colors["text"],
             command=self.on_preset_change,
         )
-        self.preset_menu.pack(side="right", anchor="n")
-        self.next_slot.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self.preset_menu.pack(side="right")
         self.preset_menu.set(self._preset_display(orbit_state.match_preset(self.settings)))
         self._appearance_menus.append(self.preset_menu)
         ui.describe_widget(self.preset_menu, self._tr("a11y.preset"), self._tr("a11y.preset"))
 
         controls = ctk.CTkFrame(plan_inner, fg_color="transparent")
-        controls.pack(fill="x", pady=(10, 0))
+        controls.pack(fill="x", pady=(12, 0))
         slider_grid = ctk.CTkFrame(controls, fg_color="transparent")
         slider_grid.pack(fill="x")
         for column in range(3):
@@ -3279,12 +3678,7 @@ class GlobalExamDashboard(ctk.CTk):
 
         def slider_cell(column, label_key):
             box = ctk.CTkFrame(slider_grid, fg_color="transparent")
-            box.grid(
-                row=0,
-                column=column,
-                sticky="ew",
-                padx=(0, 14) if column < 2 else 0,
-            )
+            box.grid(row=0, column=column, sticky="ew", padx=(0, 14) if column < 2 else 0)
             label = self._static(
                 ctk.CTkLabel(
                     box,
@@ -3296,8 +3690,7 @@ class GlobalExamDashboard(ctk.CTk):
                 ),
                 label_key,
             )
-            label.pack(anchor="w", pady=(0, 1))
-            self._appearance_labels.append((label, "muted"))
+            label.pack(anchor="w", pady=(0, 2))
             top = ctk.CTkFrame(box, fg_color="transparent")
             top.pack(fill="x")
             value = ctk.CTkLabel(
@@ -3309,7 +3702,6 @@ class GlobalExamDashboard(ctk.CTk):
                 height=22,
             )
             value.pack(side="left")
-            self._appearance_labels.append((value, "text"))
             return box, value
 
         def make_slider(parent, low, high, steps, value, a11y_key):
@@ -3324,7 +3716,7 @@ class GlobalExamDashboard(ctk.CTk):
                 progress_color=colors["accent"],
                 button_color=colors["accent"],
                 button_hover_color=colors["accent_press"],
-                command=self.on_settings_change,
+                command=lambda *args: self.on_settings_change(*args)
             )
             slider.set(value)
             slider.pack(fill="x", pady=(4, 0))
@@ -3344,46 +3736,11 @@ class GlobalExamDashboard(ctk.CTk):
         self.acc_slider = make_slider(
             acc_cell, 75, 95, 20, self.settings["accuracy"], "a11y.accuracy"
         )
-
-        rhythm_row = ctk.CTkFrame(plan_inner, fg_color="transparent")
-        rhythm_row.pack(fill="x", pady=(10, 0))
-        rhythm_label = self._static(
-            ctk.CTkLabel(
-                rhythm_row,
-                text="",
-                text_color=colors["muted"],
-                font=_font("body", 9),
-                anchor="w",
-                height=16,
-            ),
-            "rhythm.label",
-        )
-        rhythm_label.pack(side="left", padx=(0, 10))
-        self._appearance_labels.append((rhythm_label, "muted"))
-        self.rhythm_buttons = {}
-        for code in pacing.RHYTHM_ORDER:
-            button = self._button(
-                rhythm_row,
-                role="outline",
-                text="",
-                width=76,
-                height=26,
-                corner_radius=ui.NAV_RADIUS,
-                font=_font("body", 8, "bold"),
-                command=lambda value=code: self.set_rhythm(value),
-            )
-            self._static(button, "rhythm." + code)
-            button.pack(side="left", padx=(0, 6))
-            self.rhythm_buttons[code] = button
-        self._sync_rhythm_buttons()
-
-        auto_row = ctk.CTkFrame(plan_inner, fg_color="transparent")
-        auto_row.pack(fill="x", pady=(8, 0))
-        auto_left = ctk.CTkFrame(auto_row, fg_color="transparent")
-        auto_left.pack(side="left")
+        auto_row2 = ctk.CTkFrame(plan_inner, fg_color="transparent")
+        auto_row2.pack(fill="x", pady=(10, 0))
         auto_label = self._static(
             ctk.CTkLabel(
-                auto_left,
+                auto_row2,
                 text="",
                 text_color=colors["muted"],
                 font=_font("body", 9),
@@ -3393,9 +3750,8 @@ class GlobalExamDashboard(ctk.CTk):
             "auto_chain",
         )
         auto_label.pack(side="left", padx=(0, 8))
-        self._appearance_labels.append((auto_label, "muted"))
         self.auto_chain_switch = ctk.CTkSwitch(
-            auto_left,
+            auto_row2,
             text="",
             width=40,
             switch_width=34,
@@ -3406,7 +3762,7 @@ class GlobalExamDashboard(ctk.CTk):
             progress_color=colors["accent"],
             button_color=colors["text"],
             button_hover_color=colors["text"],
-            command=self.on_settings_change,
+            command=lambda *args: self.on_settings_change(*args)
         )
         if self.settings["auto_chain"]:
             self.auto_chain_switch.select()
@@ -3415,259 +3771,385 @@ class GlobalExamDashboard(ctk.CTk):
         self.auto_chain_switch.pack(side="left")
         self._appearance_switches.append(self.auto_chain_switch)
         ui.describe_widget(
-            self.auto_chain_switch,
-            self._tr("a11y.auto_chain"),
-            self._tr("a11y.auto_chain"),
+            self.auto_chain_switch, self._tr("a11y.auto_chain"), self._tr("a11y.auto_chain")
         )
-        eta = ctk.CTkFrame(auto_row, fg_color="transparent")
-        eta.pack(side="right")
-        eta_label = self._static(
-            ctk.CTkLabel(
-                eta,
-                text="",
-                text_color=colors["muted"],
-                font=_font("mono", 7),
-                height=12,
-            ),
-            "eta.short",
-        )
-        eta_label.pack(side="left", padx=(0, 5))
-        self._appearance_labels.append((eta_label, "muted"))
-        self.est_val_lbl = ctk.CTkLabel(
-            eta,
-            text="",
+
+        # Remaining preferences: notifications, motion, update source.
+        extra_body = settings_card("prefs.title")
+        self._notifications_switch = ctk.CTkSwitch(
+            extra_body,
+            text=self._tr("prefs.notifications"),
+            font=_font("body", 10, "bold"),
             text_color=colors["text"],
-            font=_font("mono", 8, "bold"),
-            height=14,
+            fg_color=colors["track"],
+            progress_color=colors["accent"],
+            button_color=colors["text"],
+            button_hover_color=colors["text"],
+            corner_radius=9,
+            border_width=0,
+            command=lambda: self.on_preferences_toggle(),
         )
-        self.est_val_lbl.pack(side="left")
-        self._appearance_labels.append((self.est_val_lbl, "text"))
-
-        self.action_area = ctk.CTkFrame(plan_inner, fg_color="transparent")
-        self.action_area.pack(fill="x", pady=(10, 0))
-        self._build_next_step_card(colors)
-
-        # -- continuous batch progress -----------------------------------
-        self.prog_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent", corner_radius=0)
-        self.prog_frame.pack(fill="x", padx=28, pady=(12, 0))
-        batch_top = ctk.CTkFrame(self.prog_frame, fg_color="transparent")
-        batch_top.pack(fill="x")
-        self.prog_lbl = ctk.CTkLabel(
-            batch_top,
-            text="",
-            text_color=colors["muted"],
-            font=_font("body", 9),
-            anchor="w",
-        )
-        self.prog_lbl.pack(side="left", fill="x", expand=True)
-        self._appearance_labels.append((self.prog_lbl, "muted"))
-        self.prog_pct_lbl = ctk.CTkLabel(
-            batch_top,
-            text="0 %",
+        if self.settings["notifications"]:
+            self._notifications_switch.select()
+        self._notifications_switch.pack(anchor="w", pady=(0, 8))
+        self._reduce_motion_switch = ctk.CTkSwitch(
+            extra_body,
+            text=self._tr("prefs.reduce_motion"),
+            font=_font("body", 10, "bold"),
             text_color=colors["text"],
-            font=_font("mono", 8, "bold"),
-            anchor="e",
+            fg_color=colors["track"],
+            progress_color=colors["accent"],
+            button_color=colors["text"],
+            button_hover_color=colors["text"],
+            corner_radius=9,
+            border_width=0,
+            command=lambda: self.on_preferences_toggle(),
         )
-        self.prog_pct_lbl.pack(side="right")
-        self._appearance_labels.append((self.prog_pct_lbl, "text"))
-        self.prog_bar = SegmentBar(
-            self.prog_frame, segments=10, height=6, appearance=self.appearance, gap=0
-        )
-        self.prog_bar.set(0.0)
-        self.prog_bar.pack(fill="x", pady=(7, 0))
-        self._appearance_bars.append(self.prog_bar)
-        ui.describe_widget(
-            self.prog_bar, self._tr("a11y.progress"), self._tr("a11y.progress")
-        )
-
-        # -- live batch and activity progress ----------------------------
-        self.live_frame = ctk.CTkFrame(
-            self.prog_frame,
-            fg_color=colors["surface"],
-            corner_radius=12,
-            border_width=1,
-            border_color=colors["line"],
-        )
-        self.live_frame.pack(fill="x", pady=(8, 0))
-        self._appearance_frames.append((self.live_frame, "surface", "line"))
-        live_top = ctk.CTkFrame(self.live_frame, fg_color="transparent")
-        live_top.pack(fill="x", padx=12, pady=(8, 0))
-        self.live_state_lbl = ctk.CTkLabel(
-            live_top,
-            text="",
-            text_color=colors["sky"],
-            font=_font("mono", 8, "bold"),
-            anchor="w",
-            height=14,
-        )
-        self.live_state_lbl.pack(side="left")
-        self._appearance_labels.append((self.live_state_lbl, "sky"))
-        self.live_activity_lbl = ctk.CTkLabel(
-            live_top,
-            text="",
+        if self.settings["reduce_motion"]:
+            self._reduce_motion_switch.select()
+        self._reduce_motion_switch.pack(anchor="w", pady=(0, 8))
+        self._appearance_switches.extend([self._notifications_switch, self._reduce_motion_switch])
+        ctk.CTkLabel(
+            extra_body,
+            text=self._tr("prefs.update_source"),
             text_color=colors["text"],
             font=_font("body", 10, "bold"),
             anchor="w",
-            height=16,
+        ).pack(anchor="w", pady=(8, 4))
+        source_row = ctk.CTkFrame(extra_body, fg_color="transparent")
+        source_row.pack(fill="x")
+        self._update_source_entry = ctk.CTkEntry(
+            source_row,
+            placeholder_text="https://...",
+            height=32,
+            corner_radius=10,
+            border_width=0,
+            fg_color=design_b.FIELD,
+            text_color=colors["text"],
+            placeholder_text_color=colors["muted"],
+            font=_font("mono", 9),
         )
-        self.live_activity_lbl.pack(side="left", padx=(10, 0), fill="x", expand=True)
-        self._appearance_labels.append((self.live_activity_lbl, "text"))
-        self.live_step_lbl = ctk.CTkLabel(
-            live_top,
+        self._update_source_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        if self.settings.get("update_url"):
+            self._update_source_entry.insert(0, self.settings["update_url"])
+        self._static(
+            self._button(
+                source_row,
+                role="primary",
+                text="",
+                width=84,
+                height=32,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: self.on_update_source_change(),
+            ),
+            "prefs.update_source_apply",
+        ).pack(side="right")
+        self._prefs_source_lbl = ctk.CTkLabel(
+            extra_body,
             text="",
-            text_color=colors["muted"],
+            text_color=colors["accent"],
             font=_font("mono", 8),
-            anchor="e",
-            height=14,
+            anchor="w",
         )
-        self.live_step_lbl.pack(side="right")
-        self._appearance_labels.append((self.live_step_lbl, "muted"))
-        live_caption = self._static(
+        self._prefs_source_lbl.pack(anchor="w", pady=(4, 0))
+        self._prefs_source_lbl.configure(text_color=colors["ok"])
+
+        # ==================================================================
+        # 5 -- HISTORIQUE (200 px stat cards + 640 px chart card)
+        # ==================================================================
+        self.history_page, history_inner = page_inner("history")
+        stats_row = ctk.CTkFrame(history_inner, fg_color="transparent")
+        stats_row.pack(anchor="w")
+        stat_specs = (
+            ("history.today", "_history_today_value_lbl"),
+            ("history.answers", "_history_answers_value_lbl"),
+            ("history.time", "_history_time_value_lbl"),
+        )
+        self.history_stat_cards = []
+        for index, (key, attribute) in enumerate(stat_specs):
+            stat = card_frame(stats_row, width=design_b.HISTORY_STAT_WIDTH)
+            stat.pack(side="left", padx=(0, 14 if index < 2 else 0))
+            stat_inner = ctk.CTkFrame(stat, fg_color="transparent")
+            stat_inner.pack(fill="both", expand=True, padx=18, pady=18)
+            kicker(stat_inner, key).pack(anchor="w")
+            value = ctk.CTkLabel(
+                stat_inner,
+                text="—",
+                text_color=colors["text"],
+                font=_font("display", 20, "bold"),
+                anchor="w",
+                justify="left",
+            )
+            value.pack(anchor="w", pady=(6, 0))
+            setattr(self, attribute, value)
+            self.history_stat_cards.append(stat)
+
+        self.history_chart_card = card_frame(
+            history_inner, width=design_b.HISTORY_CHART_WIDTH
+        )
+        self.history_chart_card.pack(anchor="w", pady=(14, 0))
+        chart_body = ctk.CTkFrame(self.history_chart_card, fg_color="transparent")
+        chart_body.pack(fill="both", expand=True, padx=18, pady=18)
+        kicker(chart_body, "history.chart_title").pack(anchor="w")
+        canvas_factory = getattr(self, "_history_canvas", None)
+        self._history_chart_canvas = (
+            canvas_factory(chart_body, colors, height=210)
+            if callable(canvas_factory)
+            else ctk.CTkFrame(chart_body, fg_color=colors["log_bg"], height=210)
+        )
+        self._history_chart_canvas.pack(fill="x", padx=2, pady=(10, 0))
+        self.history_canvas = self._history_chart_canvas
+        draw_chart = getattr(self, "_draw_history_chart", None)
+        if callable(draw_chart):
+            try:
+                self._history_chart_canvas.bind(
+                    "<Configure>", lambda event: draw_chart()
+                )
+            except (tk.TclError, AttributeError):
+                pass
+
+        # ==================================================================
+        # 6 -- MODE MULTI (one 600 px card)
+        # ==================================================================
+        self.multi_page, multi_inner = page_inner("multi")
+        self.multi_card = card_frame(multi_inner, width=design_b.MULTI_CARD_WIDTH)
+        self.multi_card.pack(anchor="w")
+        multi_body = ctk.CTkFrame(self.multi_card, fg_color="transparent")
+        multi_body.pack(fill="both", expand=True, padx=18, pady=18)
+        kicker(multi_body, "multi.kicker").pack(anchor="w", pady=(0, 10))
+        self.multi_account_frames = {}
+        self.multi_account_labels = {}
+        for number in (1, 2):
+            row_frame = ctk.CTkFrame(
+                multi_body,
+                fg_color=design_b.FIELD,
+                corner_radius=10,
+                width=design_b.MULTI_ROW_WIDTH,
+            )
+            row_frame.pack(anchor="w", pady=(0, 8))
+            label = ctk.CTkLabel(
+                row_frame,
+                text="",
+                text_color=colors["text"],
+                font=_font("body", 10),
+                anchor="w",
+                justify="left",
+                wraplength=520,
+                padx=12,
+                pady=12,
+            )
+            label.pack(fill="x")
+            self.multi_account_frames[number] = row_frame
+            self.multi_account_labels[number] = label
+        self.multi_account_1_lbl = self.multi_account_labels[1]
+        self.multi_account_2_lbl = self.multi_account_labels[2]
+        self.multi_explain_lbl = self._static(
             ctk.CTkLabel(
-                self.live_frame,
+                multi_body,
                 text="",
                 text_color=colors["muted"],
-                font=_font("mono", 7),
+                font=_font("body", 9),
                 anchor="w",
-                height=12,
+                justify="left",
+                wraplength=550,
             ),
-            "live.activity_progress",
+            "multi.explain",
         )
-        live_caption.pack(fill="x", padx=12, pady=(4, 0))
-        self._appearance_labels.append((live_caption, "muted"))
-        self.live_activity_bar = SegmentBar(
-            self.live_frame, segments=10, height=4, appearance=self.appearance, gap=0
-        )
-        self.live_activity_bar.set(0.0)
-        self.live_activity_bar.pack(fill="x", padx=12, pady=(4, 0))
-        self._appearance_bars.append(self.live_activity_bar)
-        live_bottom = ctk.CTkFrame(self.live_frame, fg_color="transparent")
-        live_bottom.pack(fill="x", padx=12, pady=(6, 8))
-        self.live_elapsed_lbl = ctk.CTkLabel(
-            live_bottom,
+        self.multi_explain_lbl.pack(anchor="w", pady=(2, 10))
+        self.multi_missing_lbl = ctk.CTkLabel(
+            multi_body,
             text="",
-            text_color=colors["muted"],
-            font=_font("mono", 8),
+            text_color=colors["danger"],
+            font=_font("body", 10, "bold"),
             anchor="w",
-            height=14,
+            justify="left",
+            wraplength=550,
         )
-        self.live_elapsed_lbl.pack(side="left")
-        self._appearance_labels.append((self.live_elapsed_lbl, "muted"))
-        self.live_eta_lbl = ctk.CTkLabel(
-            live_bottom,
+        self.multi_download_btn = self._button(
+            multi_body,
+            role="outline",
             text="",
-            text_color=colors["text"],
-            font=_font("mono", 8, "bold"),
+            width=280,
+            height=38,
+            corner_radius=10,
+            font=_font("body", 9, "bold"),
+            command=lambda: getattr(self, "_multi_open_download")(),
+        )
+        self.multi_enable_btn = self._static(
+            self._button(
+                multi_body,
+                role="primary",
+                text="",
+                width=design_b.MULTI_BUTTON_WIDTH,
+                height=42,
+                corner_radius=10,
+                font=_font("body", 10, "bold"),
+                command=lambda: getattr(self, "activate_multi_mode")(),
+            ),
+            "multi.enable",
+        )
+        self.multi_enable_btn.pack(anchor="w", pady=(2, 4))
+        self.multi_action_row = ctk.CTkFrame(multi_body, fg_color="transparent")
+        self.multi_open1_btn = self._static(
+            self._button(
+                self.multi_action_row,
+                role="outline",
+                text="",
+                width=design_b.MULTI_ACTION_WIDTH,
+                height=38,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: getattr(self, "open_multi_account")(1),
+            ),
+            "multi.open_account_1",
+        )
+        self.multi_open2_btn = self._static(
+            self._button(
+                self.multi_action_row,
+                role="outline",
+                text="",
+                width=design_b.MULTI_ACTION_WIDTH,
+                height=38,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: getattr(self, "open_multi_account")(2),
+            ),
+            "multi.open_account_2",
+        )
+        self.multi_disable_btn = self._static(
+            self._button(
+                self.multi_action_row,
+                role="secondary",
+                text="",
+                width=design_b.MULTI_ACTION_WIDTH,
+                height=38,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: getattr(self, "disable_multi_mode")(),
+            ),
+            "multi.disable",
+        )
+        self.multi_confirm_btn = self._static(
+            self._button(
+                multi_body,
+                role="ghost",
+                text="",
+                width=design_b.MULTI_ACTION_WIDTH,
+                height=34,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: getattr(self, "confirm_multi_login")(),
+            ),
+            "multi.confirm_login",
+        )
+
+        # ==================================================================
+        # 7 -- ESPACE PROPRIÉTAIRE (tabs + 600 px request row)
+        # ==================================================================
+        self.owner_page, owner_inner = page_inner("owner")
+        self.owner_card = card_frame(owner_inner, width=design_b.OWNER_CARD_WIDTH)
+        self.owner_card.pack(anchor="w")
+        owner_body = ctk.CTkFrame(self.owner_card, fg_color="transparent")
+        owner_body.pack(fill="both", expand=True, padx=18, pady=18)
+        self._owner_status_lbl = ctk.CTkLabel(
+            owner_body,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9, "bold"),
             anchor="w",
-            height=14,
+            justify="left",
+            wraplength=550,
         )
-        self.live_eta_lbl.pack(side="left", padx=(12, 0))
-        self._appearance_labels.append((self.live_eta_lbl, "text"))
-        self.live_score_lbl = ctk.CTkLabel(
-            live_bottom,
-            text="",
-            text_color=colors["muted"],
-            font=_font("mono", 8),
-            anchor="e",
-            height=14,
+        self._owner_status_lbl.pack(fill="x", pady=(0, 8))
+        tabs_row = ctk.CTkFrame(owner_body, fg_color="transparent")
+        tabs_row.pack(fill="x", pady=(0, 10))
+        self.owner_tab_buttons = {}
+        self._owner_tab_widths = {"requests": 150, "licences": 200, "tickets": 110}
+        for tab in ("requests", "licences", "tickets"):
+            button = ctk.CTkButton(
+                tabs_row,
+                text="",
+                width=self._owner_tab_widths[tab],
+                height=36,
+                corner_radius=10,
+                border_width=0,
+                fg_color="transparent",
+                hover_color=colors["soft"],
+                text_color=colors["muted"],
+                font=_font("body", 9, "bold"),
+                command=lambda value=tab: getattr(self, "_owner_select_tab", lambda *_: None)(value),
+            )
+            button.pack(side="left", padx=(0, 8))
+            self.owner_tab_buttons[tab] = button
+        self.owner_tab_content = ctk.CTkFrame(owner_body, fg_color="transparent")
+        self.owner_tab_content.pack(fill="both", expand=True)
+        self._owner_requests_box = ctk.CTkFrame(
+            self.owner_tab_content, fg_color="transparent"
         )
-        self.live_score_lbl.pack(side="right")
-        self._appearance_labels.append((self.live_score_lbl, "muted"))
-        self.live_answers_lbl = ctk.CTkLabel(
-            live_bottom,
-            text="",
-            text_color=colors["muted"],
-            font=_font("mono", 8),
-            anchor="e",
-            height=14,
+        self._owner_licences_box = ctk.CTkFrame(
+            self.owner_tab_content, fg_color="transparent"
         )
-        self.live_answers_lbl.pack(side="right", padx=(0, 12))
-        self._appearance_labels.append((self.live_answers_lbl, "muted"))
+        self._owner_tickets_box = ctk.CTkFrame(
+            self.owner_tab_content, fg_color="transparent"
+        )
+        self._owner_active_tab = "requests"
+        owner_tabs_update = getattr(self, "_owner_update_tab_labels", None)
+        if callable(owner_tabs_update):
+            owner_tabs_update(0, 0)
+        owner_tab_select = getattr(self, "_owner_select_tab", None)
+        if callable(owner_tab_select):
+            owner_tab_select("requests")
 
-
-        # -- dark rounded activity log -----------------------------------
-        self.bottom_frame = ctk.CTkFrame(
-            self.main_frame, fg_color="transparent", corner_radius=0
-        )
-        self.bottom_frame.pack(fill="both", expand=True, padx=28, pady=(12, 14))
-        self.log_frame = ctk.CTkFrame(
-            self.bottom_frame,
-            corner_radius=ui.LOG_RADIUS,
-            border_width=1,
-            border_color=colors["line"],
-            fg_color=colors["log_bg"],
-        )
-        self.log_frame.pack(fill="both", expand=True)
-        self._appearance_frames.append((self.log_frame, "log_bg", "line"))
-        log_toolbar = ctk.CTkFrame(self.log_frame, fg_color="transparent")
-        log_toolbar.pack(fill="x", padx=16, pady=(12, 0))
-        log_title = section_label(log_toolbar, "section.log", role="sky")
-        log_title.pack(side="left")
-        self.history_btn = self._button(
-            log_toolbar,
-            role="on_ink_ghost",
-            text="",
-            width=self._stable_tool_width("history.button"),
-            height=24,
-            corner_radius=8,
-            font=_font("mono", 8),
-            command=self.open_history,
-        )
-        self._static(self.history_btn, "history.button")
-        self.history_btn.pack(side="right")
-        self._tool_buttons.append((self.history_btn, "history.button"))
-        ui.describe_widget(
-            self.history_btn, self._tr("a11y.history"), self._tr("a11y.history")
-        )
-        self.copy_log_btn = self._tool_button(
-            log_toolbar,
-            "log.copy",
-            self.copy_log,
-            role="on_ink_ghost",
-            height=24,
-            corner_radius=8,
-            font_role="mono",
-            font_size=8,
-        )
-        self.copy_log_btn.pack(side="right", padx=(0, 4))
-        ui.describe_widget(
-            self.copy_log_btn, self._tr("a11y.log"), self._tr("log.copy")
-        )
-
-        log_min_height = 44
-        self.log_box = ctk.CTkTextbox(
-            self.log_frame,
-            height=max(log_min_height, self._log_box_height),
-            corner_radius=8,
-            border_width=0,
-            fg_color=colors["log_bg"],
-            text_color=colors["log_text"],
-            font=_font("mono", 9),
-            scrollbar_button_color=colors["scrollbar"],
-            scrollbar_button_hover_color=colors["scrollbar"],
-        )
-        self.log_box.pack(fill="both", expand=True, padx=12, pady=(8, 10))
-        self.log_box.configure(state="disabled")
-        self._appearance_textboxes.append((self.log_box, "log_text"))
-        ui.describe_widget(self.log_box, self._tr("a11y.log"), self._tr("a11y.log"))
-
+        # Finish the first paint.
+        for helper_name in (
+            "_multi_status",
+            "_activity_question_count",
+            "_sync_nav_icons",
+            "_refresh_history_page",
+            "_draw_history_chart",
+            "_refresh_multi_state",
+            "_refresh_activity_rows",
+            "_owner_update_tab_labels",
+            "_owner_refresh_tab_counts",
+            "_is_owner_account",
+        ):
+            if not callable(getattr(self, helper_name, None)):
+                setattr(
+                    self,
+                    helper_name,
+                    types.MethodType(getattr(GlobalExamDashboard, helper_name), self),
+                )
+        for name, args in (
+            ("_refresh_licence_plan", ()),
+            ("_refresh_activity_rows", ()),
+            ("_sync_question_buttons", ()),
+            ("_reset_update_button", ()),
+            ("on_settings_change", ()),
+            ("_update_auto_start_label", ()),
+            ("_sync_action_buttons", ()),
+            ("_refresh_multi_state", ()),
+            ("_refresh_history_window", ()),
+        ):
+            handler = getattr(self, name, None)
+            if not callable(handler):
+                handler = types.MethodType(getattr(GlobalExamDashboard, name), self)
+                setattr(self, name, handler)
+            handler(*args)
+        page_handler = getattr(self, "show_page", None)
+        if not callable(page_handler):
+            page_handler = types.MethodType(GlobalExamDashboard.show_page, self)
+            setattr(self, "show_page", page_handler)
+        page_handler("console")
         ui.describe_widget(
             self.language_switch, self._tr("a11y.language"), self._tr("a11y.language")
         )
         ui.describe_widget(
             self.update_btn, self._tr("a11y.updates"), self._tr("a11y.updates")
         )
-        ui.describe_widget(
-            self.activities_btn, self._tr("a11y.history"), self._tr("a11y.history")
-        )
-        ui.describe_widget(
-            self.settings_btn, self._tr("a11y.preferences"), self._tr("a11y.preferences")
-        )
         for code, button in self.question_buttons.items():
             ui.describe_widget(
-                button,
-                self._tr("questions." + code),
-                self._tr("a11y.questions"),
+                button, self._tr("questions." + code), self._tr("a11y.questions")
             )
         ui.describe_widget(
             self.question_custom_btn,
@@ -3684,11 +4166,791 @@ class GlobalExamDashboard(ctk.CTk):
             self._tr("questions.custom_ok"),
             self._tr("questions.custom_ok"),
         )
+    # -- design B screens, activity selection, chart, multi mode ---------
+    def show_page(self, name):
+        """Show one screen inside the shared scrolled content area."""
+        pages = getattr(self, "pages", None) or {}
+        if name not in pages:
+            return
+        if name == "owner" and not self._is_owner_account():
+            return
+        for page_name, page in pages.items():
+            try:
+                if page_name == name:
+                    page.pack(fill="x", anchor="nw")
+                else:
+                    page.pack_forget()
+            except (tk.TclError, AttributeError):
+                pass
+        self.current_page = name
+        key = design_b.RAIL_LABEL_KEYS.get(name, "nav.console")
+        title = getattr(self, "page_title_lbl", None)
+        if title is not None:
+            try:
+                title.configure(text=self._tr(key))
+            except (tk.TclError, AttributeError):
+                pass
+        self._sync_nav_icons(name)
+        if name == "history":
+            self._refresh_history_page()
+        elif name == "multi":
+            self._refresh_multi_state()
+        elif name == "activities":
+            self._refresh_activity_rows()
+        elif name == "owner":
+            self._owner_refresh_tab_counts()
 
-        self._sync_question_buttons()
-        self._reset_update_button()
-        self.on_settings_change()
-        self._sync_action_buttons()
+    def _sync_nav_icons(self, active):
+        for page_name, button in (getattr(self, "nav_buttons", None) or {}).items():
+            try:
+                button.configure(
+                    text_color=(
+                        design_b.ON_DARK
+                        if page_name == active
+                        else design_b.STRIP_MUTED
+                    ),
+                    fg_color="transparent",
+                )
+            except (tk.TclError, AttributeError):
+                pass
+        owner_btn = getattr(self, "owner_btn", None)
+        if owner_btn is not None:
+            try:
+                owner_btn.configure(
+                    text_color=(
+                        design_b.ON_DARK
+                        if active == "owner"
+                        else design_b.STRIP_ORANGE
+                    ),
+                    fg_color="transparent",
+                )
+            except (tk.TclError, AttributeError):
+                pass
+
+    def open_console(self):
+        self.show_page("console")
+
+    def open_activities(self):
+        self.show_page("activities")
+
+    def open_multi_mode(self):
+        self.show_page("multi")
+
+    def _activity_question_count(self):
+        try:
+            return int(getattr(self, "question_count", 20) or 20)
+        except (TypeError, ValueError):
+            return 20
+
+    def _refresh_activity_rows(self):
+        """Paint the 640 px activity rows and their chosen/unchosen style."""
+        buttons = getattr(self, "activity_buttons", None)
+        if not buttons:
+            return
+        colors = getattr(self, "_design_colors", None) or ui.design_b_style()
+        selected = getattr(self, "_selected_activities", list(buttons))
+        try:
+            count = int(getattr(self, "question_count", 20) or 20)
+        except (TypeError, ValueError):
+            count = 20
+        for code, button in buttons.items():
+            mark = "✓" if code in selected else "○"
+            text = f"{mark}  {self._tr('activities.item.' + code, questions=count)}"
+            try:
+                button.configure(
+                    text=text,
+                    fg_color=colors["soft"] if code in selected else colors["surface"],
+                    text_color=colors["text"],
+                    border_width=1,
+                    border_color=colors["accent"] if code in selected else colors["line"],
+                )
+            except (tk.TclError, AttributeError):
+                pass
+
+    def toggle_activity(self, code):
+        selected = list(getattr(self, "_selected_activities", []))
+        if code in selected:
+            selected.remove(code)
+        else:
+            selected.append(code)
+        order = getattr(self, "_activity_order", ("oral", "written", "grammar"))
+        self._selected_activities = [item for item in order if item in selected]
+        self._refresh_activity_rows()
+        status = getattr(self, "activities_status_lbl", None)
+        if status is not None:
+            try:
+                status.configure(text="")
+            except (tk.TclError, AttributeError):
+                pass
+
+    def save_activities(self):
+        order = getattr(self, "_activity_order", ("oral", "written", "grammar"))
+        selected = [
+            code
+            for code in order
+            if code in getattr(self, "_selected_activities", list(order))
+        ] or list(order)
+        self._selected_activities = selected
+        try:
+            directory = config.DATA_DIR
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+            path = os.path.join(directory, "activities.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({"modes": selected}, handle, separators=(",", ":"))
+        except (OSError, TypeError, ValueError):
+            pass
+        label = getattr(self, "activities_status_lbl", None)
+        if label is not None:
+            try:
+                label.configure(text=self._tr("activities.saved"))
+            except (tk.TclError, AttributeError):
+                pass
+        if callable(getattr(self, "append_log", None)):
+            self.append_log(f"[ACTIVITIES] Saved: {', '.join(selected)}")
+        self._refresh_activity_rows()
+
+    # -- history page and real in-window chart --------------------------
+    def _refresh_history_page(self):
+        """Update the 200 px stat cards and the 14-day chart card."""
+        if getattr(self, "history_page", None) is None:
+            return
+        loader = getattr(self, "_history_entries", None)
+        entries = (
+            loader()
+            if callable(loader)
+            else history.load_entries(config.HISTORY_PATH)
+        )
+        totals = history.totals(entries)
+        series = history.daily_series(entries, design_b.HISTORY_CHART_DAYS)
+        self._history_series = series
+        today = totals["today"]
+        for attribute, value in (
+            ("_history_today_value_lbl", str(today["batches"])),
+            ("_history_answers_value_lbl", str(today["answers"])),
+            ("_history_time_value_lbl", ui.format_duration(today["seconds"])),
+        ):
+            label = getattr(self, attribute, None)
+            if label is None:
+                continue
+            try:
+                label.configure(text=value)
+            except (tk.TclError, AttributeError):
+                pass
+        self._draw_history_chart()
+
+    def _draw_history_chart(self):
+        """Draw 14 real day bars and the score line inside the Tk canvas."""
+        raw = list(getattr(self, "_history_series", None) or [])
+        series = raw[-design_b.HISTORY_CHART_DAYS:]
+        while len(series) < design_b.HISTORY_CHART_DAYS:
+            series.insert(
+                0, {"date": None, "seconds": 0, "batches": 0, "score": None}
+            )
+        minutes = [max(0, int(item.get("seconds") or 0)) / 60.0 for item in series]
+        scores = [
+            item.get("score") if isinstance(item.get("score"), (int, float)) else None
+            for item in series
+        ]
+        colors = getattr(self, "_design_colors", None) or ui.design_b_style()
+        plot_width = float(design_b.HISTORY_CHART_WIDTH - 40)
+        plot_height = 165.0
+        rects = history.bar_rects(minutes, plot_width, plot_height, gap=6)
+        points = history.chart_points(scores, plot_width, plot_height, padding=8)
+        self.history_chart_bars = list(rects)
+        self.history_chart_score_points = list(points)
+        self.history_chart_score_line = True
+        self.history_bars = list(rects)
+        self.history_score_line = True
+        canvas = getattr(self, "_history_chart_canvas", None)
+        if canvas is None or not hasattr(canvas, "create_rectangle"):
+            return
+        try:
+            width_getter = getattr(canvas, "winfo_width", None)
+            height_getter = getattr(canvas, "winfo_height", None)
+            width = float(width_getter()) if callable(width_getter) else 0.0
+            if width <= 1:
+                width = float(design_b.HISTORY_CHART_WIDTH - 40)
+            height = float(height_getter()) if callable(height_getter) else 0.0
+            if height <= 1:
+                height = 196.0
+            canvas.delete("all")
+            left = 4.0
+            top = 8.0
+            plot_w = max(80.0, width - 2 * left)
+            plot_h = max(40.0, height - 30.0)
+            rects = history.bar_rects(minutes, plot_w, plot_h, gap=6)
+            points = history.chart_points(scores, plot_w, plot_h, padding=8)
+            self.history_chart_bars = list(rects)
+            self.history_chart_score_points = list(points)
+            for fraction in (0.0, 0.5, 1.0):
+                y = top + plot_h * fraction
+                canvas.create_line(
+                    left,
+                    y,
+                    left + plot_w,
+                    y,
+                    fill=colors["line"],
+                    width=1,
+                )
+            bar_width = plot_w / design_b.HISTORY_CHART_DAYS
+            for index, rect in enumerate(rects):
+                if rect is None:
+                    x0 = left + index * bar_width + 3
+                    x1 = left + (index + 1) * bar_width - 3
+                    y0 = top + plot_h
+                    y1 = y0
+                else:
+                    x0, y0, x1, y1 = rect
+                    x0 += left
+                    x1 += left
+                    y0 += top
+                    y1 += top
+                if y1 - y0 < 2:
+                    y0 = y1 - 2
+                canvas.create_rectangle(
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    fill=colors["accent"],
+                    outline="",
+                    tags=("history_bar",),
+                )
+            score_ids = []
+            run = []
+            for point in points + [None]:
+                if point is not None:
+                    run.append((left + point[0], top + point[1]))
+                else:
+                    if len(run) >= 2:
+                        for first, second in zip(run, run[1:]):
+                            score_ids.append(
+                                canvas.create_line(
+                                    first[0],
+                                    first[1],
+                                    second[0],
+                                    second[1],
+                                    fill=design_b.STRIP_ORANGE,
+                                    width=2,
+                                    tags=("history_score_line",),
+                                )
+                            )
+                    run = []
+            if not score_ids:
+                score_ids.append(
+                    canvas.create_line(
+                        left,
+                        top + plot_h - 1,
+                        left + plot_w,
+                        top + plot_h - 1,
+                        fill=design_b.STRIP_ORANGE,
+                        width=2,
+                        tags=("history_score_line",),
+                    )
+                )
+            self.history_chart_score_line = score_ids
+            self.history_score_line = score_ids
+            self.history_bars = list(rects)
+            for index in range(0, design_b.HISTORY_CHART_DAYS, 2):
+                day = series[index].get("date")
+                label = day.strftime("%d/%m") if day is not None else ""
+                if not label:
+                    continue
+                x = left + (index + 0.5) * bar_width
+                canvas.create_text(
+                    x,
+                    height - 4,
+                    text=label,
+                    anchor="s",
+                    fill=colors["muted"],
+                    font=("TkDefaultFont", 7),
+                )
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            pass
+
+    # -- owner page tabs -------------------------------------------------
+    def _owner_refresh_tab_counts(self):
+        requests = owner.pending_requests(getattr(self, "_owner_request_rows", []))
+        tickets = owner.newest_tickets(getattr(self, "_owner_ticket_rows", []))
+        self._owner_update_tab_labels(len(requests), len(tickets))
+
+    def _owner_update_tab_labels(self, requests_count=None, tickets_count=None):
+        buttons = getattr(self, "owner_tab_buttons", None) or {}
+        if not buttons:
+            return
+        if requests_count is None:
+            requests_count = len(
+                owner.pending_requests(getattr(self, "_owner_request_rows", []))
+            )
+        if tickets_count is None:
+            tickets_count = len(
+                owner.newest_tickets(getattr(self, "_owner_ticket_rows", []))
+            )
+        active = getattr(self, "_owner_active_tab", "requests")
+        colors = getattr(self, "_design_colors", None) or ui.design_b_style()
+        labels = {
+            "requests": self._tr("owner.tabs.requests", count=requests_count),
+            "licences": self._tr("owner.tabs.licences"),
+            "tickets": self._tr("owner.tabs.tickets", count=tickets_count),
+        }
+        for tab, button in buttons.items():
+            try:
+                button.configure(
+                    text=labels.get(tab, tab),
+                    fg_color=colors["accent"] if tab == active else "transparent",
+                    text_color="#ffffff" if tab == active else colors["muted"],
+                )
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _owner_select_tab(self, tab):
+        if tab not in ("requests", "licences", "tickets"):
+            return
+        self._owner_active_tab = tab
+        boxes = {
+            "requests": getattr(self, "_owner_requests_box", None),
+            "licences": getattr(self, "_owner_licences_box", None),
+            "tickets": getattr(self, "_owner_tickets_box", None),
+        }
+        for name, box in boxes.items():
+            if box is None:
+                continue
+            try:
+                if name == tab:
+                    box.pack(fill="both", expand=True, anchor="nw")
+                elif box.winfo_manager():
+                    box.pack_forget()
+            except (tk.TclError, AttributeError):
+                pass
+        self._owner_update_tab_labels()
+
+    # -- multi mode ------------------------------------------------------
+    def _multi_status(self):
+        installed = detect_installed_browsers()
+        return multi_mode.account_status(
+            installed=installed,
+            enabled=bool(getattr(self, "_multi_enabled", False)),
+            connected={
+                1: bool(getattr(self, "_multi_account1_connected", True)),
+                2: bool(getattr(self, "_multi_account2_connected", False)),
+            },
+        )
+
+    def _refresh_multi_state(self, status=None):
+        status = status or self._multi_status()
+        accounts = status.get("accounts") or {}
+        colors = getattr(self, "_design_colors", None) or ui.design_b_style()
+        labels = getattr(self, "multi_account_labels", {}) or {}
+        missing = list(status.get("missing_browsers") or [])
+        for number in (1, 2):
+            account = accounts.get(number) or {}
+            browser = account.get("browser") or ""
+            if not browser and number == 2 and len(missing) == 1:
+                browser = missing[0]
+            if number == 1:
+                connected = bool(browser) and bool(
+                    getattr(self, "_multi_account1_connected", True)
+                )
+            else:
+                connected = bool(browser) and bool(
+                    getattr(self, "_multi_account2_connected", False)
+                )
+            text = multi_mode.status_text(number, browser, connected, self._tr)
+            label = labels.get(number)
+            if label is not None:
+                try:
+                    label.configure(
+                        text=text,
+                        text_color=colors["text"] if browser else colors["muted"],
+                    )
+                except (tk.TclError, AttributeError):
+                    pass
+        self._multi_missing_browser = status.get("missing_browser") or (
+            missing[0] if missing else ""
+        )
+        missing_label = getattr(self, "multi_missing_lbl", None)
+        if missing_label is not None:
+            try:
+                if len(missing) == 1:
+                    missing_label.configure(
+                        text=self._tr("multi.missing", browser=missing[0])
+                    )
+                    if not missing_label.winfo_manager():
+                        missing_label.pack(anchor="w", pady=(0, 6))
+                elif missing:
+                    missing_label.configure(text=self._tr("multi.missing_none"))
+                    if not missing_label.winfo_manager():
+                        missing_label.pack(anchor="w", pady=(0, 6))
+                else:
+                    missing_label.configure(text="")
+                    if missing_label.winfo_manager():
+                        missing_label.pack_forget()
+            except (tk.TclError, AttributeError):
+                pass
+        download = getattr(self, "multi_download_btn", None)
+        url = status.get("download_url") or ""
+        if download is not None:
+            try:
+                if missing and url:
+                    download.configure(
+                        text=self._tr(
+                            "multi.download", browser=self._multi_missing_browser
+                        ),
+                        command=lambda: getattr(self, "_multi_open_download")(),
+                    )
+                    download.pack(anchor="w", pady=(0, 10))
+                elif download.winfo_manager():
+                    download.pack_forget()
+            except (tk.TclError, AttributeError):
+                pass
+        enabled = bool(getattr(self, "_multi_enabled", False))
+        enable = getattr(self, "multi_enable_btn", None)
+        if enable is not None:
+            try:
+                if enabled:
+                    enable.pack_forget()
+                else:
+                    enable.configure(state="disabled" if missing else "normal")
+                    if not enable.winfo_manager():
+                        enable.pack(anchor="w", pady=(2, 4))
+            except (tk.TclError, AttributeError):
+                pass
+        action_row = getattr(self, "multi_action_row", None)
+        if action_row is not None:
+            try:
+                if enabled:
+                    action_row.pack(anchor="w", pady=(2, 4))
+                    for key in (
+                        "multi_open1_btn",
+                        "multi_open2_btn",
+                        "multi_disable_btn",
+                    ):
+                        button = getattr(self, key, None)
+                        if button is not None and not button.winfo_manager():
+                            button.pack(side="left", padx=(0, 8))
+                elif action_row.winfo_manager():
+                    action_row.pack_forget()
+            except (tk.TclError, AttributeError):
+                pass
+        confirm = getattr(self, "multi_confirm_btn", None)
+        if confirm is not None:
+            try:
+                if enabled and not getattr(self, "_multi_account2_connected", False):
+                    confirm.configure(state="normal")
+                    if not confirm.winfo_manager():
+                        confirm.pack(anchor="w", pady=(6, 0))
+                elif confirm.winfo_manager():
+                    confirm.pack_forget()
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _launch_multi_browser(self, account, candidate, url=None):
+        """Launch one account's browser on its own profile and port."""
+        try:
+            result = multi_mode.launch_login_browser(
+                account, candidate, url=url or multi_mode.LOGIN_URL
+            )
+        except Exception as exc:
+            message = self._tr("multi.missing_none")
+            self.append_log(
+                f"[MULTI] Could not open account {account} browser: {exc}"
+            )
+            self._multi_launch_error = str(exc)
+            self._multi_missing_browser = message
+            return None
+        self._multi_launch_result = result
+        results = getattr(self, "_multi_launch_results", None)
+        if not isinstance(results, dict):
+            results = {}
+            self._multi_launch_results = results
+        results[account] = result
+        return result
+
+    def _configure_multi_account_bot(self, bot, account, account_config):
+        """Give one controller its browser, profile, port and batch file."""
+        if bot is None:
+            return bot
+        bot.account_number = account
+        bot.profile_dir = account_config["profile_dir"]
+        bot.browser_name = account_config["browser"]
+        bot.debug_port = account_config["debug_port"]
+        bot.cdp_port = account_config["debug_port"]
+        bot.device_slot = account_config.get("device_slot", account)
+        bot.batch_state_path = account_config.get("batch_state_path") or os.path.join(
+            config.DATA_DIR, f"batch-compte-{account}.json"
+        )
+        bot.start_url = account_config.get("login_url") or multi_mode.LOGIN_URL
+        return bot
+
+    def _configure_multi_batch(self, bot):
+        """Copy the Console targets and rhythm to a second account."""
+        if bot is None:
+            return
+        for attribute in (
+            "target_activities",
+            "target_accuracy",
+            "time_per_activity_mins",
+            "auto_chain",
+        ):
+            try:
+                setattr(bot, attribute, getattr(self.bot, attribute))
+            except (AttributeError, TypeError, ValueError):
+                pass
+        bot.question_count = int(getattr(self, "question_count", 20) or 20)
+        setter = getattr(bot, "set_rhythm", None)
+        if callable(setter):
+            try:
+                setter(getattr(self, "rhythm_name", pacing.DEFAULT_RHYTHM))
+            except Exception:
+                pass
+
+    def _start_multi_account_two(self, account_config):
+        """Create and start the account 2 engine in its own browser."""
+        def log(message):
+            try:
+                self.append_log(f"[ACCOUNT 2] {message}")
+            except Exception:
+                pass
+
+        def status(message):
+            log(message)
+
+        def progress(ratio, label):
+            return None
+
+        def telemetry(sensor, active):
+            return None
+
+        def event(name, payload):
+            self._multi_engine_event(2, name, payload)
+
+        bot = BotController(
+            log_callback=log,
+            status_callback=status,
+            progress_callback=progress,
+            telemetry_callback=telemetry,
+            ready_callback=None,
+            event_callback=event,
+            account_number=2,
+            profile_dir=account_config["profile_dir"],
+            browser_name=account_config["browser"],
+            debug_port=account_config["debug_port"],
+            batch_state_path=account_config.get("batch_state_path")
+            or os.path.join(config.DATA_DIR, "batch-compte-2.json"),
+            start_url=multi_mode.LOGIN_URL,
+            cdp_port=account_config["debug_port"],
+        )
+        self._multi_bot = bot
+        self._configure_multi_batch(bot)
+        self._start_multi_engine(bot)
+        return bot
+
+    def _start_multi_engine(self, bot):
+        def runner():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            bot.loop = loop
+            try:
+                loop.run_until_complete(bot.main_loop())
+            except Exception as exc:
+                try:
+                    self.append_log(f"[ACCOUNT 2 ENGINE ERROR] {exc}")
+                except Exception:
+                    pass
+            finally:
+                try:
+                    loop.close()
+                except Exception:
+                    pass
+
+        thread = threading.Thread(target=runner, daemon=True)
+        self._multi_thread = thread
+        thread.start()
+
+    def activate_multi_mode(self):
+        """Turn on two-account mode and open account 2's login page."""
+        status = self._multi_status()
+        if status.get("missing_browsers"):
+            self._refresh_multi_state(status)
+            self.append_log(
+                "[MULTI] Missing browser: "
+                + ", ".join(status.get("missing_browsers") or [])
+            )
+            return False
+        installed = detect_installed_browsers()
+        config1 = multi_mode.account_config(1, installed)
+        config2 = multi_mode.account_config(2, installed)
+        self._multi_config_1 = config1
+        self._multi_config_2 = config2
+        self._multi_enabled = True
+        self._multi_account1_connected = True
+        self._multi_account2_connected = False
+        multi_mode.set_enabled(True)
+        self._configure_multi_account_bot(self.bot, 1, config1)
+        launch1 = self._launch_multi_browser(1, config1["browser_candidate"])
+        reset = getattr(self.bot, "reset_for_restart", None)
+        if callable(reset):
+            reset()
+        starter = getattr(self, "_start_background_thread", None)
+        if callable(starter):
+            starter()
+        launch2 = self._launch_multi_browser(2, config2["browser_candidate"])
+        self._start_multi_account_two(config2)
+        self.append_log(
+            self._tr(
+                "multi.opened", number=2, browser=config2["browser"]
+            )
+        )
+        self.append_log(self._tr("multi.enabled_log"))
+        self._refresh_multi_state()
+        return bool(launch1 is not None and launch2 is not None)
+
+    def disable_multi_mode(self):
+        """Turn off multi mode and return to the normal single session."""
+        bot = getattr(self, "_multi_bot", None)
+        if bot is not None:
+            bot.running = False
+            bot.shutdown_requested = True
+        self._multi_bot = None
+        self._multi_thread = None
+        self._multi_enabled = False
+        self._multi_account2_connected = False
+        multi_mode.set_enabled(False)
+        for attribute, value in (
+            ("account_number", 1),
+            ("profile_dir", None),
+            ("browser_name", None),
+            ("debug_port", None),
+            ("cdp_port", None),
+            ("batch_state_path", config.BATCH_STATE_PATH),
+        ):
+            try:
+                setattr(self.bot, attribute, value)
+            except Exception:
+                pass
+        self.append_log(self._tr("multi.disabled_log"))
+        self._refresh_multi_state()
+        try:
+            if getattr(self.bot, "engine_alive", False) and callable(
+                getattr(self.bot, "request_restart", None)
+            ):
+                self.bot.request_restart()
+            elif callable(getattr(self, "restart_engine", None)) and not getattr(
+                self, "_closed", True
+            ):
+                self.restart_engine()
+        except Exception:
+            pass
+        return True
+
+    def open_multi_account(self, number):
+        """Open account 1 or 2 again in its own browser and profile."""
+        try:
+            number = int(number)
+        except (TypeError, ValueError):
+            return None
+        status = self._multi_status()
+        account = (status.get("accounts") or {}).get(number) or {}
+        candidate = account.get("browser_candidate")
+        if candidate is None:
+            self._refresh_multi_state(status)
+            return None
+        result = self._launch_multi_browser(number, candidate)
+        if result is not None:
+            self.append_log(
+                self._tr(
+                    "multi.opened",
+                    number=number,
+                    browser=account.get("browser") or "",
+                )
+            )
+        self._refresh_multi_state()
+        return result
+
+    def confirm_multi_login(self):
+        """Mark the manual account 2 sign-in as done."""
+        self._multi_account2_connected = True
+        multi_mode.set_connected(2, True)
+        self.append_log(self._tr("multi.connected_log"))
+        self._refresh_multi_state()
+        return True
+
+    def _multi_open_download(self):
+        """Open the free download page for the missing browser."""
+        browser = getattr(self, "_multi_missing_browser", "") or (
+            multi_mode.missing_browser(detect_installed_browsers())
+        )
+        url = multi_mode.download_url(browser)
+        if not url:
+            return None
+        try:
+            webbrowser.open(url)
+        except Exception as exc:
+            self.append_log(f"[MULTI] Could not open download page: {exc}")
+            return None
+        self.append_log(f"[MULTI] Download page: {url}")
+        return url
+
+    def _multi_engine_event(self, number, name, payload):
+        schedule_ui(self, self._multi_handle_event, number, name, payload or {})
+
+    def _record_multi_history(self, number, status, payload=None):
+        payload = payload or {}
+        bot = getattr(self, "_multi_bot", None) or self.bot
+        duration = payload.get("duration")
+        if duration is None:
+            started = getattr(bot, "_progress_started_at", None)
+            duration = max(0, int(time.monotonic() - started)) if started else 0
+        score = payload.get("score")
+        if score is None:
+            score = progress.score_percentage(
+                getattr(bot, "score_correct", 0),
+                getattr(bot, "score_total", 0),
+                getattr(bot, "score_available", False),
+            )
+        activity = payload.get("activity")
+        if not activity:
+            try:
+                activity = bot._activity_name()
+            except Exception:
+                activity = ""
+        history.record_batch(
+            config.HISTORY_PATH,
+            target=payload.get("target", getattr(bot, "target_activities", 0)),
+            completed=payload.get(
+                "completed", getattr(bot, "completed_activities", 0)
+            ),
+            minutes=payload.get(
+                "minutes", getattr(bot, "time_per_activity_mins", 15)
+            ),
+            accuracy=payload.get("accuracy", getattr(bot, "target_accuracy", 85)),
+            status=status,
+            answers=payload.get("answers", getattr(bot, "answers_given", 0)),
+            score=score,
+            duration=duration,
+            restarts=payload.get("restarts", getattr(bot, "restart_count", 0)),
+            licence_state=payload.get("licence_state", self._licence_state()),
+            batch_id=payload.get("batch_id", getattr(bot, "batch_id", "")),
+            activity=activity,
+            account=str(number),
+        )
+
+    def _multi_handle_event(self, number, name, payload):
+        if getattr(self, "_closed", False):
+            return
+        bot = getattr(self, "_multi_bot", None)
+        if name == "batch_complete":
+            self._record_multi_history(number, "completed", payload)
+            if bot is not None:
+                bot.running = False
+            self.append_log(f"[ACCOUNT {number}] Batch completed.")
+            self._refresh_history_window()
+        elif name == "engine_paused":
+            if bot is not None:
+                bot.running = False
+            self.append_log(f"[ACCOUNT {number}] Engine paused.")
+        elif name == "licence_invalid":
+            self.append_log(f"[ACCOUNT {number}] Licence invalid.")
 
     # -- presets, language and live retranslation -----------------------
     def _preset_menu_values(self):
@@ -3756,29 +5018,65 @@ class GlobalExamDashboard(ctk.CTk):
                 continue
             alive.append((widget, option, key, kwargs))
         self._static_texts = alive
+        wordmark_lbl = getattr(self, "wordmark_lbl", None)
+        if wordmark_lbl is not None:
+            try:
+                wordmark = self._tr("app.wordmark")
+                first, _, rest = wordmark.partition(" ")
+                wordmark_lbl.configure(text=first)
+                self.wordmark_accent_lbl.configure(text=rest)
+            except (tk.TclError, AttributeError):
+                pass
         try:
-            wordmark = self._tr("app.wordmark")
-            first, _, rest = wordmark.partition(" ")
-            self.wordmark_lbl.configure(text=first)
-            self.wordmark_accent_lbl.configure(text=rest)
-            self.email_lbl.configure(text=self._short_licence())
-            self._refresh_licence_plan()
-            self.licence_meta_lbl.configure(
-                text=self._tr(
-                    "licence.meta", version=self.version, platform=self.platform_name
-                ).upper()
-            )
+            email_lbl = getattr(self, "email_lbl", None)
+            if email_lbl is not None:
+                email_lbl.configure(text=self._short_licence())
+            if callable(getattr(self, "_refresh_licence_plan", None)):
+                self._refresh_licence_plan()
+            meta_lbl = getattr(self, "licence_meta_lbl", None)
+            if meta_lbl is not None:
+                meta_lbl.configure(
+                    text=self._tr(
+                        "licence.meta", version=self.version, platform=self.platform_name
+                    ).upper()
+                )
             for code, badge in getattr(self, "badges", {}).items():
                 key = getattr(self, "_sensor_keys", {}).get(code)
                 name_lbl = getattr(badge, "name_lbl", None)
                 if key and name_lbl is not None:
                     name_lbl.configure(text=self._tr(key))
-            self.language_switch.set("FR" if i18n.get_language() == "fr" else "EN")
-            self.preset_menu.configure(values=self._preset_menu_values())
-            self._sync_preset()
+            current_language = "FR" if i18n.get_language() == "fr" else "EN"
+            switch = getattr(self, "language_switch", None)
+            if switch is not None:
+                switch.set(current_language)
+            settings_switch = getattr(self, "settings_language_switch", None)
+            if settings_switch is not None:
+                settings_switch.set(current_language)
+            language_value = getattr(self, "language_value_lbl", None)
+            if language_value is not None:
+                language_value.configure(
+                    text="Français" if i18n.get_language() == "fr" else "English"
+                )
+            menu = getattr(self, "preset_menu", None)
+            if menu is not None:
+                menu.configure(values=self._preset_menu_values())
+                self._sync_preset()
             self._sync_question_buttons()
+            self._sync_rhythm_buttons()
             self._fit_tool_widths()
-        except (tk.TclError, AttributeError):
+            self._update_auto_start_label()
+            self._refresh_activity_rows()
+            self._refresh_multi_state()
+            self._owner_refresh_tab_counts()
+            title = getattr(self, "page_title_lbl", None)
+            if title is not None:
+                page = getattr(self, "current_page", "console")
+                title.configure(
+                    text=self._tr(design_b.RAIL_LABEL_KEYS.get(page, "nav.console"))
+                )
+            self._sync_nav_icons(getattr(self, "current_page", "console"))
+            self._draw_history_chart()
+        except (tk.TclError, AttributeError, TypeError):
             pass
 
         if self.bot.running:
@@ -3941,6 +5239,54 @@ class GlobalExamDashboard(ctk.CTk):
     def open_owner_panel(self):
         """Open the owner panel. Normal licences never get past this guard."""
         if not self._is_owner_account():
+            return
+        if getattr(self, "pages", None) is not None:
+            self.show_page("owner")
+            colors = ui.design_b_style()
+            self._owner_colors = colors
+            self._owner_window = getattr(self, "owner_page", None)
+            self._owner_refresh_job = None
+            self._owner_refreshing = False
+            self._owner_admin_client = None
+            self._owner_can_admin = False
+            self._owner_prompt_window = None
+            self._owner_confirm_window = None
+            self._owner_request_cards = []
+            self._owner_licence_cards = []
+            self._owner_ticket_cards = []
+            self._owner_request_rows = []
+            self._owner_licence_rows = []
+            self._owner_ticket_rows = []
+            try:
+                bundled_secrets, _ = load_secrets()
+            except Exception:
+                bundled_secrets = {}
+            url, key, path = owner.load_owner_credentials(
+                app_secrets=bundled_secrets or {}
+            )
+            if not owner.owner_credentials_ready(url, key):
+                self._owner_set_status(
+                    self._tr("owner.key_missing", path=path), "warn"
+                )
+                self._owner_render_requests([])
+                self._owner_render_licences([])
+                self._owner_render_tickets([])
+                return
+            try:
+                self._owner_admin_client = owner.create_owner_client(url, key)
+            except Exception as exc:
+                self._owner_admin_client = None
+                self._owner_can_admin = False
+                self._owner_set_status(
+                    self._tr("owner.key_error", error=str(exc)[:200]), "danger"
+                )
+                self._owner_render_requests([])
+                self._owner_render_licences([])
+                self._owner_render_tickets([])
+                return
+            self._owner_can_admin = True
+            self._owner_refresh_async()
+            self._owner_schedule_refresh()
             return
         window, _close, content, footer, colors = self._open_dialog(
             "_owner_window", "owner", 1320, 760, 1040, 600
@@ -4188,6 +5534,9 @@ class GlobalExamDashboard(ctk.CTk):
             )
             empty.pack(fill="x", padx=8, pady=10)
             self._owner_request_cards = [empty]
+            updater = getattr(self, "_owner_update_tab_labels", None)
+            if callable(updater):
+                updater(0, None)
             return
         cards = []
         for row in pending:
@@ -4236,6 +5585,9 @@ class GlobalExamDashboard(ctk.CTk):
                 refuse.pack(side="left")
             cards.append(card)
         self._owner_request_cards = cards
+        updater = getattr(self, "_owner_update_tab_labels", None)
+        if callable(updater):
+            updater(len(cards), None)
 
     def _owner_action_button(self, parent, key, command, role="outline"):
         text = self._tr(key)
@@ -4243,10 +5595,10 @@ class GlobalExamDashboard(ctk.CTk):
             parent,
             role=role,
             text=text,
-            width=self._stable_button_width(key, minimum=64, padding=18),
-            height=26,
-            corner_radius=8,
-            font=_font("body", 8, "bold"),
+            width=design_b.OWNER_ACTION_WIDTH,
+            height=36,
+            corner_radius=10,
+            font=_font("body", 9, "bold"),
             command=command,
         )
 
@@ -4368,6 +5720,9 @@ class GlobalExamDashboard(ctk.CTk):
             )
             empty.pack(fill="x", padx=8, pady=10)
             self._owner_ticket_cards = [empty]
+            updater = getattr(self, "_owner_update_tab_labels", None)
+            if callable(updater):
+                updater(None, 0)
             return
         cards = []
         for row in tickets:
@@ -4432,6 +5787,9 @@ class GlobalExamDashboard(ctk.CTk):
                 close_button.pack(anchor="w", padx=12, pady=(0, 10))
             cards.append(card)
         self._owner_ticket_cards = cards
+        updater = getattr(self, "_owner_update_tab_labels", None)
+        if callable(updater):
+            updater(None, len(cards))
 
     def _owner_close_ticket(self, row, reply_entry=None):
         row = row if isinstance(row, dict) else {}
@@ -4468,7 +5826,7 @@ class GlobalExamDashboard(ctk.CTk):
                 setattr(self, attribute, None)
         window = getattr(self, "_owner_window", None)
         self._owner_window = None
-        if window is not None:
+        if window is not None and window is not getattr(self, "owner_page", None):
             try:
                 window.destroy()
             except Exception:
@@ -5226,6 +6584,11 @@ class GlobalExamDashboard(ctk.CTk):
 
     # -- preferences -----------------------------------------------------
     def open_preferences(self):
+        if getattr(self, "pages", None) is not None:
+            self.show_page("settings")
+            self._sync_rhythm_buttons()
+            self._update_auto_start_label()
+            return
         window, close, container, footer, colors = self._open_dialog(
             "_prefs_window", "prefs", 640, 740, 560, 620
         )
@@ -5379,7 +6742,7 @@ class GlobalExamDashboard(ctk.CTk):
                 button_hover_color=colors["text"],
                 corner_radius=9,
                 border_width=0,
-                command=self.on_preferences_toggle,
+                command=lambda: self.on_preferences_toggle(),
             )
             if self.settings[setting_key]:
                 switch.select()
@@ -5689,11 +7052,28 @@ class GlobalExamDashboard(ctk.CTk):
         if auto_start_switch is not None:
             self.settings["auto_start"] = bool(auto_start_switch.get())
         self._save_settings_now()
+        updater = getattr(self, "_update_auto_start_label", None)
+        if callable(updater):
+            updater()
         if (
             auto_start_switch is not None
             and bool(self.settings.get("auto_start", False)) != previous_auto_start
         ):
             self._apply_auto_start(bool(self.settings.get("auto_start", False)))
+
+    def _update_auto_start_label(self):
+        label = getattr(self, "auto_start_status_lbl", None)
+        if label is None:
+            return
+        key = (
+            "settings.auto_start_on"
+            if self.settings.get("auto_start")
+            else "settings.auto_start_off"
+        )
+        try:
+            label.configure(text=self._tr(key))
+        except (tk.TclError, AttributeError):
+            pass
 
     def _apply_auto_start(self, enabled):
         """Apply the 24-7 login hook and report the result in plain words."""
@@ -5737,10 +7117,16 @@ class GlobalExamDashboard(ctk.CTk):
             return "invalid"
         return "valid" if getattr(self.bot, "authorized_email", "") else "unknown"
 
-    def _record_batch_history(self, status, payload=None):
+    def _record_batch_history(self, status, payload=None, account=None):
         """Write one small history line for a finished or stopped batch."""
         payload = payload or {}
         bot = self.bot
+        if account is None:
+            if getattr(self, "_multi_enabled", False):
+                number = getattr(bot, "account_number", 1) or 1
+                account = str(number)
+            else:
+                account = ""
         duration = payload.get("duration")
         if duration is None:
             started = getattr(bot, "_progress_started_at", None)
@@ -5772,9 +7158,14 @@ class GlobalExamDashboard(ctk.CTk):
             licence_state=payload.get("licence_state", self._licence_state()),
             batch_id=payload.get("batch_id", getattr(bot, "batch_id", "")),
             activity=activity,
+            account=account,
         )
 
     def open_history(self):
+        if getattr(self, "pages", None) is not None:
+            self.show_page("history")
+            self._refresh_history_window()
+            return
         window, close, container, footer, colors = self._open_dialog(
             "_history_window", "history", 800, 680, 640, 540
         )
@@ -5895,7 +7286,7 @@ class GlobalExamDashboard(ctk.CTk):
         self._fit_dialog_footer(footer, actions, action_buttons, close_button)
         self._refresh_history_window()
 
-    def _history_canvas(self, parent, colors):
+    def _history_canvas(self, parent, colors, height=110):
         """Use a Tk canvas when available, with a quiet frame fallback for tests."""
         try:
             canvas = tk.Canvas(
@@ -5903,13 +7294,13 @@ class GlobalExamDashboard(ctk.CTk):
                 background=colors["log_bg"],
                 highlightthickness=0,
                 borderwidth=0,
-                height=110,
+                height=height,
             )
             if not hasattr(canvas, "create_line"):
                 raise AttributeError("canvas unavailable")
             return canvas
         except (tk.TclError, AttributeError, TypeError):
-            return ctk.CTkFrame(parent, fg_color=colors["log_bg"], height=110)
+            return ctk.CTkFrame(parent, fg_color=colors["log_bg"], height=height)
 
     def _draw_history_charts(self):
         """Paint the two small charts with Tk canvas primitives."""
@@ -6013,6 +7404,9 @@ class GlobalExamDashboard(ctk.CTk):
         return history.load_entries(config.HISTORY_PATH) or legacy
 
     def _refresh_history_window(self):
+        if getattr(self, "history_page", None) is not None:
+            self._refresh_history_page()
+            return
         if self._history_window is None or not self._history_window.winfo_exists():
             return
         loader = getattr(self, "_history_entries", None)
@@ -6058,8 +7452,14 @@ class GlobalExamDashboard(ctk.CTk):
                         if record["score"] is not None
                         else self._tr("history.no_score")
                     )
+                    marker = ""
+                    if record.get("account"):
+                        marker = self._tr(
+                            "history.account_mark", account=record["account"]
+                        )
                     lines.append(
-                        self._tr(
+                        marker
+                        + self._tr(
                             "history.row2",
                             date=moment,
                             activities=record["activities"],
@@ -6835,72 +8235,140 @@ class GlobalExamDashboard(ctk.CTk):
         orbit_state.save_settings(config.SETTINGS_PATH, values)
 
     def _update_prompt_choice(self, version, notes=""):
-        """Night Orbit popup: Update now or Later (24 hour snooze)."""
+        """Design B update popup: Later (170 px) or Update now (260 px)."""
         choice = {"value": "later"}
-        window, close, content, footer, colors = self._open_dialog(
-            "_update_prompt_window", "update.prompt", 520, 310, 420, 240
+        colors = ui.design_b_style()
+        existing = getattr(self, "_update_prompt_window", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.lift()
+                    existing.focus_force()
+                    return "later"
+            except (tk.TclError, AttributeError):
+                pass
+        window = ctk.CTkToplevel(self)
+        self._update_prompt_window = window
+        try:
+            window.title(self._tr("update.prompt.title"))
+            window.configure(fg_color=colors["bg"])
+            window.transient(self)
+            screen_w = int(window.winfo_screenwidth())
+            screen_h = int(window.winfo_screenheight())
+            popup_w = design_b.UPDATE_CARD_WIDTH + 80
+            popup_h = 420
+            window.geometry(
+                ui.center_geometry(popup_w, popup_h, screen_w, screen_h)
+            )
+            window.resizable(False, False)
+        except (tk.TclError, AttributeError, TypeError):
+            pass
+
+        card = ctk.CTkFrame(
+            window,
+            fg_color=colors["surface"],
+            corner_radius=design_b.DIALOG_RADIUS,
+            border_width=0,
+            width=design_b.UPDATE_CARD_WIDTH,
         )
-        if window is None:
-            return "later"
-        ctk.CTkLabel(
-            content,
+        card.pack(padx=30, pady=26)
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=26, pady=26)
+        title_lbl = ctk.CTkLabel(
+            inner,
+            text=self._tr("update.prompt.title"),
+            text_color=colors["text"],
+            font=_font("display", 21, "bold"),
+            anchor="w",
+            justify="left",
+            height=30,
+        )
+        title_lbl.pack(fill="x")
+        body_lbl = ctk.CTkLabel(
+            inner,
             text=self._tr("update.prompt.body", version=version),
             text_color=colors["text"],
-            font=_font("body", 12, "bold"),
-            wraplength=460,
+            font=_font("body", 11),
+            wraplength=design_b.UPDATE_CARD_WIDTH - 52,
             justify="left",
             anchor="w",
-        ).pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(
-            content,
+        )
+        body_lbl.pack(fill="x", pady=(12, 8))
+        detail_lbl = ctk.CTkLabel(
+            inner,
             text=self._tr("update.prompt.detail", current=CURRENT_VERSION),
             text_color=colors["muted"],
             font=_font("body", 9),
-            wraplength=460,
+            wraplength=design_b.UPDATE_CARD_WIDTH - 52,
             justify="left",
             anchor="w",
-        ).pack(fill="x", pady=(0, 8))
+        )
+        detail_lbl.pack(fill="x")
         if notes:
-            ctk.CTkLabel(
-                content,
+            notes_lbl = ctk.CTkLabel(
+                inner,
                 text=notes[:700],
                 text_color=colors["muted"],
                 font=_font("body", 9),
-                wraplength=460,
+                wraplength=design_b.UPDATE_CARD_WIDTH - 52,
                 justify="left",
                 anchor="w",
-            ).pack(fill="x")
+            )
+            notes_lbl.pack(fill="x", pady=(8, 0))
+        buttons = ctk.CTkFrame(inner, fg_color="transparent")
+        buttons.pack(fill="x", pady=(18, 0))
 
         def choose(value):
             choice["value"] = value
-            close()
+            if getattr(self, "_update_prompt_window", None) is window:
+                self._update_prompt_window = None
+            try:
+                window.destroy()
+            except (tk.TclError, AttributeError):
+                pass
 
-        later_button = self._dialog_button(
-            footer, "update.prompt.later", lambda: choose("later"), width=120, height=32
+        self._update_prompt_later = self._button(
+            buttons,
+            role="secondary",
+            text=self._tr("update.prompt.later"),
+            width=design_b.UPDATE_LATER_WIDTH,
+            height=44,
+            corner_radius=10,
+            font=_font("body", 10, "bold"),
+            command=lambda: choose("later"),
         )
-        now_button = self._dialog_button(
-            footer,
-            "update.prompt.now",
-            lambda: choose("now"),
+        self._update_prompt_later.pack(side="right")
+        self._update_prompt_now = self._button(
+            buttons,
             role="primary",
-            width=210,
-            height=32,
+            text=self._tr("update.prompt.now"),
+            width=design_b.UPDATE_NOW_WIDTH,
+            height=44,
+            corner_radius=10,
+            font=_font("body", 10, "bold"),
+            command=lambda: choose("now"),
         )
-        now_button.pack(side="right", padx=(8, 0))
-        later_button.pack(side="right")
+        self._update_prompt_now.pack(side="right", padx=(0, 12))
         try:
-            window.transient(self)
-            window.grab_set()
+            window.protocol("WM_DELETE_WINDOW", lambda: choose("later"))
+        except (tk.TclError, AttributeError):
+            pass
+        try:
             window.lift()
             window.focus_force()
-            window.wait_window()
-        except (tk.TclError, RuntimeError):
+            window.grab_set()
+        except (tk.TclError, AttributeError, RuntimeError):
             pass
-        finally:
+        wait = getattr(window, "wait_window", None)
+        if callable(wait):
             try:
-                window.grab_release()
-            except Exception:
+                wait()
+            except (tk.TclError, RuntimeError):
                 pass
+        try:
+            window.grab_release()
+        except (tk.TclError, AttributeError, RuntimeError):
+            pass
         return choice["value"]
 
     def _update_checked(self, manifest, silent=None):
@@ -7146,6 +8614,8 @@ class GlobalExamDashboard(ctk.CTk):
 
     def _apply_appearance(self):
         """Re-colour the main window after a light/dark switch."""
+        if getattr(self, "pages", None) is not None:
+            self.appearance = "light"
         style = ui.dashboard_style(self.appearance)
         try:
             self.configure(fg_color=style["bg"])
@@ -7170,9 +8640,11 @@ class GlobalExamDashboard(ctk.CTk):
             except tk.TclError:
                 pass
         for label, role in self._appearance_labels:
+            if role == "nav":
+                continue
             try:
                 label.configure(text_color=style[role])
-            except tk.TclError:
+            except (tk.TclError, KeyError):
                 pass
         for widget, role in self._appearance_textboxes:
             try:
@@ -7255,6 +8727,8 @@ class GlobalExamDashboard(ctk.CTk):
             appearance = ui.normalise_appearance(ctk.get_appearance_mode())
         except Exception:
             appearance = self.appearance
+        if getattr(self, "pages", None) is not None:
+            appearance = "light"
         if appearance != self.appearance:
             self.appearance = appearance
             self._apply_appearance()
@@ -8340,6 +9814,13 @@ class GlobalExamDashboard(ctk.CTk):
             self.countdown_active = True
             self._tick_timer()
 
+        multi_bot = getattr(self, "_multi_bot", None)
+        if getattr(self, "_multi_enabled", False) and multi_bot is not None:
+            self._configure_multi_batch(multi_bot)
+            multi_bot.running = True
+            self.append_log(
+                f"\n[ACCOUNT 2 STARTED] Queue: {self.bot.target_activities} activities"
+            )
         self.set_badge("ENG", "ok", "RUN")
         self.update_status(self._tr("engine.running"))
         self.append_log(f"\n[STARTED] Queue: {self.bot.target_activities} activities")
@@ -8347,11 +9828,17 @@ class GlobalExamDashboard(ctk.CTk):
         self._refresh_next_step()
 
     def stop_bot(self):
-        if not self.bot.running and not self._start_when_ready:
+        multi_bot = getattr(self, "_multi_bot", None)
+        multi_interrupted = bool(
+            multi_bot is not None and getattr(multi_bot, "running", False)
+        )
+        if not self.bot.running and not self._start_when_ready and not multi_interrupted:
             return
         self._start_when_ready = False
         interrupted = bool(self.bot.running and self.bot.target_activities > 0)
         self.bot.running = False
+        if multi_bot is not None:
+            multi_bot.running = False
         self.countdown_active = False
         self._paused_error = None
         setter = getattr(self, "_set_live_progress_state", None)
@@ -8374,6 +9861,10 @@ class GlobalExamDashboard(ctk.CTk):
                     status="stopped",
                 )
             self._batch_paused_recorded = True
+            self._refresh_history_window()
+        if multi_interrupted:
+            self._record_multi_history(2, "stopped")
+            self.append_log("[ACCOUNT 2 PAUSED] Bot paused by user.")
             self._refresh_history_window()
         self._sync_action_buttons()
         self._refresh_next_step()
@@ -8883,6 +10374,13 @@ class GlobalExamDashboard(ctk.CTk):
         self._save_settings_now()
         self.bot.running = False
         self.bot.shutdown_requested = True
+        multi_bot = getattr(self, "_multi_bot", None)
+        if multi_bot is not None:
+            try:
+                multi_bot.running = False
+                multi_bot.shutdown_requested = True
+            except Exception:
+                pass
         # Report offline in the background: a network round trip here froze the
         # window on quit (macOS shows the spinning beachball until it times out).
         threading.Thread(target=self._report_offline_status, daemon=True).start()
