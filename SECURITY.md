@@ -22,7 +22,9 @@
 - Client 3.5.8 uses the project's publishable key (`sb_publishable_...`). The GitHub Actions secret `GE_SECRETS_JSON` holds the Supabase URL and that publishable key only. The 3.5.8 Windows bundle and macOS DMG were checked: their `ge_secrets.json` contains the publishable key, not the old legacy anon key. Published 3.5.7 builds also embed the publishable key.
 - The legacy JWT-based `anon` and `service_role` keys are disabled. A request with the old legacy anon key returns `401` with `Legacy API keys are disabled`; the publishable key still returns `{"ok": false, "error": "invalid"}` for a test login and `401` for table reads. The new `sb_secret_...` key stays server-side only and is never put in the client, the build secret, a Gist or Git.
 - Installed clients 3.5.6 and older use direct table access and cannot sign in after this change. Clients 3.5.7 and newer use the server functions with the publishable key, so 3.5.7 still works. Users on 3.5.6 or older must install 3.5.8 or newer.
-- The database password was not part of the client and was not changed here. Reset it in **Project Settings → Database** if you want to rotate it too. The legacy JWT secret is no longer useful because the legacy keys are disabled.
+- The Supabase database password was rotated on 2026-12-15. The new password is not stored in the repository, this runbook or a client. The app and licence functions use the HTTPS API and the publishable key, not the database password. Any external tool or deployment that still uses the old direct database password will fail. Reset it in **Project Settings → Database** if you need a known password for direct connections.
+- The active JWT signing key was rotated on 2026-12-15 to a new ES256 key (`e056d51c-8b62-4fe5-ace1-c9b8d896383c`). The old ES256 key (`3dd8f8cf-96ae-47b2-91b4-ad90c15996da`) and the imported legacy HS256 key (`0a2bbaee-0c19-42d5-9813-e2ed1bdac0c1`) are `previously_used`, not revoked. Supabase still accepts tokens signed with them. The rotation is not complete until both old keys are revoked in **Project Settings → JWT Keys**. After revocation, check that `/auth/v1/.well-known/jwks.json` lists only the new ES256 key.
+- Publishable and secret API keys do not depend on the JWT signing key. After the rotations, the project reported `ACTIVE_HEALTHY`. The publishable key still gave `401` (`permission denied for table`) for table reads, `{"ok": false, "error": "invalid"}` for a test login and `{"ok": false, "error": "not_authorised"}` for a test heartbeat. Live counts stayed at 28 licences, 28 sessions, 0 blacklist rows, 1 setting and 1 login attempt.
 
 No `service_role` key, secret key or legacy table secret is stored in this repository's tracked files or Git history.
 
@@ -63,7 +65,8 @@ Then with the publishable key from `ge_secrets.json`:
 - Put only `SUPABASE_URL` and the publishable key (`sb_publishable_...`) in `ge_secrets.json` and in the GitHub Actions secret `GE_SECRETS_JSON`.
 - Never put a `service_role` JWT or an `sb_secret_...` key in `ge_secrets.json`, a GitHub Actions artifact, a Gist or a launcher script. Client 3.5.8 refuses to start if it finds one, or a URL that is not `https://`.
 - To rotate the publishable key again: create or roll the key in **Project Settings → API Keys**, update `GE_SECRETS_JSON`, publish a new client build with the new key, then disable the old key. Old clients break when the old key is disabled, so always ship the new build first.
-- Do not commit `ge_secrets.json` or any database password.
+- To rotate the JWT signing key again: in **Project Settings → JWT Keys**, create a standby ES256 key, rotate to it, check live sign-in and heartbeats, then revoke the old key. The publishable and secret keys keep working during this rotation.
+- Do not commit `ge_secrets.json` or any database password. Never store the database password in this repository or a client.
 - Run the verification queries after every database migration.
 - `app_settings` is no longer readable or writable by the public role. Current clients read updates from the release manifest.
 
