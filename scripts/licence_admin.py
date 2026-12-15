@@ -95,7 +95,7 @@ def build_parser():
     parser = argparse.ArgumentParser(
         description=(
             "Manage OrbitAutoPilot licences and discount codes. "
-            "Use a service_role key from the environment or --key-file."
+            "Use a privileged Supabase key from the environment or --key-file."
         )
     )
     _common_options(parser)

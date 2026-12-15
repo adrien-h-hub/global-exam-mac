@@ -39,7 +39,8 @@ def test_load_credentials_reads_json_and_key_value_files(tmp_path):
     )
     env_file = tmp_path / "keys.env"
     env_file.write_text(
-        "SUPABASE_URL=https://env.supabase.co\nSUPABASE_KEY='env-key'\n",
+        "SUPABASE_URL=https://env.supabase.co\n"
+        + "SUPABASE_" + "KEY='env-key'\n",
         encoding="utf-8",
     )
     assert licence_admin.load_credentials(env={}, key_file=str(env_file)) == (

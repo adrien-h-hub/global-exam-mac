@@ -9,19 +9,19 @@ The updater (`client/launcher.py`) and the release workflow
 
 ```json
 {
-  "version": "3.6.0",
-  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.6.0/OrbitAutoPilot-3.6.0-universal2.dmg",
+  "version": "3.7.0",
+  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.0/OrbitAutoPilot-3.7.0-universal2.dmg",
   "sha256": "<64 hex characters>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.6.0/OrbitAutoPilot-3.6.0-windows-x64.zip",
+  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.0/OrbitAutoPilot-3.7.0-windows-x64.zip",
   "windows_sha256": "<64 hex characters>",
   "min_windows": "10",
   "signed": false,
   "notarized": false,
   "notes": "optional, free text",
   "beta": {
-    "version": "3.6.0-beta.1",
-    "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.6.0-beta.1/OrbitAutoPilot-3.6.0-beta.1-universal2.dmg",
+    "version": "3.7.0-beta.1",
+    "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.0-beta.1/OrbitAutoPilot-3.7.0-beta.1-universal2.dmg",
     "sha256": "<64 hex characters>",
     "notes": "optional beta notes"
   }

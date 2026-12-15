@@ -1,5 +1,23 @@
 # OrbitAutoPilot release notes
 
+## 3.7.0
+
+This release adds automatic recovery for changed pages, one-file support reports, live batch progress, history with graphs, and licence plans with discount codes.
+
+- **Changed buttons repaired automatically.** The engine tries the current GlobalExam controls, then uses the learned fallback resolver and reports a page change instead of stopping on a renamed button.
+- **One-file support report.** A single ZIP holds diagnostics, the recent log, settings with secrets masked, and saved page-change evidence for support.
+- **Live batch progress.** The dashboard shows the current activity and question, batch and activity bars, elapsed time, a recent-pace estimate, answers, and a score only when the page shows right or wrong data. Paused, page-changed, licence-invalid and finished states are clear.
+- **History with graphs.** Finished and stopped batches are saved to an append-only JSONL file. The History view shows today and this week totals, 14-day time bars, a score line when scores exist, and the last 20 batches.
+- **Plans and discount codes.** Licences can use week, month or exam plans with start and end dates, device limits and active, expired or blocked states. The dashboard shows the plan and days left. A discount code can be applied from the login screen, with server-side checks and one redemption per licence.
+
+**Owner action before using plans and discount codes:** run `supabase/migrations/20261215170000_plans_and_discount_codes.sql` in the Supabase SQL editor after the existing licence-lock migration. Existing sign-in remains usable until then, but the new plan and code features need this SQL.
+
+**Install on macOS:** download `OrbitAutoPilot-3.7.0-universal2.dmg` below, open it, drag `OrbitAutoPilot.app` to Applications, then open the app. **Install on Windows:** download `OrbitAutoPilot-3.7.0-windows-x64.zip` below, extract it to a writable folder, then run `OrbitAutoPilot.exe`.
+
+**Updating from 3.6.0.** Click **Updates** in the app, or restart the app and let it check. On macOS you can also run `/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --update` after the release appears. macOS 11 or newer is required.
+
+**macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `OrbitAutoPilot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
+
 ## 3.6.0
 
 This release adds the Night Orbit look, 24-7 mode and the complete Windows self-update path.
