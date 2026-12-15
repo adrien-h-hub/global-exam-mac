@@ -19,9 +19,9 @@
   - `POST /rest/v1/rpc/login_licence` with test values returns `{"ok": false, "error": "invalid"}`.
   - `POST /rest/v1/rpc/update_licence_heartbeat` with test values returns `{"ok": false, "error": "not_authorised"}`.
   - A temporary synthetic licence row was logged in and heartbeated through the publishable key on 2026-12-15. Both functions returned `ok: true`, the session row was written, and the test rows were deleted. The customer row counts stayed at 28 licences and 28 sessions.
-- Client 3.5.8 uses the project's publishable key (`sb_publishable_...`). The GitHub Actions secret `GE_SECRETS_JSON` holds the Supabase URL and that publishable key only. The 3.5.8 Windows release bundle was checked: its `ge_secrets.json` contains the publishable key, not the old legacy anon key.
+- Client 3.5.8 uses the project's publishable key (`sb_publishable_...`). The GitHub Actions secret `GE_SECRETS_JSON` holds the Supabase URL and that publishable key only. The 3.5.8 Windows bundle and macOS DMG were checked: their `ge_secrets.json` contains the publishable key, not the old legacy anon key. Published 3.5.7 builds also embed the publishable key.
 - The legacy JWT-based `anon` and `service_role` keys are disabled. A request with the old legacy anon key returns `401` with `Legacy API keys are disabled`; the publishable key still returns `{"ok": false, "error": "invalid"}` for a test login and `401` for table reads. The new `sb_secret_...` key stays server-side only and is never put in the client, the build secret, a Gist or Git.
-- Old clients (3.5.7 and older) use the legacy anon key and cannot sign in after this change. Users must install 3.5.8 or newer.
+- Installed clients 3.5.6 and older use direct table access and cannot sign in after this change. Clients 3.5.7 and newer use the server functions with the publishable key, so 3.5.7 still works. Users on 3.5.6 or older must install 3.5.8 or newer.
 - The database password was not part of the client and was not changed here. Reset it in **Project Settings → Database** if you want to rotate it too. The legacy JWT secret is no longer useful because the legacy keys are disabled.
 
 No `service_role` key, secret key or legacy table secret is stored in this repository's tracked files or Git history.

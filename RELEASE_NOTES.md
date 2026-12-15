@@ -2,17 +2,17 @@
 
 ## 3.5.8
 
-This release moves the app to the new Supabase publishable key after the licence database lock.
+This release follows the Supabase licence database lock and updates the launcher fallback to 3.5.8.
 
 - **Database lock applied.** The legacy licence tables (`licenses`, `active_sessions`, `hwid_blacklist`) and the old `app_settings` table now have row-level security on. Direct access for the public role is removed. Plain-text passwords are replaced by bcrypt hashes. Only the two server functions are callable.
-- **New API key.** The app now uses the project's publishable key (`sb_publishable_...`). The legacy anon and service_role keys are disabled.
-- **Update from old versions.** Installed copies of 3.5.7 and older use the old key and can no longer sign in. Install 3.5.8 or newer.
+- **API key.** The app uses the project's publishable key (`sb_publishable_...`), as 3.5.7 did. The legacy anon and service_role keys are disabled.
+- **Update from old versions.** Installed copies of 3.5.6 and older use direct table access and can no longer sign in. 3.5.7 uses the server functions and still works. Users on 3.5.6 or older must install 3.5.8 or newer.
 - **Launcher fallback.** The root launcher now pins the 3.5.8 build as its last-resort fallback.
 - **No other changes.** The login flow, dashboard and engine are the same as 3.5.7.
 
 **Install on macOS:** download `OrbitAutoPilot-3.5.8-universal2.dmg` below, open it, drag `OrbitAutoPilot.app` to Applications, then open the app. **Install on Windows:** download `OrbitAutoPilot-3.5.8-windows-x64.zip` below, extract it to a writable folder, then run `OrbitAutoPilot.exe`.
 
-**Updating from 3.5.7 or older.** Quit the old app, then install the 3.5.8 build. On macOS you can also run `/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --update` after the release appears. macOS 11 or newer is required.
+**Updating from an older build.** 3.5.7 still signs in. Installed copies of 3.5.6 and older must update to 3.5.8. Quit the app, then install the 3.5.8 build. On macOS you can also run `/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --update` after the release appears. macOS 11 or newer is required.
 
 **macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `OrbitAutoPilot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
 
