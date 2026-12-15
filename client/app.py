@@ -1340,6 +1340,23 @@ class LoginWindow(ctk.CTk):
             self.login_btn, i18n.t("login.authenticate"), i18n.t("login.a11y_submit")
         )
 
+        self.create_account_btn = ctk.CTkButton(
+            form,
+            text=i18n.t("login.create_account"),
+            width=320,
+            height=36,
+            corner_radius=ui.BUTTON_RADIUS,
+            font=_font("body", 9, "bold"),
+            command=getattr(self, "open_account_request", lambda: None),
+            **ui.button_style("outline", self.appearance),
+        )
+        self.create_account_btn.pack(fill="x", pady=(0, 10))
+        ui.describe_widget(
+            self.create_account_btn,
+            i18n.t("login.create_account"),
+            i18n.t("login.create_account"),
+        )
+
         self.error_lbl = ctk.CTkLabel(
             form,
             text="",
@@ -1355,6 +1372,29 @@ class LoginWindow(ctk.CTk):
         self.error_lbl.configure(
             text=text, text_color=ui.text_color(role, self.appearance)
         )
+
+    def open_account_request(self):
+        existing = getattr(self, "_account_window", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.lift()
+                    existing.focus_force()
+                    return
+            except Exception:
+                pass
+        try:
+            self._account_window = AccountRequestWindow(
+                self,
+                self.supabase,
+                self.appearance,
+                initial_username=self.user_entry.get().strip(),
+                initial_license_key=self.key_entry.get().strip(),
+                on_sent=lambda text: self._show_error(text, "success"),
+            )
+        except Exception as exc:
+            config.emit(f"[!] Could not open account request form: {exc}")
+            self._show_error(i18n.t("login.server_error"))
 
     def toggle_password_visibility(self):
         self.show_pass = not self.show_pass
@@ -1518,6 +1558,298 @@ class LoginWindow(ctk.CTk):
 # =====================================================================
 # MAIN DASHBOARD UI
 # =====================================================================
+class AccountRequestWindow(ctk.CTkToplevel):
+    def __init__(
+        self,
+        parent,
+        supabase,
+        appearance,
+        initial_username="",
+        initial_license_key="",
+        on_sent=None,
+    ):
+        super().__init__(parent)
+        self.parent = parent
+        self.supabase = supabase
+        self.appearance = appearance
+        self.on_sent = on_sent
+        self._closed = False
+        self._inflight = False
+        self.title(i18n.t("account.window_title"))
+        screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
+        width, height = fit_window_size(460, 650, screen_width, screen_height)
+        self.geometry(ui.center_geometry(width, height, screen_width, screen_height))
+        self.resizable(True, True)
+        self.minsize(min(width, 400), min(height, 560))
+        self._build_ui(initial_username, initial_license_key)
+        apply_scaling(tk, self)
+        self.bind("<Return>", lambda _event: self.submit_request())
+        self.bind("<Escape>", lambda _event: self.on_close())
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.transient(parent)
+        self.after(30, self.user_entry.focus_set)
+
+    def _build_ui(self, initial_username="", initial_license_key=""):
+        style = ui.dashboard_style(self.appearance)
+        try:
+            self.configure(fg_color=style["bg"])
+        except tk.TclError:
+            pass
+        outer = ctk.CTkFrame(self, fg_color=style["bg"], corner_radius=0)
+        outer.pack(fill="both", expand=True)
+        head = ctk.CTkFrame(outer, fg_color="transparent")
+        head.pack(fill="x", padx=24, pady=(20, 10))
+        ctk.CTkLabel(
+            head,
+            text=i18n.t("account.heading"),
+            text_color=style["text"],
+            font=_font("display", 20, "bold"),
+            anchor="w",
+            justify="left",
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            head,
+            text=i18n.t("account.lede"),
+            text_color=style["muted"],
+            font=_font("body", 10),
+            wraplength=390,
+            anchor="w",
+            justify="left",
+        ).pack(anchor="w", pady=(6, 0))
+
+        form = ctk.CTkFrame(outer, fg_color="transparent")
+        form.pack(fill="both", expand=True, padx=24, pady=(0, 20))
+
+        def field_label(parent, key):
+            ctk.CTkLabel(
+                parent,
+                text=i18n.t(key).upper(),
+                text_color=style["muted"],
+                font=_font("mono", 7, "bold"),
+                anchor="w",
+            ).pack(anchor="w", pady=(0, 4))
+
+        def field_style():
+            return {
+                "width": 400,
+                "height": 34,
+                "corner_radius": ui.INPUT_RADIUS,
+                "border_width": 1,
+                "border_color": style["line"],
+                "fg_color": style["rail"],
+                "text_color": style["text"],
+                "placeholder_text_color": style["faint"],
+                "font": _font("body", 11),
+            }
+
+        field_label(form, "account.field.username")
+        self.user_entry = ctk.CTkEntry(
+            form, placeholder_text=i18n.t("login.username"), **field_style()
+        )
+        self.user_entry.pack(fill="x", pady=(0, 8))
+        ui.describe_widget(
+            self.user_entry, i18n.t("account.field.username"), i18n.t("login.a11y_username")
+        )
+        if initial_username:
+            self.user_entry.insert(0, initial_username)
+
+        field_label(form, "account.field.email")
+        self.email_entry = ctk.CTkEntry(
+            form, placeholder_text=i18n.t("account.field.email"), **field_style()
+        )
+        self.email_entry.pack(fill="x", pady=(0, 8))
+        ui.describe_widget(
+            self.email_entry, i18n.t("account.field.email"), i18n.t("account.a11y_email")
+        )
+
+        field_label(form, "account.field.password")
+        self.pass_entry = ctk.CTkEntry(
+            form,
+            placeholder_text=i18n.t("login.password"),
+            show="*",
+            **field_style(),
+        )
+        self.pass_entry.pack(fill="x", pady=(0, 8))
+        ui.describe_widget(
+            self.pass_entry, i18n.t("account.field.password"), i18n.t("account.a11y_password")
+        )
+
+        field_label(form, "account.field.password_confirm")
+        self.confirm_entry = ctk.CTkEntry(
+            form,
+            placeholder_text=i18n.t("account.field.password_confirm"),
+            show="*",
+            **field_style(),
+        )
+        self.confirm_entry.pack(fill="x", pady=(0, 8))
+        ui.describe_widget(
+            self.confirm_entry,
+            i18n.t("account.field.password_confirm"),
+            i18n.t("account.a11y_password_confirm"),
+        )
+
+        field_label(form, "account.field.key")
+        self.key_entry = ctk.CTkEntry(
+            form, placeholder_text=i18n.t("login.license_key"), **field_style()
+        )
+        self.key_entry.pack(fill="x", pady=(0, 8))
+        ui.describe_widget(
+            self.key_entry, i18n.t("account.field.key"), i18n.t("login.a11y_key")
+        )
+        if initial_license_key:
+            self.key_entry.insert(0, initial_license_key)
+
+        field_label(form, "account.field.message")
+        self.message_entry = ctk.CTkEntry(
+            form, placeholder_text=i18n.t("account.field.message"), **field_style()
+        )
+        self.message_entry.pack(fill="x", pady=(0, 12))
+        ui.describe_widget(
+            self.message_entry,
+            i18n.t("account.field.message"),
+            i18n.t("account.a11y_message"),
+        )
+
+        buttons = ctk.CTkFrame(form, fg_color="transparent")
+        buttons.pack(fill="x", pady=(0, 8))
+        self.submit_btn = ctk.CTkButton(
+            buttons,
+            text=i18n.t("account.send"),
+            height=38,
+            corner_radius=ui.BUTTON_RADIUS,
+            font=_font("body", 9, "bold"),
+            command=self.submit_request,
+            **ui.button_style("primary", self.appearance),
+        )
+        self.submit_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.cancel_btn = ctk.CTkButton(
+            buttons,
+            text=i18n.t("common.cancel"),
+            width=96,
+            height=38,
+            corner_radius=ui.BUTTON_RADIUS,
+            font=_font("body", 9),
+            command=self.on_close,
+            **ui.button_style("outline", self.appearance),
+        )
+        self.cancel_btn.pack(side="right")
+
+        self.error_lbl = ctk.CTkLabel(
+            form,
+            text="",
+            text_color=ui.text_color("danger", self.appearance),
+            font=_font("body", 9),
+            wraplength=390,
+            justify="left",
+            anchor="w",
+        )
+        self.error_lbl.pack(fill="x")
+        self.status_lbl = ctk.CTkLabel(
+            form,
+            text="",
+            text_color=ui.text_color("success", self.appearance),
+            font=_font("body", 9, "bold"),
+            wraplength=390,
+            justify="left",
+            anchor="w",
+        )
+        self.status_lbl.pack(fill="x", pady=(4, 0))
+
+    def _show_error(self, text, role="danger"):
+        try:
+            self.error_lbl.configure(
+                text=text, text_color=ui.text_color(role, self.appearance)
+            )
+        except tk.TclError:
+            pass
+
+    def _show_status(self, text, role="success"):
+        try:
+            self.status_lbl.configure(
+                text=text, text_color=ui.text_color(role, self.appearance)
+            )
+        except tk.TclError:
+            pass
+
+    def submit_request(self):
+        if getattr(self, "_closed", False) or getattr(self, "_inflight", False):
+            return
+        if not getattr(self, "supabase", None):
+            self._show_error(i18n.t("account.error.server_error"))
+            return
+
+        username = self.user_entry.get().strip()
+        email = self.email_entry.get().strip()
+        password = self.pass_entry.get()
+        confirm = self.confirm_entry.get()
+        license_key = self.key_entry.get().strip()
+        message = self.message_entry.get().strip()
+
+        if not username or not email or not password or not confirm or not license_key:
+            self._show_status("")
+            self._show_error(i18n.t("account.fill_all"))
+            return
+        if password != confirm:
+            self._show_status("")
+            self._show_error(i18n.t("account.password_mismatch"))
+            return
+        local, _, domain = email.partition("@")
+        if not local or not domain or "." not in domain:
+            self._show_status("")
+            self._show_error(i18n.t("account.invalid_email"))
+            return
+
+        self._inflight = True
+        self._show_error("")
+        self._show_status("")
+        self.submit_btn.configure(state="disabled", text=i18n.t("account.sending"))
+
+        def worker():
+            try:
+                result = auth.request_account(
+                    self.supabase, username, email, password, license_key, message
+                )
+            except Exception:
+                result = {"ok": False, "error": "server_error"}
+            schedule_ui(self, self._finish_request, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_request(self, result):
+        self._inflight = False
+        try:
+            self.submit_btn.configure(state="normal", text=i18n.t("account.send"))
+        except tk.TclError:
+            pass
+        if isinstance(result, dict) and result.get("ok"):
+            self._show_error("")
+            self._show_status(i18n.t("account.request_sent"), "success")
+            if callable(self.on_sent):
+                self.on_sent(i18n.t("account.request_sent"))
+            return
+        error = str((result or {}).get("error") or "invalid").lower()
+        mapping = {
+            "rate_limited": "account.error.rate_limited",
+            "pending_exists": "account.error.pending_exists",
+            "duplicate": "account.error.pending_exists",
+            "invalid_email": "account.error.invalid_email",
+            "invalid": "account.error.invalid",
+            "invalid_plan": "account.error.invalid",
+            "server_error": "account.error.server_error",
+        }
+        self._show_status("")
+        self._show_error(i18n.t(mapping.get(error, "account.error.invalid")))
+
+    def on_close(self):
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+
+
 class GlobalExamDashboard(ctk.CTk):
     def __init__(self, authorized_email, supabase_client, username, db_connected=False, version=CURRENT_VERSION, license_key="", license_data=None):
         super().__init__()
@@ -6197,7 +6529,7 @@ class GlobalExamDashboard(ctk.CTk):
         if callable(setter):
             setter(progress.STATE_LICENCE_INVALID)
         self.exit_code = keepalive.EXIT_LICENCE_INVALID
-        if reason in ("blocked", "expired"):
+        if reason in ("blocked", "expired", "pending", "refused"):
             message = self._tr("auth." + reason)
             try:
                 self.update_status(message)
@@ -6239,7 +6571,7 @@ class GlobalExamDashboard(ctk.CTk):
                         except Exception:
                             pass
                         self.set_badge("NET", "ok", "ONLINE")
-                    elif status in ("invalid", "blocked", "expired"):
+                    elif status in ("invalid", "blocked", "expired", "pending", "refused"):
                         try:
                             preflight.clear_licence_cache()
                         except Exception:
@@ -6247,7 +6579,7 @@ class GlobalExamDashboard(ctk.CTk):
                         self.set_badge("NET", "error", "AUTH")
                         message = (
                             i18n.t("auth." + status)
-                            if status in ("blocked", "expired")
+                            if status in ("blocked", "expired", "pending", "refused")
                             else i18n.t("keepalive.log.licence_invalid")
                         )
                         config.emit(message)
@@ -6898,10 +7230,10 @@ def _run_gui(saved_settings, argv):
                     refresh_plan()
                 dashboard.mainloop()
                 return getattr(dashboard, "exit_code", keepalive.EXIT_OK)
-            if status in ("invalid", "blocked", "expired"):
+            if status in ("invalid", "blocked", "expired", "pending", "refused"):
                 message = (
                     i18n.t("auth." + status)
-                    if status in ("blocked", "expired")
+                    if status in ("blocked", "expired", "pending", "refused")
                     else i18n.t("keepalive.log.licence_invalid")
                 )
                 config.emit(message)

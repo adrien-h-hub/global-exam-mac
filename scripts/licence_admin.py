@@ -141,6 +141,31 @@ def build_parser():
     _common_options(list_licences)
     list_codes = sub.add_parser("list-codes", help="List discount codes.")
     _common_options(list_codes)
+
+    list_accounts = sub.add_parser(
+        "list-account-requests", help="List account requests for owner review."
+    )
+    _common_options(list_accounts)
+
+    approve = sub.add_parser("approve-account", help="Accept one pending account request.")
+    _common_options(approve)
+    approve.add_argument("--request-id", type=int, required=True)
+    approve.add_argument("--license-key", default=None, help="Override the requested key.")
+    approve.add_argument("--plan", choices=plans.PLAN_ORDER, default=None)
+    approve.add_argument("--start", default=None, help="Start date YYYY-MM-DD.")
+    approve.add_argument("--end", default=None, help="End date YYYY-MM-DD.")
+    approve.add_argument("--note", default="")
+    approve.add_argument("--decided-by", default=None)
+
+    for name, help_text in (
+        ("refuse-account", "Refuse one pending account request."),
+        ("block-account", "Block an account request or approved account."),
+    ):
+        parser_cmd = sub.add_parser(name, help=help_text)
+        _common_options(parser_cmd)
+        parser_cmd.add_argument("--request-id", type=int, required=True)
+        parser_cmd.add_argument("--note", default="")
+        parser_cmd.add_argument("--decided-by", default=None)
     return parser
 
 
@@ -212,6 +237,40 @@ def build_rpc(args):
         return "admin_list_licences", {}
     if command == "list-codes":
         return "admin_list_discount_codes", {}
+    if command == "list-account-requests":
+        return "admin_list_account_requests", {}
+    if command in ("approve-account", "refuse-account", "block-account"):
+        if args.request_id is None or args.request_id < 1:
+            raise AdminError("--request-id must be a positive number.")
+        decision = {
+            "approve-account": "approved",
+            "refuse-account": "refused",
+            "block-account": "blocked",
+        }[command]
+        params = {
+            "p_request_id": int(args.request_id),
+            "p_decision": decision,
+            "p_license_key": None,
+            "p_plan": None,
+            "p_start_date": None,
+            "p_end_date": None,
+            "p_note": (getattr(args, "note", "") or "").strip(),
+            "p_decided_by": (getattr(args, "decided_by", None) or None),
+        }
+        if decision == "approved":
+            license_key = (getattr(args, "license_key", None) or "").strip()
+            if license_key:
+                params["p_license_key"] = license_key
+            if getattr(args, "plan", None):
+                plan = plans.normalise_plan(args.plan)
+                if plan is None:
+                    raise AdminError("Plan must be week, month or exam.")
+                params["p_plan"] = plan
+            if getattr(args, "start", None):
+                params["p_start_date"] = _required_date(args.start, "--start").isoformat()
+            if getattr(args, "end", None):
+                params["p_end_date"] = _required_date(args.end, "--end").isoformat()
+        return "decide_account", params
     raise AdminError(f"Unknown command: {command}")
 
 

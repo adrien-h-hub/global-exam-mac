@@ -280,7 +280,7 @@ def check_licence(
             )
         save_licence_cache(data, checked_at=current, path=path)
         return _check("licence", "ok", "valid", offline=False, licence=data)
-    if status in ("blocked", "expired", "invalid"):
+    if status in ("blocked", "expired", "invalid", "pending", "refused"):
         clear_licence_cache(path)
         return _check(
             "licence", "fail", status, str(data.get("error") or status), offline=False

@@ -27,6 +27,8 @@ _ERROR_KEYS = {
     "bad_expiry": "auth.bad_expiry",
     "expired": "auth.expired",
     "blocked": "auth.blocked",
+    "pending": "auth.pending",
+    "refused": "auth.refused",
     "binding_failed": "auth.binding_failed",
     "rate_limited": "auth.rate_limited",
 }
@@ -205,7 +207,7 @@ def check_saved_licence_details(client, username, license_key, hwid):
         license_data = payload.get("license")
         return "valid", license_data if isinstance(license_data, dict) else {}
     error = str(payload.get("error") or "").strip().lower()
-    if error in ("blocked", "expired"):
+    if error in ("blocked", "expired", "pending", "refused"):
         return error, {"error": error}
     if error in ("invalid", "not_authorised", "invalid_status"):
         return "invalid", {"error": error}
@@ -217,7 +219,25 @@ def check_saved_licence(client, username, license_key, hwid):
     status, _details = check_saved_licence_details(
         client, username, license_key, hwid
     )
-    return "invalid" if status in ("blocked", "expired") else status
+    return "invalid" if status in ("blocked", "expired", "pending", "refused") else status
+
+
+def request_account(client, username, email, password, license_key, message=""):
+    """Ask the server to create one pending account request."""
+    response = client.rpc(
+        "request_account",
+        {
+            "p_username": username,
+            "p_email": email,
+            "p_password": password,
+            "p_license_key": license_key,
+            "p_message": message,
+        },
+    ).execute()
+    payload = _rpc_payload(response)
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "server_error"}
+    return payload
 
 
 def redeem_discount_code(client, code, username, license_key):

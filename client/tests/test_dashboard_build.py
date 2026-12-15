@@ -368,7 +368,7 @@ def test_login_window_builds_without_a_display(monkeypatch):
         session=FakeSession(),
         configure=lambda **kwargs: None,
     )
-    for name in ("toggle_password_visibility", "verify_license"):
+    for name in ("toggle_password_visibility", "verify_license", "open_account_request"):
         setattr(login, name, lambda *args, **kwargs: None)
     _bind(login, "_build_ui", app.LoginWindow)
     app.LoginWindow._build_ui(login)
@@ -378,6 +378,30 @@ def test_login_window_builds_without_a_display(monkeypatch):
     assert login.login_btn.kwargs["text"] == "AUTHENTICATE"
     assert login.login_btn.kwargs["corner_radius"] == app.ui.BUTTON_RADIUS
     assert login.login_btn.kwargs["fg_color"] == app.ui.dashboard_style("light")["accent"]
+    assert login.create_account_btn.kwargs["text"] == "Create account"
+
+
+def test_account_request_window_builds_without_a_display(monkeypatch):
+    monkeypatch.setattr(app, "ctk", FakeCtk)
+    window = types.SimpleNamespace(
+        appearance="light",
+        configure=lambda **kwargs: None,
+    )
+    for name in ("submit_request", "on_close"):
+        setattr(window, name, lambda *args, **kwargs: None)
+    _bind(window, "_build_ui", app.AccountRequestWindow)
+    app.AccountRequestWindow._build_ui(window)
+    for name in (
+        "user_entry",
+        "email_entry",
+        "pass_entry",
+        "confirm_entry",
+        "key_entry",
+        "message_entry",
+    ):
+        assert getattr(window, name) is not None
+    assert window.submit_btn.kwargs["text"] == "Send request"
+    assert window.cancel_btn.kwargs["text"] == "Cancel"
 
 
 def _dialog_dashboard(monkeypatch):
