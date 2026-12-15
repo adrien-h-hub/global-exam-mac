@@ -3,12 +3,12 @@
 -- Run this as the owner of project tyuwurkhqlyjsirrmucw.
 -- Run it in one piece in the Supabase SQL editor.
 --
--- The script first copies all three tables into the private schema.
+-- The script first copies the four legacy tables into the private schema.
 -- It stops if a copy count differs from the live table.
 -- Only after the snapshot is safe does it hash passwords and change access.
 --
 -- After this script:
---   * anon and authenticated cannot read or write the three legacy tables;
+--   * anon and authenticated cannot read or write the four legacy tables;
 --   * row-level security is on and all old policies are removed;
 --   * app_password is gone; password_hash holds bcrypt hashes;
 --   * login uses public.login_licence(...);
@@ -26,7 +26,8 @@ create schema if not exists extensions;
 create extension if not exists pgcrypto with schema extensions;
 
 -- Block writes while the snapshot and migration run.
-lock table public.licenses, public.active_sessions, public.hwid_blacklist
+lock table public.licenses, public.active_sessions, public.hwid_blacklist,
+    public.app_settings
     in access exclusive mode;
 
 -- 1. Private snapshot. Stop here if any table already has a snapshot name.
@@ -42,17 +43,23 @@ create table private.hwid_blacklist_snapshot_20261215 as
 select now() as snapshot_at, t.*
 from public.hwid_blacklist t;
 
+create table private.app_settings_snapshot_20261215 as
+select now() as snapshot_at, t.*
+from public.app_settings t;
+
 revoke all on table
     private.licences_snapshot_20261215,
     private.active_sessions_snapshot_20261215,
-    private.hwid_blacklist_snapshot_20261215
+    private.hwid_blacklist_snapshot_20261215,
+    private.app_settings_snapshot_20261215
 from public, anon, authenticated;
 
 grant usage on schema private to service_role;
 grant all privileges on table
     private.licences_snapshot_20261215,
     private.active_sessions_snapshot_20261215,
-    private.hwid_blacklist_snapshot_20261215
+    private.hwid_blacklist_snapshot_20261215,
+    private.app_settings_snapshot_20261215
 to service_role;
 
 do $$
@@ -76,6 +83,12 @@ begin
     select count(*) into v_copy from private.hwid_blacklist_snapshot_20261215;
     if v_source <> v_copy then
         raise exception 'hwid_blacklist snapshot count mismatch: live %, snapshot %', v_source, v_copy;
+    end if;
+
+    select count(*) into v_source from public.app_settings;
+    select count(*) into v_copy from private.app_settings_snapshot_20261215;
+    if v_source <> v_copy then
+        raise exception 'app_settings snapshot count mismatch: live %, snapshot %', v_source, v_copy;
     end if;
 end
 $$;
@@ -398,7 +411,7 @@ exception when others then
 end;
 $$;
 
--- 6. Close direct access to all three legacy tables.
+-- 6. Close direct access to all four legacy tables.
 do $$
 declare
     r record;
@@ -407,7 +420,9 @@ begin
         select policyname, tablename
         from pg_policies
         where schemaname = 'public'
-          and tablename in ('licenses', 'active_sessions', 'hwid_blacklist')
+          and tablename in (
+              'licenses', 'active_sessions', 'hwid_blacklist', 'app_settings'
+          )
     loop
         execute format(
             'drop policy %I on public.%I',
@@ -421,6 +436,7 @@ $$;
 alter table public.licenses enable row level security;
 alter table public.active_sessions enable row level security;
 alter table public.hwid_blacklist enable row level security;
+alter table public.app_settings enable row level security;
 
 revoke all privileges on table public.licenses
     from public, anon, authenticated;
@@ -428,10 +444,13 @@ revoke all privileges on table public.active_sessions
     from public, anon, authenticated;
 revoke all privileges on table public.hwid_blacklist
     from public, anon, authenticated;
+revoke all privileges on table public.app_settings
+    from public, anon, authenticated;
 
 grant all privileges on table public.licenses to service_role;
 grant all privileges on table public.active_sessions to service_role;
 grant all privileges on table public.hwid_blacklist to service_role;
+grant all privileges on table public.app_settings to service_role;
 
 -- 7. Only the two server functions are callable with the publishable key.
 revoke all on function public.login_licence(text, text, text, text[])
@@ -447,19 +466,23 @@ grant execute on function public.update_licence_heartbeat(text, text, text, text
 commit;
 
 -- 8. Checks to run after the commit. Expected results:
---    * all three rowsecurity values are true;
+--    * all four rowsecurity values are true;
 --    * no anon or authenticated row grants remain;
 --    * both functions are executable by anon.
 select tablename, rowsecurity
 from pg_tables
 where schemaname = 'public'
-  and tablename in ('licenses', 'active_sessions', 'hwid_blacklist')
+  and tablename in (
+      'licenses', 'active_sessions', 'hwid_blacklist', 'app_settings'
+  )
 order by tablename;
 
 select table_name, grantee, privilege_type
 from information_schema.role_table_grants
 where table_schema = 'public'
-  and table_name in ('licenses', 'active_sessions', 'hwid_blacklist')
+  and table_name in (
+      'licenses', 'active_sessions', 'hwid_blacklist', 'app_settings'
+  )
   and grantee in ('anon', 'authenticated', 'PUBLIC', 'service_role')
 order by table_name, grantee, privilege_type;
 

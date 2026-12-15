@@ -1,84 +1,71 @@
 # OrbitAutoPilot security runbook
 
-## Current status
+## Current status (2026-12-15)
 
-- The live licence tables are in the legacy Supabase project `tyuwurkhqlyjsirrmucw`.
-- The connected Supabase account cannot open this project: the API returns `403 Forbidden`.
-- The lock-down SQL is ready at `supabase/migrations/20261215120000_lock_legacy_licences.sql`, but it has **not** been applied to the live project.
-- No customer rows were changed, and no credential was rotated during this work.
-- No `service_role` key or legacy table secret is stored in this repository's tracked files or Git history.
+- The live licence database is in Supabase project `tyuwurkhqlyjsirrmucw` (`https://tyuwurkhqlyjsirrmucw.supabase.co`). It is now in the connected organization.
+- `supabase/migrations/20261215120000_lock_legacy_licences.sql` was applied on 2026-12-15.
+- Before any row change, the four legacy tables were copied into the private schema:
+  - `private.licences_snapshot_20261215` (28 rows)
+  - `private.active_sessions_snapshot_20261215` (28 rows)
+  - `private.hwid_blacklist_snapshot_20261215` (0 rows)
+  - `private.app_settings_snapshot_20261215` (1 row)
 
-## 1. Give the app owner access
+  The row counts matched the live tables. The snapshots hold the old plain-text app passwords. Keep the `private` schema private, and drop the snapshots when the rollback window ends.
+- Row-level security is on for `public.licenses`, `public.active_sessions`, `public.hwid_blacklist` and `public.app_settings`. No policies exist. Direct privileges for `anon`, `authenticated` and `PUBLIC` were revoked on all four tables.
+- `licenses.app_password` was dropped. All 28 rows now hold bcrypt hashes in `password_hash`.
+- `public.login_licence(...)` and `public.update_licence_heartbeat(...)` are the only functions that `anon` can execute. Both are `security definer` with a fixed `search_path`.
+- Live checks after the migration:
+  - `GET /rest/v1/licenses?select=...`, `/active_sessions`, `/hwid_blacklist` and `/app_settings` with the publishable key return `401` (`permission denied for table`).
+  - `POST /rest/v1/rpc/login_licence` with test values returns `{"ok": false, "error": "invalid"}`.
+  - `POST /rest/v1/rpc/update_licence_heartbeat` with test values returns `{"ok": false, "error": "not_authorised"}`.
+- Client 3.5.8 uses the project's publishable key (`sb_publishable_...`). The GitHub Actions secret `GE_SECRETS_JSON` holds the Supabase URL and that publishable key only.
+- The legacy JWT-based `anon` and `service_role` keys are disabled. The new `sb_secret_...` key stays server-side only and is never put in the client, the build secret, a Gist or Git.
+- Old clients (3.5.7 and older) use the legacy anon key and cannot sign in after this change. Users must install 3.5.8 or newer.
+- The database password was not part of the client and was not changed here. Reset it in **Project Settings → Database** if you want to rotate it too. The legacy JWT secret is no longer useful because the legacy keys are disabled.
 
-Use one of these routes:
+No `service_role` key, secret key or legacy table secret is stored in this repository's tracked files or Git history.
 
-1. **Add the connected account to the project team.** Sign in to the Supabase dashboard as the project owner, open the organization that owns `tyuwurkhqlyjsirrmucw`, then go to **Organization Settings → Members → Invite member**. Add the account used for this workspace as **Owner** or **Developer**.
-2. **Or transfer the project.** In the project, open **Project Settings → General → Transfer project** and move it to the connected organization.
-3. **Or run the SQL yourself.** Open the project → **SQL Editor** → **New query**, paste the full contents of `supabase/migrations/20261215120000_lock_legacy_licences.sql`, and click **Run**. This needs the project owner or a database admin.
+## 1. Verify the lock
 
-Before running the SQL, take a backup:
-
-- **Project Settings → Database → Backups → Create backup** (if your plan includes backups).
-- The SQL also copies all three tables into the private `licence_security_backup` schema before changing rows.
-
-> The SQL drops direct login for old clients. Publish client 3.5.7 first, then apply the SQL. Client 3.5.7 uses the server function and keeps a temporary fallback for databases where the SQL has not run yet.
-
-## 2. Apply the database lock
-
-Run `supabase/migrations/20261215120000_lock_legacy_licences.sql` in the SQL Editor, or from `psql` with a database admin connection.
-
-What it does:
-
-- Copies `licenses`, `active_sessions` and `hwid_blacklist` into `licence_security_backup`.
-- Checks that row counts match before continuing.
-- Replaces plain-text `app_password` with a bcrypt hash and drops the plain column.
-- Adds login throttling.
-- Creates `public.login_licence(...)` and `public.update_licence_heartbeat(...)` as `security definer` functions.
-- Revokes direct table access from `anon`, `authenticated` and `PUBLIC`.
-- Enables row-level security on all three tables.
-- Keeps only the two RPC functions executable by `anon`.
-
-Verify after running:
+Run these read-only queries in the SQL Editor:
 
 ```sql
 select tablename, rowsecurity
 from pg_tables
 where schemaname = 'public'
-  and tablename in ('licenses', 'active_sessions', 'hwid_blacklist');
+  and tablename in ('licenses', 'active_sessions', 'hwid_blacklist', 'app_settings')
+order by tablename;
 
-select has_table_privilege('anon', 'public.licenses', 'SELECT') as anon_can_read;
-select has_table_privilege('anon', 'public.hwid_blacklist', 'SELECT') as anon_can_read_blacklist;
-select has_function_privilege(
-  'anon',
-  'public.login_licence(text,text,text,text[])',
-  'EXECUTE'
-) as anon_can_login;
+select has_table_privilege('anon', 'public.licenses', 'SELECT') as anon_licenses,
+       has_table_privilege('anon', 'public.active_sessions', 'SELECT') as anon_sessions,
+       has_table_privilege('anon', 'public.hwid_blacklist', 'SELECT') as anon_blacklist,
+       has_table_privilege('anon', 'public.app_settings', 'SELECT') as anon_settings;
+
+select has_function_privilege('anon', 'public.login_licence(text,text,text,text[])', 'EXECUTE') as anon_login,
+       has_function_privilege('anon', 'public.update_licence_heartbeat(text,text,text,text)', 'EXECUTE') as anon_heartbeat;
+
+select 'licences' as snap, count(*) as n from private.licences_snapshot_20261215
+union all select 'sessions', count(*) from private.active_sessions_snapshot_20261215
+union all select 'blacklist', count(*) from private.hwid_blacklist_snapshot_20261215
+union all select 'settings', count(*) from private.app_settings_snapshot_20261215;
 ```
 
-Expected: three rows with `rowsecurity = true`, both `anon_can_read*` values `false`, and `anon_can_login = true`.
+Expected: four rows with `rowsecurity = true`; all four `anon_*` table checks `false`; both function checks `true`; snapshot counts 28, 28, 0, 1.
 
-Then test with the publishable key:
+Then with the publishable key from `ge_secrets.json`:
 
-- `POST /rest/v1/licenses?select=*` must return `401` or `403`, not rows.
-- Sign in from client 3.5.7 must return a valid session.
+- `GET /rest/v1/licenses?select=*` must return `401` or `403`, not rows.
+- `POST /rest/v1/rpc/login_licence` with wrong test values must return `{"ok": false, "error": "invalid"}`.
 
-## 3. Rotate exposed credentials
+## 2. Release and key rules
 
-Rotation needs project access and must be coordinated with a client build. Do **not** rotate only the key in the dashboard and leave 3.5.7 users on the old key.
-
-1. **Close the direct-table exposure first.** Apply the SQL from section 2. This stops the leaked publishable/anon key from reading licence rows even before the key is replaced.
-2. **Rotate the legacy anon/publishable key.** In the project: **Project Settings → API Keys → Legacy API keys → Roll key** (or disable the legacy keys after moving to the new publishable key format).
-3. **Put the new publishable key in the build secret.** Update `ge_secrets.json` locally and the GitHub Actions secret `GE_SECRETS_JSON` with the new `SUPABASE_URL` and the **publishable/anon** key only.
-4. **Build and publish a new client** with that key. This is a new release after 3.5.7 if 3.5.7 has already shipped.
-5. **Rotate the database password.** **Project Settings → Database → Reset database password**. Store it only in the password manager; it is never needed in the desktop client.
-6. **Rotate the JWT secret** if it was exposed. **Project Settings → API → JWT Settings → Generate a new secret**. This invalidates existing API keys, so do it with step 3–4.
-7. **If a `service_role` key was ever exposed**, rotate it immediately and check database logs for unexpected writes. That key bypasses RLS and must never be in a desktop app, a Gist, a build artifact, or Git.
-
-Client 3.5.7 refuses to start if `ge_secrets.json` contains a `service_role` or `sb_secret_` key, or a URL that is not `https://`.
-
-## 4. Keep it locked
-
-- Do not place `service_role` keys in `ge_secrets.json`, GitHub Actions artifacts, Gists or launcher scripts.
-- Keep `ge_secrets.json` out of Git and out of release assets that are meant to be public.
+- Put only `SUPABASE_URL` and the publishable key (`sb_publishable_...`) in `ge_secrets.json` and in the GitHub Actions secret `GE_SECRETS_JSON`.
+- Never put a `service_role` JWT or an `sb_secret_...` key in `ge_secrets.json`, a GitHub Actions artifact, a Gist or a launcher script. Client 3.5.8 refuses to start if it finds one, or a URL that is not `https://`.
+- To rotate the publishable key again: create or roll the key in **Project Settings → API Keys**, update `GE_SECRETS_JSON`, publish a new client build with the new key, then disable the old key. Old clients break when the old key is disabled, so always ship the new build first.
+- Do not commit `ge_secrets.json` or any database password.
 - Run the verification queries after every database migration.
-- Old 3.5.6 and earlier clients cannot use the licence after the lock. Users must install 3.5.7 or newer.
+- `app_settings` is no longer readable or writable by the public role. Current clients read updates from the release manifest.
+
+## 3. If you need to roll back the data change
+
+The snapshots in `private` hold the pre-migration tables, including the old `app_password` column and plain-text values. To inspect one, use the SQL Editor as the project owner. Do not grant access on `private` to `anon` or `authenticated`.
