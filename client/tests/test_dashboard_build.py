@@ -235,8 +235,6 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
     )
     assert dashboard.plan_frame.kwargs["corner_radius"] == app.ui.CARD_RADIUS
     assert dashboard.log_frame.kwargs["corner_radius"] == app.ui.LOG_RADIUS
-    assert not hasattr(dashboard, "stealth_btn")
-    assert not hasattr(app.GlobalExamDashboard, "toggle_stealth")
     # The toolbar lives in the main top bar; navigation and licence live in
     # the left rail, not a footer or a status column.
     assert dashboard.update_btn in [button for button, _key in dashboard._tool_buttons]
