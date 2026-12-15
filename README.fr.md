@@ -131,6 +131,17 @@ Chaque action demande une confirmation et affiche la réponse du serveur. La lis
 
 Le propriétaire doit créer `owner_key.json` dans le dossier de données de l’application avec `SUPABASE_URL` et `SUPABASE_SERVICE_ROLE_KEY`, ou définir ces variables d’environnement. Sans cette clé, l’espace reste en lecture seule et indique le fichier à créer.
 
+#### Migrations Supabase
+
+Exécutez ces fichiers dans l’éditeur SQL de Supabase, dans cet ordre, après la migration de verrouillage déjà en place :
+
+1. `supabase/migrations/20261215170000_plans_and_discount_codes.sql`
+2. `supabase/migrations/20261215180000_account_requests.sql`
+3. `supabase/migrations/20261215190000_device_slots_and_approval_codes.sql`
+4. `supabase/migrations/20261215200000_owner_panel.sql`
+5. `supabase/migrations/20261215210000_renewal.sql`
+6. `supabase/migrations/20261215220000_support_tickets.sql`
+
 <p align="right"><a href="#sommaire">Retour au sommaire</a></p>
 
 ---

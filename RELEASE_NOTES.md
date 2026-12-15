@@ -22,6 +22,8 @@ Cette version rend les mises à jour fiables et ajoute les comptes approuvés, l
 2. `supabase/migrations/20261215180000_account_requests.sql`
 3. `supabase/migrations/20261215190000_device_slots_and_approval_codes.sql`
 4. `supabase/migrations/20261215200000_owner_panel.sql`
+5. `supabase/migrations/20261215210000_renewal.sql`
+6. `supabase/migrations/20261215220000_support_tickets.sql`
 
 Exécutez chaque fichier dans l’éditeur SQL de Supabase après la migration de verrouillage déjà en place. Pour l’espace propriétaire, créez `owner_key.json` dans le dossier de données de l’application avec `SUPABASE_URL` et `SUPABASE_SERVICE_ROLE_KEY`, ou définissez ces variables d’environnement. Ne partagez jamais cette clé.
 
@@ -45,6 +47,8 @@ This release makes updates reliable and adds approved accounts, devices and the 
 2. `supabase/migrations/20261215180000_account_requests.sql`
 3. `supabase/migrations/20261215190000_device_slots_and_approval_codes.sql`
 4. `supabase/migrations/20261215200000_owner_panel.sql`
+5. `supabase/migrations/20261215210000_renewal.sql`
+6. `supabase/migrations/20261215220000_support_tickets.sql`
 
 Run each file in the Supabase SQL editor after the licence-lock migration already in place. For the owner panel, create `owner_key.json` in the app data folder with `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`, or set the same environment variables. Never share this key.
 

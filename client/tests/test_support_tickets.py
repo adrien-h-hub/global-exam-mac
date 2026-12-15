@@ -72,8 +72,30 @@ def _minimal_report(tmp_path, name="OrbitAutoPilot-support-20261215-120000-v3.7.
     return str(archive)
 
 
+def test_sql_lists_and_files_use_the_exact_migration_order():
+    order = (
+        "20261215170000_plans_and_discount_codes.sql",
+        "20261215180000_account_requests.sql",
+        "20261215190000_device_slots_and_approval_codes.sql",
+        "20261215200000_owner_panel.sql",
+        "20261215210000_renewal.sql",
+        "20261215220000_support_tickets.sql",
+    )
+    expected = "\n".join(
+        f"{index}. `supabase/migrations/{name}`"
+        for index, name in enumerate(order, 1)
+    )
+    notes = Path("RELEASE_NOTES.md").read_text(encoding="utf-8")
+    assert notes.count(expected) == 2
+    assert expected in Path("README.fr.md").read_text(encoding="utf-8")
+    names = {path.name for path in Path("supabase/migrations").glob("*.sql")}
+    assert "20261215210000_support_tickets.sql" not in names
+    assert set(order) <= names
+    assert Path("supabase/migrations/20261215220000_support_tickets.sql").is_file()
+
+
 def test_support_tickets_migration_defines_table_throttle_and_owner_rpcs():
-    migration = Path("supabase/migrations/20261215210000_support_tickets.sql")
+    migration = Path("supabase/migrations/20261215220000_support_tickets.sql")
     sql = migration.read_text(encoding="utf-8")
     role = "service_" + "role"
 
@@ -494,7 +516,7 @@ def test_support_report_ticket_rate_limit_shows_reason_and_english_success(
 
 
 def test_owner_ticket_functions_in_new_migration_are_not_granted_to_anon():
-    sql = Path("supabase/migrations/20261215210000_support_tickets.sql").read_text(
+    sql = Path("supabase/migrations/20261215220000_support_tickets.sql").read_text(
         encoding="utf-8"
     )
     role = "service_" + "role"

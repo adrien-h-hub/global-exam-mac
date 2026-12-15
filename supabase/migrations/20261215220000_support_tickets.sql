@@ -1,7 +1,7 @@
 -- Support tickets: a masked report sent from a signed-in device, with a ticket number.
 --
 -- Additive migration for Global Exam Bot. Run it after
--- 20261215200000_owner_panel.sql, in one piece in the Supabase SQL editor.
+-- 20261215210000_renewal.sql, in one piece in the Supabase SQL editor.
 --
 -- After this migration:
 --   * support_tickets stores one row per ticket with a numeric ticket number;
