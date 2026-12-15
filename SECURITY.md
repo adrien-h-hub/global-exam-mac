@@ -10,7 +10,7 @@
   - `private.hwid_blacklist_snapshot_20261215` (0 rows)
   - `private.app_settings_snapshot_20261215` (1 row)
 
-  The row counts matched the live tables. The snapshots hold the old plain-text app passwords. Keep the `private` schema private, and drop the snapshots when the rollback window ends.
+  The row counts matched the live tables. The snapshots hold the old plain-text app passwords. Only the `postgres` owner can read the `private` schema; `anon`, `authenticated` and `service_role` have no access. Drop the snapshots when the rollback window ends.
 - Row-level security is on for `public.licenses`, `public.active_sessions`, `public.hwid_blacklist` and `public.app_settings`. No policies exist. Direct privileges for `anon`, `authenticated` and `PUBLIC` were revoked on all four tables.
 - `licenses.app_password` was dropped. All 28 rows now hold bcrypt hashes in `password_hash`.
 - `public.login_licence(...)` and `public.update_licence_heartbeat(...)` are the only functions that `anon` can execute. Both are `security definer` with a fixed `search_path`.
@@ -18,8 +18,8 @@
   - `GET /rest/v1/licenses?select=...`, `/active_sessions`, `/hwid_blacklist` and `/app_settings` with the publishable key return `401` (`permission denied for table`).
   - `POST /rest/v1/rpc/login_licence` with test values returns `{"ok": false, "error": "invalid"}`.
   - `POST /rest/v1/rpc/update_licence_heartbeat` with test values returns `{"ok": false, "error": "not_authorised"}`.
-- Client 3.5.8 uses the project's publishable key (`sb_publishable_...`). The GitHub Actions secret `GE_SECRETS_JSON` holds the Supabase URL and that publishable key only.
-- The legacy JWT-based `anon` and `service_role` keys are disabled. The new `sb_secret_...` key stays server-side only and is never put in the client, the build secret, a Gist or Git.
+- Client 3.5.8 uses the project's publishable key (`sb_publishable_...`). The GitHub Actions secret `GE_SECRETS_JSON` holds the Supabase URL and that publishable key only. The 3.5.8 Windows release bundle was checked: its `ge_secrets.json` contains the publishable key, not the old legacy anon key.
+- The legacy JWT-based `anon` and `service_role` keys are disabled. A request with the old legacy anon key returns `401` with `Legacy API keys are disabled`; the publishable key still returns `{"ok": false, "error": "invalid"}` for a test login and `401` for table reads. The new `sb_secret_...` key stays server-side only and is never put in the client, the build secret, a Gist or Git.
 - Old clients (3.5.7 and older) use the legacy anon key and cannot sign in after this change. Users must install 3.5.8 or newer.
 - The database password was not part of the client and was not changed here. Reset it in **Project Settings → Database** if you want to rotate it too. The legacy JWT secret is no longer useful because the legacy keys are disabled.
 

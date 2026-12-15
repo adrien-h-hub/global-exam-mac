@@ -20,7 +20,7 @@
 begin;
 
 create schema if not exists private;
-revoke all on schema private from public, anon, authenticated;
+revoke all on schema private from public, anon, authenticated, service_role;
 
 create schema if not exists extensions;
 create extension if not exists pgcrypto with schema extensions;
@@ -52,15 +52,7 @@ revoke all on table
     private.active_sessions_snapshot_20261215,
     private.hwid_blacklist_snapshot_20261215,
     private.app_settings_snapshot_20261215
-from public, anon, authenticated;
-
-grant usage on schema private to service_role;
-grant all privileges on table
-    private.licences_snapshot_20261215,
-    private.active_sessions_snapshot_20261215,
-    private.hwid_blacklist_snapshot_20261215,
-    private.app_settings_snapshot_20261215
-to service_role;
+from public, anon, authenticated, service_role;
 
 do $$
 declare
@@ -127,8 +119,8 @@ create table if not exists private.login_attempts (
     locked_until timestamptz
 );
 
-revoke all on table private.login_attempts from public, anon, authenticated;
-grant all privileges on table private.login_attempts to service_role;
+revoke all on table private.login_attempts
+    from public, anon, authenticated, service_role;
 
 -- 4. Server-side login. It returns no password hash and no full stored HWID.
 create or replace function public.login_licence(
