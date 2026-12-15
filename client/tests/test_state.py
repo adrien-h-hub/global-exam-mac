@@ -41,10 +41,11 @@ def test_settings_roundtrip_and_owner_permissions(tmp_path):
         "appearance": "dark",
         "channel": "beta",
         "notifications": False,
-                    "reduce_motion": True,
-            "onboarded": True,
-            "update_url": "",
-        }
+        "reduce_motion": True,
+        "auto_start": True,
+        "onboarded": True,
+        "update_url": "",
+    }
     assert state.save_settings(str(path), wanted) is True
     assert state.load_settings(str(path)) == wanted
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
@@ -176,6 +177,7 @@ def test_an_old_settings_file_gets_the_new_defaults(tmp_path):
     assert loaded["channel"] == "stable"
     assert loaded["notifications"] is True
     assert loaded["reduce_motion"] is False
+    assert loaded["auto_start"] is False
     assert loaded["onboarded"] is False
 
 

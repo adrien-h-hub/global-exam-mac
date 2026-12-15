@@ -20,6 +20,8 @@ SETTINGS_DEFAULTS = {
     "channel": "stable",
     "notifications": True,
     "reduce_motion": False,
+    # 24-7 mode: start at login, restart after a crash and resume the batch.
+    "auto_start": False,
     "onboarded": False,
     # Optional HTTPS manifest, used by Windows users who keep a Gist manifest.
     "update_url": "",
@@ -29,7 +31,7 @@ SETTINGS_LIMITS = {
     "minutes": (5, 60),
     "accuracy": (75, 95),
 }
-BOOL_SETTINGS = ("auto_chain", "notifications", "reduce_motion", "onboarded")
+BOOL_SETTINGS = ("auto_chain", "notifications", "reduce_motion", "auto_start", "onboarded")
 TEXT_SETTINGS = ("update_url",)
 CHOICES = {
     "language": ("auto", "en", "fr"),

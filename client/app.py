@@ -34,6 +34,7 @@ from .orbit import (
     health,
     history,
     i18n,
+    keepalive,
     logging_setup,
     macos as macos_module,
     notify,
@@ -44,6 +45,7 @@ from .orbit import (
 from .orbit.auth import (
     AuthError,
     authenticate_with_refresh,
+    check_saved_licence,
     load_secrets,
     report_session_status,
 )
@@ -1433,6 +1435,15 @@ class GlobalExamDashboard(ctk.CTk):
         self._start_when_ready = False
         self.settings = orbit_state.load_settings(config.SETTINGS_PATH)
         i18n.set_language(i18n.resolve_language(self.settings["language"]))
+        self.exit_code = keepalive.EXIT_OK
+        self._auto_resume_pending = False
+        if self.settings.get("auto_start"):
+            try:
+                self._auto_resume_pending = bool(
+                    orbit_state.load_batch(config.BATCH_STATE_PATH)
+                )
+            except Exception:
+                self._auto_resume_pending = False
         self.title(self._tr("app.window_title", version=version))
         self._initialising_settings = True
         self._settings_job = None
@@ -3202,6 +3213,7 @@ class GlobalExamDashboard(ctk.CTk):
 
         add_switch("_notifications_switch", "notifications", (8, 2))
         add_switch("_reduce_motion_switch", "reduce_motion", (2, 2))
+        add_switch("_auto_start_switch", "auto_start", (2, 2))
 
         ctk.CTkLabel(
             container,
@@ -3303,9 +3315,34 @@ class GlobalExamDashboard(ctk.CTk):
                 pass
 
     def on_preferences_toggle(self):
+        previous_auto_start = bool(self.settings.get("auto_start", False))
         self.settings["notifications"] = bool(self._notifications_switch.get())
         self.settings["reduce_motion"] = bool(self._reduce_motion_switch.get())
+        auto_start_switch = getattr(self, "_auto_start_switch", None)
+        if auto_start_switch is not None:
+            self.settings["auto_start"] = bool(auto_start_switch.get())
         self._save_settings_now()
+        if (
+            auto_start_switch is not None
+            and bool(self.settings.get("auto_start", False)) != previous_auto_start
+        ):
+            self._apply_auto_start(bool(self.settings.get("auto_start", False)))
+
+    def _apply_auto_start(self, enabled):
+        """Apply the 24-7 login hook and report the result in plain words."""
+        try:
+            ok, detail = keepalive.apply_start_at_login(enabled)
+        except Exception as exc:
+            ok, detail = False, str(exc)
+        if ok:
+            key = (
+                "keepalive.log.login_hook_enabled"
+                if enabled
+                else "keepalive.log.login_hook_disabled"
+            )
+            self.append_log(self._tr(key))
+        else:
+            self.append_log(self._tr("keepalive.log.login_hook_failed", detail=detail))
 
     def on_update_source_change(self):
         """Save the optional Gist/HTTPS manifest; an invalid value is refused."""
@@ -3493,6 +3530,19 @@ class GlobalExamDashboard(ctk.CTk):
                     ),
                 )
                 self._refresh_next_step()
+                if self.settings.get("auto_start"):
+                    # 24-7 mode: a finished batch is a planned stop, so close
+                    # the app and let the supervisor stop retrying.
+                    self.exit_code = keepalive.EXIT_BATCH_DONE
+                    message = self._tr("keepalive.log.batch_done")
+                    try:
+                        self.append_log(message)
+                    except Exception:
+                        config.emit(message)
+                    try:
+                        self.after(1500, self.on_close)
+                    except Exception:
+                        pass
             elif name == "engine_stopped":
                 try:
                     stored = read_engine_error()
@@ -4180,6 +4230,7 @@ class GlobalExamDashboard(ctk.CTk):
             "channel": self.settings.get("channel", "stable"),
             "notifications": bool(self.settings.get("notifications", True)),
             "reduce_motion": bool(self.settings.get("reduce_motion", False)),
+            "auto_start": bool(self.settings.get("auto_start", False)),
             "onboarded": bool(self.settings.get("onboarded", False)),
             "update_url": self.settings.get("update_url", ""),
         }
@@ -4237,6 +4288,17 @@ class GlobalExamDashboard(ctk.CTk):
         if self._start_when_ready or resume:
             self._start_when_ready = False
             self.start_bot()
+        elif getattr(self, "_auto_resume_pending", False):
+            self._auto_resume_pending = False
+            try:
+                saved = orbit_state.load_batch(config.BATCH_STATE_PATH)
+            except Exception:
+                saved = None
+            if saved and not getattr(self.bot, "running", False):
+                self.append_log(
+                    self._tr("keepalive.log.auto_resume", slide=saved.get("question") or 0)
+                )
+                self.start_bot()
         self._refresh_next_step()
 
     def _sync_action_buttons(self):
@@ -4669,22 +4731,39 @@ class GlobalExamDashboard(ctk.CTk):
 
         schedule_ui(self, _upd)
 
+    def _stop_for_invalid_licence(self):
+        """Log why 24-7 mode stops and close with the licence exit code."""
+        self.exit_code = keepalive.EXIT_LICENCE_INVALID
+        message = self._tr("keepalive.log.licence_invalid")
+        try:
+            self.append_log(message)
+        except Exception:
+            config.emit(message)
+        self.on_close()
+
     def _start_heartbeat(self):
         def ping():
             while not self.bot.shutdown_requested:
                 if self.supabase:
                     try:
-                        report_session_status(
+                        status = check_saved_licence(
                             self.supabase,
                             self.username,
                             self.license_key,
                             candidate_hwids()[0],
-                            "FARMING" if self.bot.running else "IDLE",
                         )
-                        self.set_badge("NET", "ok", "ONLINE")
                     except Exception as exc:
-                        self.set_badge("NET", "error", "OFFLINE")
+                        status = "unavailable"
                         config.emit(f"[!] Heartbeat failed: {exc}")
+                    if status == "valid":
+                        self.set_badge("NET", "ok", "ONLINE")
+                    elif status == "invalid":
+                        self.set_badge("NET", "error", "AUTH")
+                        config.emit(i18n.t("keepalive.log.licence_invalid"))
+                        schedule_ui(self, self._stop_for_invalid_licence)
+                        return
+                    else:
+                        self.set_badge("NET", "error", "OFFLINE")
                 time.sleep(60)
 
         t = threading.Thread(target=ping, daemon=True)
@@ -5136,6 +5215,41 @@ def self_test():
     return 0
 
 
+def resume_saved_session(secrets, hwids=None):
+    """Reopen a 24-7 run from the saved session, without asking for a password.
+
+    Returns ``(status, data)`` where status is ``valid``, ``invalid``,
+    ``unavailable`` or ``no_session``. Only the heartbeat function is called:
+    it checks the licence key, the machine binding and the blacklist.
+    """
+    try:
+        from supabase import create_client
+    except Exception:
+        return "unavailable", None
+    try:
+        hwids = list(hwids) if hwids is not None else candidate_hwids()
+        if not hwids:
+            return "no_session", None
+        saved = SessionStore(hwid=hwids[0]).load() or {}
+        username = str(saved.get("username") or "").strip()
+        license_key = str(saved.get("license_key") or "").strip()
+        if not username or not license_key:
+            return "no_session", None
+        client = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_KEY"])
+    except Exception:
+        return "unavailable", None
+    status = check_saved_licence(client, username, license_key, hwids[0])
+    if status == "valid":
+        return "valid", {
+            "email": "",
+            "supabase": client,
+            "username": username,
+            "db_connected": True,
+            "license_key": license_key,
+        }
+    return status, None
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     ui.enable_windows_dpi_awareness()
@@ -5151,6 +5265,8 @@ def main(argv=None):
             logging_setup.configure()
         except OSError:
             pass
+    if "--supervise" in argv:
+        return keepalive.run_supervisor()
     if "--diagnostics" in argv:
         # emit() tolerates a windowed bundle where sys.stdout is None.
         config.emit(json.dumps(support.gather_diagnostics(), indent=2, sort_keys=True))
@@ -5210,6 +5326,22 @@ def main(argv=None):
         config.emit(i18n.t("update.ready", version=manifest["version"]))
         return 0
 
+    # Never run two copies at once. The 24-7 supervisor already holds the
+    # lock and passes the flag to its child.
+    lock = None
+    if os.environ.get("ORBIT_INSTANCE_LOCK_HELD") != "1":
+        lock = keepalive.SingleInstanceLock()
+        if not lock.acquire():
+            config.emit(i18n.t("keepalive.log.already_running"))
+            return 0
+    try:
+        return _run_gui(saved_settings, argv)
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def _run_gui(saved_settings, argv):
     secrets, error = load_secrets()
     if error:
         show_fatal_error(error)
@@ -5233,6 +5365,42 @@ def main(argv=None):
     )
     if not loading.run():
         return 0
+
+    if saved_settings.get("auto_start"):
+        try:
+            saved_batch = orbit_state.load_batch(config.BATCH_STATE_PATH)
+        except Exception:
+            saved_batch = None
+        if saved_batch:
+            status, resumed = resume_saved_session(secrets)
+            if status == "valid":
+                config.emit(
+                    i18n.t(
+                        "keepalive.log.resume_auto",
+                        completed=saved_batch["completed"],
+                        total=saved_batch["target"],
+                        slide=saved_batch.get("question") or 0,
+                    )
+                )
+                dashboard = GlobalExamDashboard(
+                    resumed["email"],
+                    resumed["supabase"],
+                    resumed["username"],
+                    resumed["db_connected"],
+                    license_key=resumed["license_key"],
+                )
+                dashboard.mainloop()
+                return getattr(dashboard, "exit_code", keepalive.EXIT_OK)
+            if status == "invalid":
+                config.emit(i18n.t("keepalive.log.licence_invalid"))
+                return keepalive.EXIT_LICENCE_INVALID
+            if (
+                status == "unavailable"
+                and os.environ.get("ORBIT_SUPERVISED") == "1"
+            ):
+                config.emit(i18n.t("keepalive.log.network_unavailable"))
+                return keepalive.EXIT_TRANSIENT
+
     login = LoginWindow(
         secrets["SUPABASE_URL"],
         secrets["SUPABASE_KEY"],
@@ -5250,7 +5418,7 @@ def main(argv=None):
         license_key=login.licensed_key,
     )
     dashboard.mainloop()
-    return 0
+    return getattr(dashboard, "exit_code", keepalive.EXIT_OK)
 
 
 if __name__ == "__main__":

@@ -179,6 +179,31 @@ def report_session_status(client, username, license_key, hwid, status):
     return True
 
 
+def check_saved_licence(client, username, license_key, hwid):
+    """Check a saved session without the password: valid, invalid or unavailable."""
+    try:
+        response = client.rpc(
+            "update_licence_heartbeat",
+            {
+                "p_username": username,
+                "p_license_key": license_key,
+                "p_hwid": hwid,
+                "p_status": "IDLE",
+            },
+        ).execute()
+    except Exception:
+        return "unavailable"
+    payload = _rpc_payload(response)
+    if not isinstance(payload, dict):
+        return "unavailable"
+    if payload.get("ok"):
+        return "valid"
+    error = str(payload.get("error") or "").strip().lower()
+    if error in ("invalid", "not_authorised", "invalid_status"):
+        return "invalid"
+    return "unavailable"
+
+
 def load_secrets(filename="ge_secrets.json"):
     """Read the bundled Supabase credentials; return ``(data, error)``."""
     path = resolve_resource_path(filename)

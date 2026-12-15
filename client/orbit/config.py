@@ -190,6 +190,8 @@ HISTORY_PATH = os.path.join(DATA_DIR, "history.json")
 # Written when the engine stops on an unexpected error, so a later support
 # bundle still contains the failure after the window or the app is restarted.
 ENGINE_ERROR_PATH = os.path.join(DATA_DIR, "engine_error.json")
+# Held while one OrbitAutoPilot copy (or its 24-7 supervisor) runs.
+INSTANCE_LOCK_PATH = os.path.join(DATA_DIR, "instance.lock")
 
 
 def log_directory():

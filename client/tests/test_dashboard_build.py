@@ -541,6 +541,8 @@ def test_preferences_dialog_builds_with_flight_deck_frame(monkeypatch):
     assert dashboard._prefs_window is not None
     assert dashboard._notifications_switch is not None
     assert dashboard._reduce_motion_switch is not None
+    assert dashboard._auto_start_switch is not None
+    assert dashboard._auto_start_switch.kwargs["text"] == i18n.t("prefs.auto_start")
     assert dashboard._update_source_entry is not None
     assert dashboard._prefs_source_lbl.kwargs["text_color"] == app.ui.dashboard_style("light")["ok"]
 
