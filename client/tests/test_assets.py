@@ -308,7 +308,7 @@ def test_workflow_is_valid_yaml_with_the_expected_jobs():
     smoke_runners = {entry["runner"] for entry in jobs["smoke"]["strategy"]["matrix"]["include"]}
     assert smoke_runners == {"macos-26", "macos-15-intel"}
     assert jobs["smoke"]["needs"] == "universal"
-    assert jobs["universal"]["runs-on"] == "macos-15-intel"
+    assert jobs["universal"]["runs-on"] == "macos-26"
     architectures = {entry["arch"] for entry in jobs["build"]["strategy"]["matrix"]["include"]}
     assert architectures == {"arm64", "x86_64"}
 
