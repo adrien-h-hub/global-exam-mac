@@ -138,7 +138,7 @@ def test_workflow_gates_signing_behind_all_five_secrets():
 def test_workflow_builds_tests_universal2_dmg_and_manifest():
     body = read(WORKFLOW)
     assert "python -m pytest client/tests -q" in body
-    assert "runs-on: macos-13" in body
+    assert "runs-on: macos-15-intel" in body
     assert "python-3.11.9-macos11.pkg" in body
     assert "--target-arch universal2" in body
     assert "lipo -archs" in read(SCRIPTS / "verify_bundle.sh")
@@ -323,7 +323,7 @@ def test_workflow_is_valid_yaml_with_the_expected_jobs():
     smoke_runners = {entry["runner"] for entry in jobs["smoke"]["strategy"]["matrix"]["include"]}
     assert smoke_runners == {"macos-26", "macos-15-intel"}
     assert jobs["smoke"]["needs"] == "macos"
-    assert jobs["macos"]["runs-on"] == "macos-13"
+    assert jobs["macos"]["runs-on"] == "macos-15-intel"
     macos_steps = str(jobs["macos"]["steps"])
     assert "--target-arch universal2" in macos_steps
     assert "retry" not in macos_steps.lower()
