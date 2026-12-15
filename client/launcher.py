@@ -929,6 +929,27 @@ def build_windows_helper_script(
     previous = _powershell_quote(previous_app_path(target_exe))
     lines = ["$ErrorActionPreference = 'Stop'"]
     lines += _powershell_unlock_function()
+    lines += [
+        "function Get-OrbitFileHash {",
+        "  param([string]$Path, [int]$Attempts = 20)",
+        "  $lastError = ''",
+        "  for ($attempt = 0; $attempt -lt $Attempts; $attempt++) {",
+        "    try {",
+        "      $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, "
+        "[System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)",
+        "      try {",
+        "        $sha = [System.Security.Cryptography.SHA256]::Create()",
+        "        $digest = $sha.ComputeHash($stream)",
+        "      } finally { $stream.Close() }",
+        "      return ([BitConverter]::ToString($digest)).Replace('-', '').ToLowerInvariant()",
+        "    } catch {",
+        "      $lastError = $_.Exception.Message",
+        "      Start-Sleep -Milliseconds 250",
+        "    }",
+        "  }",
+        "  throw \"cannot hash $Path : $lastError\"",
+        "}",
+    ]
     if result_path:
         lines += [
             "function Write-OrbitUpdateResult {",
@@ -968,12 +989,27 @@ def build_windows_helper_script(
     lines += ["  exit 1", "}"]
     lines += [
         "$verified = $false",
+        "$expectedHash = ''",
+        "$actualHash = ''",
         f"if ($copied -and (Test-Path -LiteralPath {target})) {{",
         "  try {",
         f"    $expectedHash = (Get-FileHash -LiteralPath {source} -Algorithm SHA256).Hash",
         f"    $actualHash = (Get-FileHash -LiteralPath {target} -Algorithm SHA256).Hash",
         "    $verified = ($expectedHash -eq $actualHash)",
-        "  } catch { $verified = $false }",
+        "  } catch {",
+        "    [Console]::Error.WriteLine(\"Get-FileHash failed: \" + $_.Exception.Message)",
+        "    try {",
+        f"      $expectedHash = Get-OrbitFileHash -Path {source}",
+        f"      $actualHash = Get-OrbitFileHash -Path {target}",
+        "      $verified = ($expectedHash -eq $actualHash)",
+        "    } catch {",
+        "      [Console]::Error.WriteLine(\"SHA256 verification failed: \" + $_.Exception.Message)",
+        "      $verified = $false",
+        "    }",
+        "  }",
+        "  if (-not $verified) {",
+        "    [Console]::Error.WriteLine(\"update hash mismatch: expected=$expectedHash actual=$actualHash\")",
+        "  }",
         "}",
     ]
     if expected_version:
