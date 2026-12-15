@@ -4,8 +4,16 @@
 
 ### Français
 
-Cette version rend les mises à jour fiables et ajoute les comptes approuvés, les appareils, le renouvellement, les tickets de support, le rythme humain et l’espace propriétaire.
+Cette version rend les mises à jour fiables, installe la nouvelle interface avec le mode multi et ajoute les comptes approuvés, les appareils, le renouvellement, les tickets de support, le rythme humain et l’espace propriétaire.
 
+- **Un seul bouton de mise à jour.** Le bouton de mise à jour est dans l’en-tête. La fenêtre propose **Mettre à jour maintenant** ou **Plus tard**.
+- **Code de réduction retiré.** Le code de réduction est retiré partout dans l’application.
+- **Menus déplacés dans Réglages.** Les trois menus en haut à gauche sont retirés ; tout est déplacé dans **Réglages**.
+- **Nouvelle interface.** Une bande d’icônes, deux colonnes et des largeurs fixes : rien ne bouge quand on passe de FR à EN.
+- **Longueur du lot.** Trois boutons **Court · 10**, **Normal · 20** et **Tout l’examen**, plus **Autre nombre…**.
+- **Historique sur 14 jours.** Le graphique montre les 14 derniers jours avec la ligne des scores.
+- **Mode multi.** Deux comptes GlobalExam sur un même ordinateur avec Edge et Chrome, un profil par navigateur.
+- **Aucune fenêtre de terminal.** L’application n’ouvre pas de fenêtre de terminal sur Windows ni sur macOS.
 - **Mise à jour corrigée.** L’ancienne version remplace maintenant vraiment le fichier installé. Après le redémarrage, l’application vérifie et affiche la version qu’elle utilise. Une fenêtre propose la nouvelle version ; **Plus tard** la reporte de 24 heures.
 - **Créer un compte.** Le bouton **Créer un compte** sur l’écran de connexion envoie une demande au propriétaire. Vous pouvez vous connecter après son accord. Une demande refusée reste visible avec son motif.
 - **Mes appareils.** Chaque licence a 3 emplacements par défaut (1 à 5). Le premier ordinateur s’enregistre seul. Un nouvel ordinateur affiche un code machine ; le propriétaire vous donne un code à usage unique, valable 24 heures. **Mes appareils** liste les ordinateurs et permet d’en retirer un. Deux ordinateurs peuvent travailler en même temps.
@@ -34,8 +42,16 @@ Exécutez chaque fichier dans l’éditeur SQL de Supabase après la migration d
 
 ### English
 
-This release makes updates reliable and adds approved accounts, devices, renewal, support tickets, human rhythm and the owner panel.
+This release makes updates reliable, installs the new interface with multi mode and adds approved accounts, devices, renewal, support tickets, human rhythm and the owner panel.
 
+- **One update button.** The update button is in the header. The popup offers **Mettre à jour maintenant / Update now** or **Plus tard / Later**.
+- **Discount code removed.** The discount code is removed everywhere in the app.
+- **Menus moved to Settings.** The three top-left menus are removed; everything is moved into **Réglages / Settings**.
+- **New interface.** An icon strip, two columns and fixed widths keep everything in place when you switch FR ↔ EN.
+- **Batch length.** Three buttons **Court · 10 / Short · 10**, **Normal · 20** and **Tout l’examen / Whole exam**, plus **Autre nombre… / Other number…**.
+- **14-day history chart.** The chart shows the last 14 days with the score line.
+- **Multi mode.** Two GlobalExam accounts on one PC with Edge and Chrome, one profile per browser.
+- **No terminal window.** The app opens no terminal window on Windows or macOS.
 - **Update fixed.** Old builds now really replace the installed file. After restart, the app checks and shows the version it runs. A popup offers the new version; **Later** snoozes it for 24 hours.
 - **Create account.** The **Create account** button on the login screen sends a request to the owner. You can sign in after approval. A refused request stays with its reason.
 - **My devices.** Each licence has 3 slots by default (1 to 5). The first computer registers itself. A new computer shows a machine code; the owner gives you a one-time code that expires after 24 hours. **My devices** lists the computers and lets you remove one. Two computers can run at the same time.

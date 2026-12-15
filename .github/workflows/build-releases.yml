@@ -20,6 +20,7 @@ jobs:
   tests:
     name: Unit tests
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -63,103 +64,11 @@ jobs:
       - name: Run tests
         run: python -m pytest client/tests -q
 
-  build:
-    name: Build .app (${{ matrix.arch }})
-    needs: tests
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-26
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        run: |
-          set -euo pipefail
-          python -m pip install --upgrade pip
-          # A source build of cryptography links the build machine's OpenSSL and
-          # produces a bundle that cannot load in the .app; refuse to fall back.
-          python -m pip install --only-binary=cryptography -r requirements.txt "pyinstaller>=6.10,<7"
-
-      - name: Write ge_secrets.json for build
-        env:
-          GE_SECRETS_JSON: ${{ secrets.GE_SECRETS_JSON }}
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json
-          import os
-          import sys
-
-          raw = os.environ.get("GE_SECRETS_JSON", "").strip()
-          if not raw:
-              sys.exit("GE_SECRETS_JSON repository secret is not set")
-          try:
-              data = json.loads(raw)
-          except ValueError as exc:
-              sys.exit(f"GE_SECRETS_JSON is not valid JSON: {exc}")
-          missing = [key for key in ("SUPABASE_URL", "SUPABASE_KEY") if not data.get(key)]
-          if missing:
-              sys.exit(f"GE_SECRETS_JSON is missing: {', '.join(missing)}")
-          with open("ge_secrets.json", "w", encoding="utf-8") as handle:
-              json.dump(data, handle)
-          PY
-
-      - name: Build .app with PyInstaller
-        run: |
-          set -euo pipefail
-          python -m PyInstaller --noconfirm --clean --windowed \
-            --name "Global Exam Bot" \
-            --osx-bundle-identifier "com.orbitautopilot.app" \
-            --icon "assets/OrbitAutoPilot.icns" \
-            --add-data "ge_secrets.json:." \
-            --add-data "client/VERSION:client" \
-            --add-data "client/assets/fonts:client/assets/fonts" \
-            --collect-data playwright \
-            --collect-submodules playwright \
-            main.py
-
-      - name: Stamp the bundle version
-        run: |
-          set -euo pipefail
-          python scripts/set_bundle_version.py "dist/Global Exam Bot.app" "$(cat client/VERSION)"
-
-      - name: Smoke test the bundle
-        run: |
-          set -euo pipefail
-          "dist/Global Exam Bot.app/Contents/MacOS/Global Exam Bot" --self-test
-          "dist/Global Exam Bot.app/Contents/MacOS/Global Exam Bot" --diagnostics
-
-      - name: Archive the per-architecture bundle
-        run: |
-          set -euo pipefail
-          ditto -c -k --sequesterRsrc --keepParent \
-            "dist/Global Exam Bot.app" "Global-Exam-Bot-${{ matrix.arch }}.zip"
-
-      - name: Upload per-architecture bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-${{ matrix.arch }}
-          path: Global-Exam-Bot-${{ matrix.arch }}.zip
-          if-no-files-found: error
-          retention-days: 1
-
   windows:
     name: Build Windows exe
     needs: tests
     runs-on: windows-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -235,44 +144,194 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  universal:
-    name: Universal2 DMG, signing and notarization
+  macos:
+    name: Build universal2 macOS DMG
     needs:
-      - build
+      - tests
       - windows
-    runs-on: macos-26
+    runs-on: macos-13
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Download per-architecture bundles
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: Merge arm64 and x86_64 into universal2
+      - name: Install universal2 Python 3.11
         run: |
           set -euo pipefail
-          ditto -x -k "artifacts/app-arm64/Global-Exam-Bot-arm64.zip" work-arm64
-          ditto -x -k "artifacts/app-x86_64/Global-Exam-Bot-x86_64.zip" work-x86_64
-          scripts/merge_universal2.sh \
-            "work-arm64/Global Exam Bot.app" \
-            "work-x86_64/Global Exam Bot.app" \
-            "dist/Global Exam Bot.app"
+          PKG="$RUNNER_TEMP/python-3.11.9-macos11.pkg"
+          curl -fsSL -o "$PKG" "https://www.python.org/ftp/python/3.11.9/python-3.11.9-macos11.pkg"
+          sudo installer -pkg "$PKG" -target /
+          FRAMEWORK_PYTHON="/Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11"
+          ARCHS="$(lipo -archs "$FRAMEWORK_PYTHON")"
+          echo "Python architectures: $ARCHS"
+          case " $ARCHS " in
+            *" x86_64 "*) ;;
+            *) echo "::error::the Python build lacks x86_64"; exit 1 ;;
+          esac
+          case " $ARCHS " in
+            *" arm64 "*) ;;
+            *) echo "::error::the Python build lacks arm64"; exit 1 ;;
+          esac
+          "$FRAMEWORK_PYTHON" -m venv "$RUNNER_TEMP/venv"
+          echo "PYTHON=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          "$PYTHON" -m pip install --upgrade pip
+          # A source build of cryptography links the build machine's OpenSSL and
+          # produces a bundle that cannot load in the .app; refuse to fall back.
+          "$PYTHON" -m pip install --only-binary=cryptography -r requirements.txt "pyinstaller>=6.10,<7"
+          # Some wheels (Pillow, cffi, pydantic-core and a few others) are still
+          # single-architecture; merge their arm64 slices from the matching
+          # arm64 wheels so PyInstaller's universal2 build has every slice.
+          "$PYTHON" - <<'PY'
+          import importlib.metadata as metadata
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+          import sys
+          import sysconfig
+          import tempfile
+          import zipfile
+
+          python = sys.executable
+          site = pathlib.Path(sysconfig.get_paths()["platlib"]).resolve()
+
+          def is_macho(path):
+              completed = subprocess.run(
+                  ["file", "-b", str(path)], capture_output=True, text=True, check=False
+              )
+              return "Mach-O" in completed.stdout
+
+          def architectures(path):
+              completed = subprocess.run(
+                  ["lipo", "-archs", str(path)], capture_output=True, text=True, check=False
+              )
+              if completed.returncode != 0:
+                  return []
+              return completed.stdout.split()
+
+          fixed = 0
+          for dist in metadata.distributions():
+              name = dist.metadata.get("Name")
+              version = dist.version
+              if not name or not version:
+                  continue
+              wheel = dist.read_text("WHEEL") or ""
+              if "Root-Is-Purelib: true" in wheel or "universal2" in wheel:
+                  continue
+              with tempfile.TemporaryDirectory() as temp:
+                  download_dir = pathlib.Path(temp) / "wheel"
+                  extract_dir = pathlib.Path(temp) / "extract"
+                  subprocess.run(
+                      [
+                          python,
+                          "-m",
+                          "pip",
+                          "download",
+                          "--quiet",
+                          "--no-deps",
+                          "--only-binary=:all:",
+                          "--platform",
+                          "macosx_11_0_arm64",
+                          "--python-version",
+                          "3.11",
+                          "--implementation",
+                          "cp",
+                          "--abi",
+                          "cp311",
+                          "--dest",
+                          str(download_dir),
+                          f"{name}=={version}",
+                      ],
+                      check=True,
+                  )
+                  wheels = list(download_dir.glob("*.whl"))
+                  if len(wheels) != 1:
+                      raise SystemExit(
+                          f"expected one arm64 wheel for {name}=={version}, got {wheels}"
+                      )
+                  with zipfile.ZipFile(wheels[0]) as archive:
+                      archive.extractall(extract_dir)
+                  for arm_file in extract_dir.rglob("*"):
+                      if not arm_file.is_file() or arm_file.is_symlink():
+                          continue
+                      if not is_macho(arm_file):
+                          continue
+                      relative = arm_file.relative_to(extract_dir)
+                      target = site / relative
+                      if not target.exists() or not is_macho(target):
+                          continue
+                      current = architectures(target)
+                      if "arm64" in current and "x86_64" in current:
+                          continue
+                      merged = target.with_name(target.name + ".universal2")
+                      subprocess.run(
+                          ["lipo", "-create", "-output", str(merged), str(target), str(arm_file)],
+                          check=True,
+                      )
+                      shutil.copymode(target, merged)
+                      os.replace(merged, target)
+                      fixed += 1
+                      print(f"universal2: {relative}")
+          print(f"fattened {fixed} Mach-O file(s)")
+          PY
+
+      - name: Write ge_secrets.json for build
+        env:
+          GE_SECRETS_JSON: ${{ secrets.GE_SECRETS_JSON }}
+        run: |
+          set -euo pipefail
+          "$PYTHON" - <<'PY'
+          import json
+          import os
+          import sys
+
+          raw = os.environ.get("GE_SECRETS_JSON", "").strip()
+          if not raw:
+              sys.exit("GE_SECRETS_JSON repository secret is not set")
+          try:
+              data = json.loads(raw)
+          except ValueError as exc:
+              sys.exit(f"GE_SECRETS_JSON is not valid JSON: {exc}")
+          missing = [key for key in ("SUPABASE_URL", "SUPABASE_KEY") if not data.get(key)]
+          if missing:
+              sys.exit(f"GE_SECRETS_JSON is missing: {', '.join(missing)}")
+          with open("ge_secrets.json", "w", encoding="utf-8") as handle:
+              json.dump(data, handle)
+          PY
+
+      - name: Download the Windows executable
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-exe
+          path: artifacts/windows-exe
+
+      - name: Build .app with PyInstaller
+        run: |
+          set -euo pipefail
+          "$PYTHON" -m PyInstaller --noconfirm --clean --windowed \
+            --target-arch universal2 \
+            --name "Global Exam Bot" \
+            --osx-bundle-identifier "com.orbitautopilot.app" \
+            --icon "assets/OrbitAutoPilot.icns" \
+            --add-data "ge_secrets.json:." \
+            --add-data "client/VERSION:client" \
+            --add-data "client/assets/fonts:client/assets/fonts" \
+            --collect-data playwright \
+            --collect-submodules playwright \
+            main.py
 
       - name: Stamp, re-sign and verify the universal bundle
         run: |
           set -euo pipefail
-          python scripts/set_bundle_version.py "dist/Global Exam Bot.app" "$(cat client/VERSION)"
-          # lipo and the Info.plist stamp both invalidate PyInstaller's signature,
-          # and macOS refuses an invalid one; a Developer ID signature replaces
-          # this ad-hoc one below when the Apple secrets are configured.
+          "$PYTHON" scripts/set_bundle_version.py "dist/Global Exam Bot.app" "$(cat client/VERSION)"
+          # The Info.plist stamp invalidates PyInstaller's signature, and macOS
+          # refuses an invalid one; a Developer ID signature replaces this ad-hoc
+          # one below when the Apple secrets are configured.
           scripts/sign_app.sh "dist/Global Exam Bot.app" "-" "assets/entitlements.plist"
           scripts/verify_bundle.sh "dist/Global Exam Bot.app" "$(cat client/VERSION)" --require-universal
           "dist/Global Exam Bot.app/Contents/MacOS/Global Exam Bot" --self-test
@@ -437,7 +496,7 @@ jobs:
 
   smoke:
     name: Live DMG smoke test (${{ matrix.arch }})
-    needs: universal
+    needs: macos
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -534,13 +593,14 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: universal
+    needs: macos
     # A version bump pushed to main publishes automatically; a matching v* tag
     # still publishes and re-uploads its assets.
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository

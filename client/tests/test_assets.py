@@ -138,7 +138,9 @@ def test_workflow_gates_signing_behind_all_five_secrets():
 def test_workflow_builds_tests_universal2_dmg_and_manifest():
     body = read(WORKFLOW)
     assert "python -m pytest client/tests -q" in body
-    assert "merge_universal2.sh" in body
+    assert "runs-on: macos-13" in body
+    assert "python-3.11.9-macos11.pkg" in body
+    assert "--target-arch universal2" in body
     assert "lipo -archs" in read(SCRIPTS / "verify_bundle.sh")
     assert "--icon \"assets/OrbitAutoPilot.icns\"" in body
     assert "xcrun notarytool submit" in body
@@ -311,17 +313,20 @@ def test_workflow_is_valid_yaml_with_the_expected_jobs():
     yaml = pytest.importorskip("yaml")
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    assert set(jobs) >= {"tests", "build", "universal", "smoke", "release"}
-    assert jobs["release"]["needs"] == "universal"
+    assert set(jobs) >= {"tests", "windows", "macos", "smoke", "release"}
+    assert "build" not in jobs and "universal" not in jobs
+    assert all(job.get("timeout-minutes") == 30 for job in jobs.values())
+    assert jobs["release"]["needs"] == "macos"
     assert "startsWith(github.ref, 'refs/tags/v')" in jobs["release"]["if"]
     assert "github.ref == 'refs/heads/main'" in jobs["release"]["if"]
     assert "github.event_name == 'push'" in jobs["release"]["if"]
     smoke_runners = {entry["runner"] for entry in jobs["smoke"]["strategy"]["matrix"]["include"]}
     assert smoke_runners == {"macos-26", "macos-15-intel"}
-    assert jobs["smoke"]["needs"] == "universal"
-    assert jobs["universal"]["runs-on"] == "macos-26"
-    architectures = {entry["arch"] for entry in jobs["build"]["strategy"]["matrix"]["include"]}
-    assert architectures == {"arm64", "x86_64"}
+    assert jobs["smoke"]["needs"] == "macos"
+    assert jobs["macos"]["runs-on"] == "macos-13"
+    macos_steps = str(jobs["macos"]["steps"])
+    assert "--target-arch universal2" in macos_steps
+    assert "retry" not in macos_steps.lower()
 
 
 def test_workflow_never_contains_a_literal_credential():
