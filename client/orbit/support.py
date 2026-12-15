@@ -8,6 +8,7 @@ is read, and the log tail comes from the app's own diagnostics stream.
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,21 @@ from datetime import datetime, timezone
 APP_BUNDLE_NAME = "OrbitAutoPilot"
 DEFAULT_LOG_LIMIT = 200
 READ_TAIL_BYTES = 256 * 1024
+SUPPORT_LOG_LIMIT = 2000
+SUPPORT_LOG_BYTES = 4 * 1024 * 1024
+SUPPORT_REPAIR_FILES = 10
+SECRET_SETTING_PARTS = (
+    "license",
+    "licence",
+    "email",
+    "e-mail",
+    "password",
+    "passwd",
+    "pass",
+    "answer",
+    "secret",
+    "token",
+)
 
 
 def redact_hwid(value, keep_prefix=4, keep_suffix=4):
@@ -253,6 +269,282 @@ def recent_log_lines(path, limit=DEFAULT_LOG_LIMIT, max_bytes=READ_TAIL_BYTES):
     text = payload.decode("utf-8", errors="replace")
     lines = text.splitlines()
     return lines[-int(limit) :] if limit else lines
+
+
+def _tail_lines(path, limit, max_bytes=SUPPORT_LOG_BYTES):
+    """Read only the end of a log file, never the whole file."""
+    if not path or limit <= 0:
+        return []
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - int(max_bytes)))
+            payload = handle.read()
+    except OSError:
+        return []
+    lines = payload.decode("utf-8", errors="replace").splitlines()
+    return lines[-int(limit) :]
+
+
+def recent_log_lines_rotated(path, limit=SUPPORT_LOG_LIMIT, max_bytes=SUPPORT_LOG_BYTES):
+    """Last ``limit`` lines, including a rotated ``.1`` file when needed."""
+    current = _tail_lines(path, limit, max_bytes=max_bytes)
+    if len(current) >= limit:
+        return current[-limit:]
+    older = []
+    for suffix in (".1", ".2", ".3"):
+        candidate = str(path) + suffix
+        if not os.path.isfile(candidate):
+            continue
+        need = limit - len(current) - len(older)
+        if need <= 0:
+            break
+        older = _tail_lines(candidate, need, max_bytes=max_bytes) + older
+    return (older + current)[-limit:]
+
+
+def redact_log_line(line):
+    """Remove answer text that the engine may have written to the log."""
+    text = str(line or "")
+    if "[KEYBOARD TYPE]" in text:
+        return re.sub(r"->\s*'.*'", "-> '***'", text)
+    if "[Q#" in text and "->" in text:
+        return text.split("->", 1)[0] + "-> ***"
+    if "[CLICK WORD]" in text or "[ANSWER]" in text:
+        return re.sub(r"'[^']*'", "'***'", text)
+    if "[RESOLVE]" in text and "labels:" in text:
+        return re.sub(r"\(labels:.*?\)", "(labels: ***)", text)
+    return text
+
+
+def redact_log_lines(lines):
+    return [redact_log_line(line) for line in (lines or [])]
+
+
+def _secret_setting_key(key):
+    normalized = str(key or "").strip().lower().replace("-", "_")
+    return any(part.replace("-", "_") in normalized for part in SECRET_SETTING_PARTS)
+
+
+def redact_settings(value):
+    """Recursively replace licence, e-mail and password values with ``***``."""
+    if isinstance(value, dict):
+        return {
+            str(key): "***" if _secret_setting_key(key) else redact_settings(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_settings(item) for item in value]
+    return value
+
+
+def count_keepalive_restarts(lines):
+    """Count 24-7 automatic restart lines in the log tail."""
+    count = 0
+    for line in lines or []:
+        text = str(line)
+        lower = text.lower()
+        if "[24-7]" not in text:
+            continue
+        if "automatic restart" in lower or "redémarrage automatique" in lower:
+            count += 1
+    return count
+
+
+def _system_label():
+    system = platform.system() or "unknown"
+    if system == "Darwin":
+        system = "macOS"
+        version = platform.mac_ver()[0] or platform.release()
+    else:
+        version = platform.release()
+    return f"{system} {version}".strip()
+
+
+def build_support_report_text(
+    *,
+    version,
+    system,
+    language,
+    batch,
+    activity_lines,
+    restart_count,
+    generated_at=None,
+):
+    """Short human-readable report.txt for one support report."""
+    moment = generated_at or datetime.now(timezone.utc)
+    lines = [
+        "OrbitAutoPilot support report",
+        f"Generated: {moment.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')}",
+        f"App version: {version}",
+        f"System: {system}",
+        f"Language: {language}",
+    ]
+    if isinstance(batch, dict) and batch:
+        lines.append(
+            "Batch state: target={target} completed={completed} question={question} part_id={part_id}".format(
+                target=batch.get("target", 0),
+                completed=batch.get("completed", 0),
+                question=batch.get("question", 0),
+                part_id=batch.get("part_id"),
+            )
+        )
+    else:
+        lines.append("Batch state: none")
+    lines.append(f"24-7 restarts: {int(restart_count or 0)}")
+    lines.append("Last 20 activity lines:")
+    recent = list(activity_lines or [])[-20:]
+    lines.extend(recent or ["(none)"])
+    return "\n".join(lines) + "\n"
+
+
+def report_summary_text(report_text):
+    """Text copied by the Copy summary button."""
+    return str(report_text or "").strip() + ("\n" if str(report_text or "").strip() else "")
+
+
+def _load_json(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _repair_files(directory, limit=SUPPORT_REPAIR_FILES):
+    try:
+        names = [
+            name
+            for name in os.listdir(directory)
+            if name.startswith("page-change-") and name.endswith((".png", ".json"))
+        ]
+    except OSError:
+        return []
+    paths = [os.path.join(directory, name) for name in names]
+    paths.sort(key=lambda path: os.path.getmtime(path), reverse=True)
+    return paths[: max(0, int(limit))]
+
+
+def support_report_directory(data_dir=None):
+    from . import config
+
+    base = config.DATA_DIR if data_dir is None else data_dir
+    directory = os.path.join(str(base), "support")
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    return directory
+
+
+def open_folder(path, runner=None, is_mac=None, is_windows=None):
+    """Open a folder in Finder or Explorer; return ``(ok, detail)``."""
+    from . import config
+
+    target = str(path or "")
+    if not target or not os.path.isdir(target):
+        return False, target or "missing folder"
+    runner = subprocess.run if runner is None else runner
+    is_mac = config.IS_MAC if is_mac is None else is_mac
+    is_windows = config.IS_WINDOWS if is_windows is None else is_windows
+    try:
+        if is_windows:
+            os.startfile(target)  # type: ignore[attr-defined]
+        elif is_mac:
+            runner(["open", target], check=False)
+        else:
+            runner(["xdg-open", target], check=False)
+    except (OSError, AttributeError) as exc:
+        return False, str(exc)
+    return True, target
+
+
+def write_support_report(
+    directory=None,
+    *,
+    data_dir=None,
+    log_path=None,
+    settings_path=None,
+    batch_path=None,
+    version=None,
+    language=None,
+    timestamp=None,
+    now=None,
+    activity_lines=None,
+    restart_count=None,
+    return_text=False,
+):
+    """Write one redacted support zip in the app data support folder.
+
+    The archive contains a bounded log tail, masked settings, recent auto-repair
+    screenshots/reports and a short ``report.txt``. It never reads answer fields
+    or session data.
+    """
+    from . import config, i18n
+    from . import state as orbit_state
+
+    data_dir = config.DATA_DIR if data_dir is None else data_dir
+    directory = directory or support_report_directory(data_dir)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    version = config.CURRENT_VERSION if version is None else version
+    log_path = config.LOG_PATH if log_path is None else log_path
+    settings_path = config.SETTINGS_PATH if settings_path is None else settings_path
+    batch_path = config.BATCH_STATE_PATH if batch_path is None else batch_path
+    language = i18n.get_language() if language is None else language
+    moment = now or datetime.now(timezone.utc)
+    stamp = (timestamp or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    safe_version = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(version or "unknown"))[:40]
+    archive = os.path.join(
+        directory, f"{APP_BUNDLE_NAME}-support-{stamp}-v{safe_version}.zip"
+    )
+    counter = 2
+    while os.path.exists(archive):
+        archive = os.path.join(
+            directory,
+            f"{APP_BUNDLE_NAME}-support-{stamp}-v{safe_version}-{counter}.zip",
+        )
+        counter += 1
+
+    raw_settings = _load_json(settings_path)
+    masked_settings = redact_settings(raw_settings)
+    log_lines = recent_log_lines_rotated(log_path, limit=SUPPORT_LOG_LIMIT)
+    safe_lines = redact_log_lines(log_lines)
+    if activity_lines is None:
+        activity_lines = safe_lines[-20:]
+    else:
+        activity_lines = redact_log_lines(activity_lines)[-20:]
+    if restart_count is None:
+        restart_count = count_keepalive_restarts(log_lines)
+    try:
+        batch = orbit_state.load_batch(batch_path) if batch_path else None
+    except Exception:
+        batch = None
+    report_text = build_support_report_text(
+        version=version,
+        system=_system_label(),
+        language=language,
+        batch=batch,
+        activity_lines=activity_lines,
+        restart_count=restart_count,
+        generated_at=moment,
+    )
+
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr(
+            "settings.json",
+            json.dumps(masked_settings, indent=2, sort_keys=True) + "\n",
+        )
+        if safe_lines:
+            bundle.writestr("orbitautopilot.log", "\n".join(safe_lines) + "\n")
+        bundle.writestr("report.txt", report_text)
+        for path in _repair_files(directory):
+            try:
+                bundle.write(path, arcname="repair/" + os.path.basename(path))
+            except OSError:
+                continue
+    config.restrict_permissions(archive, 0o600)
+    if return_text:
+        return archive, report_text
+    return archive
 
 
 def default_bundle_dir(home=None):

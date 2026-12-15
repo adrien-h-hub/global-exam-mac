@@ -1892,7 +1892,9 @@ class GlobalExamDashboard(ctk.CTk):
             height=30,
             corner_radius=ui.NAV_RADIUS,
             font=_font("body", 9),
-            command=self.export_support_bundle,
+            command=getattr(
+                self, "create_support_report", self.export_support_bundle
+            ),
         )
 
         self.btn_frame = ctk.CTkFrame(self.action_area, fg_color="transparent")
@@ -2188,7 +2190,9 @@ class GlobalExamDashboard(ctk.CTk):
             self.tools_row, "tools.restart", self.restart_engine
         )
         self.support_btn = self._tool_button(
-            self.tools_row, "tools.support", self.export_support_bundle
+            self.tools_row,
+            "tools.support",
+            getattr(self, "create_support_report", self.export_support_bundle),
         )
         self.update_btn = self._tool_button(
             self.tools_row, "tools.updates", self.check_for_updates
@@ -3235,6 +3239,11 @@ class GlobalExamDashboard(ctk.CTk):
         ).pack(anchor="w", pady=(0, 2))
 
         actions = ctk.CTkFrame(footer, fg_color="transparent")
+        support_command = (
+            getattr(self, "create_support_report", None)
+            or getattr(self, "export_support_bundle", None)
+            or (lambda: None)
+        )
         action_buttons = [
             self._dialog_button(
                 actions, key, command, width=124, height=30
@@ -3242,6 +3251,7 @@ class GlobalExamDashboard(ctk.CTk):
             for key, command in (
                 ("prefs.history", self.open_history),
                 ("prefs.setup", self.open_setup_check),
+                ("prefs.support_report", support_command),
                 ("prefs.open_data", lambda: self._run_setup_repair("open_data_dir")),
             )
         ]
@@ -3619,7 +3629,9 @@ class GlobalExamDashboard(ctk.CTk):
             "about": self.show_about,
             "check-updates": self.check_for_updates,
             "restart-engine": self.restart_engine,
-            "export-support": self.export_support_bundle,
+            "export-support": getattr(
+                self, "create_support_report", self.export_support_bundle
+            ),
             "preferences": self.open_preferences,
             "setup-check": self.open_setup_check,
             "history": self.open_history,
@@ -3707,6 +3719,102 @@ class GlobalExamDashboard(ctk.CTk):
         try:
             tk_messagebox.showwarning(
                 self._tr("support.title"), self._tr("support.failed", message=message)
+            )
+        except (tk.TclError, RuntimeError):
+            pass
+
+    def create_support_report(self):
+        """Build one redacted report zip without blocking the batch."""
+        self.append_log(self._tr("support.report_collecting"))
+
+        def worker():
+            try:
+                path, report_text = support.write_support_report(
+                    data_dir=config.DATA_DIR,
+                    log_path=config.LOG_PATH,
+                    settings_path=config.SETTINGS_PATH,
+                    batch_path=config.BATCH_STATE_PATH,
+                    version=CURRENT_VERSION,
+                    language=i18n.get_language(),
+                    return_text=True,
+                )
+            except Exception as exc:
+                schedule_ui(
+                    self,
+                    self._support_report_failed,
+                    f"{exc.__class__.__name__}: {exc}",
+                )
+                return
+            schedule_ui(self, self._support_report_ready, path, report_text)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _support_report_ready(self, path, report_text):
+        self._support_report_path = path
+        self._support_report_text = support.report_summary_text(report_text)
+        self.append_log(self._tr("support.report_written", path=path))
+        opened, detail = support.open_folder(os.path.dirname(path))
+        if not opened:
+            self.append_log(
+                self._tr("support.report_open_failed", message=detail)
+            )
+        window, close, content, footer, colors = self._open_dialog(
+            "_support_report_window", "support.report", 560, 300, 460, 250
+        )
+        if window is None:
+            return
+        ctk.CTkLabel(
+            content,
+            text=self._tr(
+                "support.report_saved", name=os.path.basename(path)
+            ),
+            text_color=colors["text"],
+            font=_font("body", 11, "bold"),
+            wraplength=500,
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", pady=(0, 8))
+        ctk.CTkLabel(
+            content,
+            text=path,
+            text_color=colors["muted"],
+            font=_font("mono", 8),
+            wraplength=500,
+            justify="left",
+            anchor="w",
+        ).pack(fill="x")
+        actions = ctk.CTkFrame(footer, fg_color="transparent")
+        copy_button = self._dialog_button(
+            actions,
+            "support.copy_summary",
+            self.copy_support_summary,
+            width=130,
+            height=30,
+        )
+        close_button = self._dialog_button(
+            footer, "common.close", close, width=76, height=30
+        )
+        self._fit_dialog_footer(footer, actions, [copy_button], close_button)
+
+    def copy_support_summary(self):
+        """Copy report.txt text from the last support report."""
+        text = str(getattr(self, "_support_report_text", "") or "")
+        if not text:
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.update_idletasks()
+        except (tk.TclError, AttributeError):
+            return
+        self.append_log(self._tr("support.summary_copied"))
+
+    def _support_report_failed(self, message):
+        self.append_log(self._tr("support.report_failed", message=message))
+        try:
+            tk_messagebox.showwarning(
+                self._tr("support.report.title"),
+                self._tr("support.report_failed", message=message),
             )
         except (tk.TclError, RuntimeError):
             pass
@@ -4511,10 +4619,15 @@ class GlobalExamDashboard(ctk.CTk):
             if is_error:
                 if not secondary_row.winfo_manager():
                     secondary_row.pack(fill="x", pady=(6, 0))
+                support_key = (
+                    "next.action.support_report"
+                    if result.get("error_kind") == "selector"
+                    else "next.action.support"
+                )
                 for index, (button, key, a11y_key, min_width) in enumerate(
                     (
                         (self.next_setup_btn, "next.action.setup", "a11y.next_setup", 120),
-                        (self.next_support_btn, "next.action.support", "a11y.next_support", 110),
+                        (self.next_support_btn, support_key, "a11y.next_support", 110),
                     )
                 ):
                     label = self._tr(key)
