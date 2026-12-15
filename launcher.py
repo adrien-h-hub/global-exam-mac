@@ -28,7 +28,7 @@ import urllib.request
 import zipfile
 
 VERSION = "3.5.1"
-APP_VERSION = "3.7.0"
+APP_VERSION = "3.7.1"
 FALLBACK_VERSION = "3.5.9"
 # The install folder and the app identity stay OrbitAutoPilot; the files the
 # owner downloads and runs say "Global Exam Bot".
