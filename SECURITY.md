@@ -13,11 +13,12 @@
   The row counts matched the live tables. The snapshots hold the old plain-text app passwords. Only the `postgres` owner can read the `private` schema; `anon`, `authenticated` and `service_role` have no access. Drop the snapshots when the rollback window ends.
 - Row-level security is on for `public.licenses`, `public.active_sessions`, `public.hwid_blacklist` and `public.app_settings`. No policies exist. Direct privileges for `anon`, `authenticated` and `PUBLIC` were revoked on all four tables.
 - `licenses.app_password` was dropped. All 28 rows now hold bcrypt hashes in `password_hash`.
-- `public.login_licence(...)` and `public.update_licence_heartbeat(...)` are the only functions that `anon` can execute. Both are `security definer` with a fixed `search_path`.
+- `public.login_licence(...)` and `public.update_licence_heartbeat(...)` are the only functions that `anon` can execute. Both are `security definer` with a fixed `search_path`. The older `public.rls_auto_enable()` helper no longer grants execute to `public`, `anon` or `authenticated`.
 - Live checks after the migration:
   - `GET /rest/v1/licenses?select=...`, `/active_sessions`, `/hwid_blacklist` and `/app_settings` with the publishable key return `401` (`permission denied for table`).
   - `POST /rest/v1/rpc/login_licence` with test values returns `{"ok": false, "error": "invalid"}`.
   - `POST /rest/v1/rpc/update_licence_heartbeat` with test values returns `{"ok": false, "error": "not_authorised"}`.
+  - A temporary synthetic licence row was logged in and heartbeated through the publishable key on 2026-12-15. Both functions returned `ok: true`, the session row was written, and the test rows were deleted. The customer row counts stayed at 28 licences and 28 sessions.
 - Client 3.5.8 uses the project's publishable key (`sb_publishable_...`). The GitHub Actions secret `GE_SECRETS_JSON` holds the Supabase URL and that publishable key only. The 3.5.8 Windows release bundle was checked: its `ge_secrets.json` contains the publishable key, not the old legacy anon key.
 - The legacy JWT-based `anon` and `service_role` keys are disabled. A request with the old legacy anon key returns `401` with `Legacy API keys are disabled`; the publishable key still returns `{"ok": false, "error": "invalid"}` for a test login and `401` for table reads. The new `sb_secret_...` key stays server-side only and is never put in the client, the build secret, a Gist or Git.
 - Old clients (3.5.7 and older) use the legacy anon key and cannot sign in after this change. Users must install 3.5.8 or newer.
@@ -66,6 +67,15 @@ Then with the publishable key from `ge_secrets.json`:
 - Run the verification queries after every database migration.
 - `app_settings` is no longer readable or writable by the public role. Current clients read updates from the release manifest.
 
-## 3. If you need to roll back the data change
+## 3. Snapshots and rollback
 
-The snapshots in `private` hold the pre-migration tables, including the old `app_password` column and plain-text values. To inspect one, use the SQL Editor as the project owner. Do not grant access on `private` to `anon` or `authenticated`.
+The snapshots in `private` hold the pre-migration tables, including the old `app_password` column and plain-text values. Only the `postgres` owner can read them; `anon`, `authenticated` and `service_role` have no access. To inspect one, use the SQL Editor as the project owner.
+
+Drop the snapshots by **2027-01-15** if no rollback is needed (30 days after the migration):
+
+```sql
+drop table if exists private.licences_snapshot_20261215;
+drop table if exists private.active_sessions_snapshot_20261215;
+drop table if exists private.hwid_blacklist_snapshot_20261215;
+drop table if exists private.app_settings_snapshot_20261215;
+```

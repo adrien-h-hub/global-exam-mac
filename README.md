@@ -448,9 +448,11 @@ Ask the maintainer for the values and create `ge_secrets.json` in the repository
 ```json
 {
   "SUPABASE_URL": "https://your-project.supabase.co",
-  "SUPABASE_KEY": "your-anon-key"
+  "SUPABASE_KEY": "sb_publishable_your-publishable-key"
 }
 ```
+
+Use the project's publishable key (`sb_publishable_...`). Legacy anon keys are disabled. Never use a `service_role` JWT or an `sb_secret_...` key here.
 
 Never commit this file. It is already listed in `.gitignore`. The packaged DMG includes its own copy during the build.
 
@@ -676,9 +678,11 @@ Create `ge_secrets.json` in the repository root. Ask the maintainer for the endp
 ```json
 {
   "SUPABASE_URL": "https://your-project.supabase.co",
-  "SUPABASE_KEY": "your-anon-key"
+  "SUPABASE_KEY": "sb_publishable_your-publishable-key"
 }
 ```
+
+Use the project's publishable key (`sb_publishable_...`). Legacy anon keys are disabled. Never use a `service_role` JWT or an `sb_secret_...` key here.
 
 ### Start the app
 

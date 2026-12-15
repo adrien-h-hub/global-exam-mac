@@ -424,9 +424,11 @@ Demandez les valeurs au mainteneur et créez `ge_secrets.json` à la racine du d
 ```json
 {
   "SUPABASE_URL": "https://your-project.supabase.co",
-  "SUPABASE_KEY": "your-anon-key"
+  "SUPABASE_KEY": "sb_publishable_your-publishable-key"
 }
 ```
+
+Utilisez la clé publishable du projet (`sb_publishable_...`). Les anciennes clés anon sont désactivées. N’utilisez jamais une clé `service_role` ni une clé `sb_secret_...` ici.
 
 Ne validez jamais ce fichier dans Git. Il est déjà présent dans `.gitignore`. Le DMG publié contient sa propre copie pendant la compilation.
 
@@ -651,9 +653,11 @@ Créez `ge_secrets.json` à la racine du dépôt. Demandez l’adresse et la cl�
 ```json
 {
   "SUPABASE_URL": "https://your-project.supabase.co",
-  "SUPABASE_KEY": "your-anon-key"
+  "SUPABASE_KEY": "sb_publishable_your-publishable-key"
 }
 ```
+
+Utilisez la clé publishable du projet (`sb_publishable_...`). Les anciennes clés anon sont désactivées. N’utilisez jamais une clé `service_role` ni une clé `sb_secret_...` ici.
 
 ### Démarrer l’application
 

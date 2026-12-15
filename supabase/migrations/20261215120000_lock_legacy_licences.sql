@@ -445,6 +445,32 @@ grant all privileges on table public.hwid_blacklist to service_role;
 grant all privileges on table public.app_settings to service_role;
 
 -- 7. Only the two server functions are callable with the publishable key.
+-- Close any older public helper functions, such as rls_auto_enable(), to the
+-- public roles. The event trigger that owns rls_auto_enable keeps working.
+do $$
+declare
+    r record;
+begin
+    for r in
+        select format(
+            '%I.%I(%s)',
+            n.nspname,
+            p.proname,
+            pg_get_function_identity_arguments(p.oid)
+        ) as signature
+        from pg_proc p
+        join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public'
+          and p.proname = 'rls_auto_enable'
+    loop
+        execute format(
+            'revoke all on function %s from public, anon, authenticated',
+            r.signature
+        );
+    end loop;
+end
+$$;
+
 revoke all on function public.login_licence(text, text, text, text[])
     from public, anon, authenticated;
 revoke all on function public.update_licence_heartbeat(text, text, text, text)
