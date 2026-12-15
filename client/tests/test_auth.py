@@ -45,6 +45,9 @@ class FakeClient:
     def rpc(self, name, params):
         return FakeRPC(self, name, params)
 
+    def table(self, name):
+        raise AssertionError(f"unexpected table access: {name}")
+
 
 PASSWORD = "secret"
 KEY = "KEY-1"
@@ -302,27 +305,14 @@ class MissingFunctionClient(FakeClient):
         return MissingFunctionRPC(name)
 
 
-def test_login_uses_the_legacy_table_only_when_the_function_is_missing(monkeypatch, tmp_path):
-    calls = []
-
-    def legacy(client, username, password, key, candidates):
-        calls.append((username, password, key, candidates))
-        return licence()
-
-    monkeypatch.setattr(auth, "_legacy_login", legacy)
-    data = authenticate_license(
-        MissingFunctionClient(), USERNAME, PASSWORD, KEY, [PRIMARY]
-    )
-    assert data["license_key"] == KEY
-    assert calls == [(USERNAME, PASSWORD, KEY, [PRIMARY])]
+def test_missing_login_function_raises_without_table_access():
+    client = MissingFunctionClient()
+    with pytest.raises(RuntimeError, match="Could not find the function"):
+        authenticate_license(client, USERNAME, PASSWORD, KEY, [PRIMARY])
+    assert client.calls == []
 
 
-def test_login_does_not_hide_other_rpc_errors(monkeypatch):
-    def legacy(*args, **kwargs):
-        raise AssertionError("legacy login must not be used for a different error")
-
-    monkeypatch.setattr(auth, "_legacy_login", legacy)
-
+def test_login_does_not_hide_other_rpc_errors():
     class BrokenRPC:
         def execute(self):
             raise RuntimeError("network down")
@@ -333,3 +323,10 @@ def test_login_does_not_hide_other_rpc_errors(monkeypatch):
 
     with pytest.raises(RuntimeError, match="network down"):
         authenticate_license(BrokenClient(), USERNAME, PASSWORD, KEY, [PRIMARY])
+
+
+def test_missing_heartbeat_function_raises_without_table_access():
+    client = MissingFunctionClient()
+    with pytest.raises(RuntimeError, match="Could not find the function"):
+        report_session_status(client, USERNAME, KEY, PRIMARY, "IDLE")
+    assert client.calls == []
