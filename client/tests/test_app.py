@@ -1143,10 +1143,52 @@ def test_update_failure_clears_all_busy_guards_and_restores_the_button():
 def test_update_button_stays_disabled_while_an_update_is_installing():
     dashboard = update_dashboard(_update_installing=True)
     bind_update_methods(dashboard, "_update_locked", "_reset_update_button")
-
     app.GlobalExamDashboard._reset_update_button(dashboard)
-
     assert dashboard.update_btn.kwargs == {}
+
+
+def test_failed_update_shows_a_clear_message_in_english_and_french(monkeypatch):
+    prompts = []
+    monkeypatch.setattr(
+        app.tk_messagebox,
+        "showwarning",
+        lambda title, body: prompts.append((title, body)),
+    )
+    dashboard = update_dashboard()
+    dashboard._update_checking = True
+    dashboard._update_installing = True
+    bind_update_methods(
+        dashboard, "_tool_width", "_update_failed", "_update_locked", "_reset_update_button"
+    )
+
+    app.GlobalExamDashboard._update_failed(
+        dashboard, "téléchargement impossible: offline", silent=False, kind="download"
+    )
+    assert prompts[-1][0] == "Updates"
+    assert "Could not download the update." in prompts[-1][1]
+    assert "still works" in prompts[-1][1]
+    assert dashboard._update_checking is False
+    assert dashboard._update_installing is False
+    assert dashboard.update_btn.kwargs["state"] == "normal"
+    assert dashboard.closed is False
+    assert any("Update download failed" in line for line in dashboard.logs)
+
+    previous = app.i18n.get_language()
+    try:
+        app.i18n.set_language("fr")
+        app.GlobalExamDashboard._update_failed(
+            dashboard, "impossible de lancer le programme d'installation",
+            silent=False, kind="install",
+        )
+        assert prompts[-1][0] == "Mises à jour"
+        assert "Impossible d'installer la mise à jour." in prompts[-1][1]
+        assert "reste utilisable" in prompts[-1][1]
+        app.GlobalExamDashboard._update_failed(
+            dashboard, "manifest inaccessible", silent=False, kind="check"
+        )
+        assert "Impossible de vérifier les mises à jour." in prompts[-1][1]
+    finally:
+        app.i18n.set_language(previous)
 
 
 def test_update_check_worker_reports_unexpected_errors(monkeypatch):

@@ -65,7 +65,15 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class UpdateError(Exception):
-    """Raised when a manifest, download or install step cannot be trusted."""
+    """Raised when a manifest, download or install step cannot be trusted.
+
+    ``kind`` is ``check``, ``download`` or ``install`` so the UI can show a
+    clear English or French message for the step that failed.
+    """
+
+    def __init__(self, message="", kind="check"):
+        super().__init__(message)
+        self.kind = kind
 
 
 def version_key(value):
@@ -282,7 +290,10 @@ def sha256_of(path, chunk_size=1 << 20):
 def verify_checksum(path, expected):
     actual = sha256_of(path)
     if actual.lower() != str(expected).lower():
-        raise UpdateError(f"condensat invalide pour {os.path.basename(path)} (attendu {expected}, obtenu {actual}).")
+        raise UpdateError(
+            f"condensat invalide pour {os.path.basename(path)} (attendu {expected}, obtenu {actual}).",
+            kind="download",
+        )
     return True
 
 
@@ -334,7 +345,9 @@ def download(
     try:
         net.retry_call(download_once, attempts=attempts, sleep=sleep, on_retry=on_retry)
     except (urllib.error.URLError, OSError) as exc:
-        raise UpdateError(f"téléchargement impossible: {net.describe_error(exc)}") from exc
+        raise UpdateError(
+            f"téléchargement impossible: {net.describe_error(exc)}", kind="download"
+        ) from exc
     return destination
 
 
@@ -617,6 +630,9 @@ def stage_archive(archive_path, workdir, runner=subprocess.run, is_windows=None)
     if is_windows:
         if lower.endswith(".exe"):
             staged = os.path.join(workdir, os.path.basename(archive_path))
+            # The download may already sit in workdir with the final name.
+            if os.path.abspath(staged) == os.path.abspath(archive_path):
+                return archive_path
             shutil.copy2(archive_path, staged)
             return staged
         if lower.endswith(".zip"):
@@ -626,10 +642,15 @@ def stage_archive(archive_path, workdir, runner=subprocess.run, is_windows=None)
                     for member in archive.infolist():
                         target = os.path.realpath(os.path.join(workdir, member.filename))
                         if target != base and not target.startswith(base + os.sep):
-                            raise UpdateError("archive invalide: chemin hors du dossier temporaire.")
+                            raise UpdateError(
+                                "archive invalide: chemin hors du dossier temporaire.",
+                                kind="install",
+                            )
                     archive.extractall(workdir)
             except (OSError, zipfile.BadZipFile) as exc:
-                raise UpdateError(f"extraction de l'archive impossible: {exc}") from exc
+                raise UpdateError(
+                    f"extraction de l'archive impossible: {exc}", kind="install"
+                ) from exc
             fallback = None
             for root, _dirs, names in os.walk(workdir):
                 for name in names:
@@ -639,8 +660,13 @@ def stage_archive(archive_path, workdir, runner=subprocess.run, is_windows=None)
                         fallback = os.path.join(root, name)
             if fallback:
                 return fallback
-            raise UpdateError("l'archive ne contient aucune application.")
-        raise UpdateError("format de mise à jour Windows inconnu (attendu .zip ou .exe).")
+            raise UpdateError(
+                "l'archive ne contient aucune application.", kind="install"
+            )
+        raise UpdateError(
+            "format de mise à jour Windows inconnu (attendu .zip ou .exe).",
+            kind="install",
+        )
     if lower.endswith(".dmg"):
         mount = os.path.join(workdir, "mnt")
         os.makedirs(mount, exist_ok=True)
@@ -651,16 +677,24 @@ def stage_archive(archive_path, workdir, runner=subprocess.run, is_windows=None)
             check=False,
         )
         if getattr(attach, "returncode", 1) != 0:
-            raise UpdateError(f"montage du DMG impossible: {(attach.stderr or '').strip()[:200]}")
+            raise UpdateError(
+                f"montage du DMG impossible: {(attach.stderr or '').strip()[:200]}",
+                kind="install",
+            )
         try:
             bundles = [name for name in os.listdir(mount) if name.endswith(".app")]
             if not bundles:
-                raise UpdateError("le DMG ne contient aucune application.")
+                raise UpdateError(
+                    "le DMG ne contient aucune application.", kind="install"
+                )
             source = os.path.join(mount, bundles[0])
             staged = os.path.join(workdir, bundles[0])
             copy = runner(["ditto", source, staged], capture_output=True, text=True, check=False)
             if getattr(copy, "returncode", 1) != 0:
-                raise UpdateError(f"copie de l'application impossible: {(copy.stderr or '').strip()[:200]}")
+                raise UpdateError(
+                    f"copie de l'application impossible: {(copy.stderr or '').strip()[:200]}",
+                    kind="install",
+                )
         finally:
             runner(["hdiutil", "detach", mount, "-quiet"], capture_output=True, text=True, check=False)
         return staged
@@ -669,11 +703,14 @@ def stage_archive(archive_path, workdir, runner=subprocess.run, is_windows=None)
         ["ditto", "-x", "-k", archive_path, workdir], capture_output=True, text=True, check=False
     )
     if getattr(extract, "returncode", 1) != 0:
-        raise UpdateError(f"extraction de l'archive impossible: {(extract.stderr or '').strip()[:200]}")
+        raise UpdateError(
+            f"extraction de l'archive impossible: {(extract.stderr or '').strip()[:200]}",
+            kind="install",
+        )
     for name in os.listdir(workdir):
         if name.endswith(".app"):
             return os.path.join(workdir, name)
-    raise UpdateError("l'archive ne contient aucune application.")
+    raise UpdateError("l'archive ne contient aucune application.", kind="install")
 
 
 def apply_update(
@@ -690,23 +727,34 @@ def apply_update(
         creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0
         )
-        process = spawn(
-            [
-                "powershell",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                path,
-            ],
-            creationflags=creationflags,
-            close_fds=True,
-        )
+        try:
+            process = spawn(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    path,
+                ],
+                creationflags=creationflags,
+                close_fds=True,
+            )
+        except OSError as exc:
+            raise UpdateError(
+                f"impossible de lancer le programme d'installation: {exc}",
+                kind="install",
+            ) from exc
         return path, process
     script = build_helper_script(staged_app, target_app, parent_pid, workdir=workdir)
     path = write_helper(script, workdir=workdir)
-    process = spawn(["/bin/sh", path], start_new_session=True, close_fds=True)
+    try:
+        process = spawn(["/bin/sh", path], start_new_session=True, close_fds=True)
+    except OSError as exc:
+        raise UpdateError(
+            f"impossible de lancer le programme d'installation: {exc}", kind="install"
+        ) from exc
     return path, process
 
 
@@ -749,23 +797,33 @@ def rollback(
         creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0
         )
-        process = spawn(
-            [
-                "powershell",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                path,
-            ],
-            creationflags=creationflags,
-            close_fds=True,
-        )
+        try:
+            process = spawn(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    path,
+                ],
+                creationflags=creationflags,
+                close_fds=True,
+            )
+        except OSError as exc:
+            raise UpdateError(
+                f"impossible de lancer le programme d'installation: {exc}", kind="install"
+            ) from exc
         return path, process
     script = build_rollback_script(backup, target, parent_pid)
     path = write_helper(script, workdir=workdir)
-    process = spawn(["/bin/sh", path], start_new_session=True, close_fds=True)
+    try:
+        process = spawn(["/bin/sh", path], start_new_session=True, close_fds=True)
+    except OSError as exc:
+        raise UpdateError(
+            f"impossible de lancer le programme d'installation: {exc}", kind="install"
+        ) from exc
     return path, process
 
 
@@ -789,7 +847,8 @@ def run(
     release = select_release(manifest, channel)
     if not force and not is_newer(release.get("version", ""), current_version()):
         raise UpdateError(
-            f"aucune mise à jour disponible (installée {current_version()}, publiée {release.get('version', '')})."
+            f"aucune mise à jour disponible (installée {current_version()}, publiée {release.get('version', '')}).",
+            kind="check",
         )
     ensure_windows_supported(release, is_windows=is_windows, windows_version=windows_version)
     url, digest = artifact_for(release, is_windows=is_windows)
@@ -804,8 +863,12 @@ def run(
     archive = os.path.join(workdir, filename)
     download(url, archive, opener=opener, progress=progress)
     verify_checksum(archive, digest)
-    # Let stage_archive detect the host; callers may not accept extra keywords.
-    staged = stage_archive(archive, workdir, runner=runner)
+    # Let stage_archive detect the host when possible; callers may not accept
+    # extra keywords, so only pass the Windows flag when it is needed.
+    if is_windows:
+        staged = stage_archive(archive, workdir, runner=runner, is_windows=True)
+    else:
+        staged = stage_archive(archive, workdir, runner=runner)
     target = target_app or installed_app_path(is_windows=is_windows)
     apply_update(
         staged,

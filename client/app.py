@@ -3745,7 +3745,13 @@ class GlobalExamDashboard(ctk.CTk):
                     is_windows=IS_WINDOWS,
                 )
             except UpdateError as exc:
-                schedule_ui(self, self._update_failed, str(exc), silent_check)
+                schedule_ui(
+                    self,
+                    self._update_failed,
+                    str(exc),
+                    silent_check,
+                    getattr(exc, "kind", "check"),
+                )
                 return
             except Exception as exc:
                 schedule_ui(
@@ -3753,6 +3759,7 @@ class GlobalExamDashboard(ctk.CTk):
                     self._update_failed,
                     str(exc).strip() or exc.__class__.__name__,
                     silent_check,
+                    "check",
                 )
                 return
             schedule_ui(self, self._update_checked, manifest, silent_check)
@@ -3820,7 +3827,7 @@ class GlobalExamDashboard(ctk.CTk):
             )
         self._show_update_progress(text, ratio)
 
-    def _update_failed(self, message, silent=None):
+    def _update_failed(self, message, silent=None, kind="check"):
         self._update_checking = False
         self._update_installing = False
         self._update_restart_pending = False
@@ -3833,6 +3840,8 @@ class GlobalExamDashboard(ctk.CTk):
         self._hide_update_progress()
         self.set_badge("NET", "error", "OFFLINE")
         self._reset_update_button()
+        kind = kind if kind in ("check", "download", "install") else "check"
+        self.append_log(self._tr("update.failed_log." + kind))
         self.append_log(f"[UPDATE] {message}")
         silent = getattr(self, "_silent_update_check", False) if silent is None else silent
         if silent:
@@ -3840,7 +3849,7 @@ class GlobalExamDashboard(ctk.CTk):
         try:
             tk_messagebox.showwarning(
                 self._tr("update.failed_title"),
-                self._tr("update.failed_body", message=message),
+                self._tr("update.failed_body." + kind, message=message),
             )
         except (tk.TclError, RuntimeError):
             pass
@@ -3940,13 +3949,17 @@ class GlobalExamDashboard(ctk.CTk):
                 is_windows=IS_WINDOWS,
             )
         except UpdateError as exc:
-            schedule_ui(self, self._update_failed, str(exc))
+            schedule_ui(
+                self, self._update_failed, str(exc), None, getattr(exc, "kind", "install")
+            )
             return
         except Exception as exc:
             schedule_ui(
                 self,
                 self._update_failed,
                 str(exc).strip() or exc.__class__.__name__,
+                None,
+                "install",
             )
             return
         schedule_ui(self, self._update_ready, applied)

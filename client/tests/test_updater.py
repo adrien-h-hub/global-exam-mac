@@ -724,3 +724,193 @@ def test_default_manifest_url_uses_the_windows_source(monkeypatch):
         launcher.default_manifest_url(is_windows=True, override="https://example.com/m.json")
         == "https://example.com/m.json"
     )
+
+
+def test_windows_manifest_url_defaults_to_the_release_manifest(monkeypatch):
+    monkeypatch.delenv("ORBIT_WINDOWS_MANIFEST_URL", raising=False)
+    monkeypatch.delenv("ORBIT_MANIFEST_URL", raising=False)
+    assert launcher.default_manifest_url(is_windows=True) == launcher.DEFAULT_MANIFEST_URL
+    monkeypatch.setenv("ORBIT_MANIFEST_URL", "https://mirror.example/manifest.json")
+    assert launcher.default_manifest_url(is_windows=True) == "https://mirror.example/manifest.json"
+    monkeypatch.setenv("ORBIT_WINDOWS_MANIFEST_URL", "https://gist.example/manifest.json")
+    assert launcher.default_manifest_url(is_windows=True) == "https://gist.example/manifest.json"
+    assert (
+        launcher.default_manifest_url(is_windows=True, override="https://prefs.example/m.json")
+        == "https://prefs.example/m.json"
+    )
+
+
+def _windows_zip_bytes(exe=b"new-build"):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("OrbitAutoPilot.exe", exe)
+    return buffer.getvalue()
+
+
+def test_run_windows_zip_downloads_verifies_extracts_and_spawns_helper(monkeypatch, tmp_path):
+    payload = _windows_zip_bytes()
+    parsed = launcher.parse_manifest(
+        {
+            "version": "3.6.0",
+            "windows_url": (
+                "https://github.com/o/r/releases/download/v3.6.0/"
+                "OrbitAutoPilot-3.6.0-windows-x64.zip"
+            ),
+            "windows_sha256": hashlib.sha256(payload).hexdigest(),
+        }
+    )
+    monkeypatch.setattr(launcher, "fetch_manifest", lambda *a, **k: parsed)
+    monkeypatch.setattr(launcher, "current_version", lambda: "3.5.9")
+
+    downloaded = []
+
+    def fake_download(url, destination, **kwargs):
+        downloaded.append((url, destination))
+        open(destination, "wb").write(payload)
+        return destination
+
+    monkeypatch.setattr(launcher, "download", fake_download)
+    target = tmp_path / "install" / "OrbitAutoPilot.exe"
+    target.parent.mkdir()
+    target.write_bytes(b"old-build")
+    workdir = tmp_path / "work"
+    spawned = []
+
+    def fake_spawn(argv, **kwargs):
+        spawned.append((argv, kwargs))
+        return object()
+
+    release = launcher.run(
+        "https://example.test/manifest.json",
+        target_app=str(target),
+        workdir=str(workdir),
+        spawn=fake_spawn,
+        is_windows=True,
+        parent_pid=4242,
+        channel="stable",
+    )
+    assert release["version"] == "3.6.0"
+    assert downloaded[0][0].endswith("-windows-x64.zip")
+    assert os.path.basename(downloaded[0][1]) == "OrbitAutoPilot-3.6.0-windows-x64.zip"
+    assert spawned and spawned[0][0][0] == "powershell"
+    helper_path = spawned[0][0][-1]
+    assert helper_path.endswith("apply-update.ps1")
+    helper = open(helper_path, encoding="utf-8-sig").read()
+    assert "Get-Process -Id 4242" in helper
+    assert "Wait-OrbitFileUnlocked" in helper
+    assert f"Copy-Item -LiteralPath '{os.path.join(str(workdir), 'OrbitAutoPilot.exe')}'" in helper
+    assert f"Start-Process -FilePath '{target}'" in helper
+    assert f"{target}.previous" in helper
+    # The helper waits for the app to close and the exe lock to clear before copying.
+    assert helper.index("Get-Process") < helper.index("Copy-Item")
+    assert helper.index("Wait-OrbitFileUnlocked") < helper.index("Copy-Item")
+    # Fake helper did not run, so the old exe is still in place and the app keeps working.
+    assert target.read_bytes() == b"old-build"
+
+
+def test_run_windows_exe_artifact_is_staged_for_the_helper(monkeypatch, tmp_path):
+    payload = b"new-exe-build"
+    parsed = launcher.parse_manifest(
+        {
+            "version": "3.6.0",
+            "windows_url": "https://example.test/OrbitAutoPilot.exe",
+            "windows_sha256": hashlib.sha256(payload).hexdigest(),
+        }
+    )
+    monkeypatch.setattr(launcher, "fetch_manifest", lambda *a, **k: parsed)
+    monkeypatch.setattr(launcher, "current_version", lambda: "3.5.9")
+    monkeypatch.setattr(
+        launcher,
+        "download",
+        lambda url, destination, **kwargs: open(destination, "wb").write(payload)
+        and destination,
+    )
+    target = tmp_path / "OrbitAutoPilot.exe"
+    target.write_bytes(b"old")
+    workdir = tmp_path / "work"
+    spawned = []
+    release = launcher.run(
+        "https://example.test/manifest.json",
+        target_app=str(target),
+        workdir=str(workdir),
+        spawn=lambda argv, **kwargs: spawned.append(argv) or object(),
+        is_windows=True,
+        parent_pid=77,
+    )
+    assert release["version"] == "3.6.0"
+    staged = os.path.join(str(workdir), "OrbitAutoPilot.exe")
+    assert open(staged, "rb").read() == payload
+    helper = open(spawned[0][-1], encoding="utf-8-sig").read()
+    assert f"Copy-Item -LiteralPath '{staged}'" in helper
+    assert f"Copy-Item -LiteralPath '{target}'" in helper
+
+
+def test_run_windows_hash_mismatch_stops_before_install(monkeypatch, tmp_path):
+    payload = _windows_zip_bytes()
+    parsed = launcher.parse_manifest(
+        {
+            "version": "3.6.0",
+            "windows_url": "https://example.test/OrbitAutoPilot-3.6.0-windows-x64.zip",
+            "windows_sha256": "b" * 64,
+        }
+    )
+    monkeypatch.setattr(launcher, "fetch_manifest", lambda *a, **k: parsed)
+    monkeypatch.setattr(launcher, "current_version", lambda: "3.5.9")
+    monkeypatch.setattr(
+        launcher,
+        "download",
+        lambda url, destination, **kwargs: open(destination, "wb").write(payload)
+        and destination,
+    )
+    spawned = []
+    target = tmp_path / "OrbitAutoPilot.exe"
+    target.write_bytes(b"old")
+    with pytest.raises(launcher.UpdateError, match="condensat") as error:
+        launcher.run(
+            "https://example.test/manifest.json",
+            target_app=str(target),
+            workdir=str(tmp_path / "work"),
+            spawn=lambda argv, **kwargs: spawned.append(argv),
+            is_windows=True,
+        )
+    assert error.value.kind == "download"
+    assert spawned == []
+    assert target.read_bytes() == b"old"
+
+
+def test_run_windows_helper_start_failure_is_an_install_error(monkeypatch, tmp_path):
+    payload = _windows_zip_bytes()
+    parsed = launcher.parse_manifest(
+        {
+            "version": "3.6.0",
+            "windows_url": "https://example.test/OrbitAutoPilot-3.6.0-windows-x64.zip",
+            "windows_sha256": hashlib.sha256(payload).hexdigest(),
+        }
+    )
+    monkeypatch.setattr(launcher, "fetch_manifest", lambda *a, **k: parsed)
+    monkeypatch.setattr(launcher, "current_version", lambda: "3.5.9")
+    monkeypatch.setattr(
+        launcher,
+        "download",
+        lambda url, destination, **kwargs: open(destination, "wb").write(payload)
+        and destination,
+    )
+
+    def no_powershell(argv, **kwargs):
+        raise OSError("powershell not found")
+
+    target = tmp_path / "OrbitAutoPilot.exe"
+    target.write_bytes(b"old")
+    with pytest.raises(launcher.UpdateError, match="lancer le programme d'installation") as error:
+        launcher.run(
+            "https://example.test/manifest.json",
+            target_app=str(target),
+            workdir=str(tmp_path / "work"),
+            spawn=no_powershell,
+            is_windows=True,
+        )
+    assert error.value.kind == "install"
+    assert target.read_bytes() == b"old"
