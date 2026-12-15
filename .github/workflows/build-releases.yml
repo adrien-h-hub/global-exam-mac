@@ -154,6 +154,7 @@ jobs:
           name: app-${{ matrix.arch }}
           path: OrbitAutoPilot-${{ matrix.arch }}.zip
           if-no-files-found: error
+          retention-days: 1
 
   windows:
     name: Build Windows exe
@@ -232,6 +233,7 @@ jobs:
           name: windows-exe
           path: dist/OrbitAutoPilot-*-windows-x64.zip
           if-no-files-found: error
+          retention-days: 1
 
   universal:
     name: Universal2 DMG, signing and notarization
@@ -431,6 +433,7 @@ jobs:
             dist/OrbitAutoPilot-*.dmg
             dist/manifest.json
           if-no-files-found: error
+          retention-days: 1
 
   smoke:
     name: Live DMG smoke test (${{ matrix.arch }})
@@ -520,11 +523,13 @@ jobs:
           PY
 
       - name: Upload the support bundle
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: macos-support-bundle-${{ matrix.arch }}
           path: ${{ runner.temp }}/support/*.zip
           if-no-files-found: error
+          retention-days: 1
 
   release:
     name: Publish GitHub release
