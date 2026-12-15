@@ -44,6 +44,11 @@ def normalise_plan(value):
     return text if text in PLANS else None
 
 
+def is_owner(licence):
+    """The server flag is the only source of truth for the owner panel."""
+    return isinstance(licence, dict) and licence.get("is_owner") is True
+
+
 def plan_end_date(plan, start, exam_end=None):
     """Return the end date for a plan.
 

@@ -134,6 +134,16 @@ def build_parser():
     _common_options(unblock)
     unblock.add_argument("--license-key", required=True)
 
+    set_plan = sub.add_parser("set-plan", help="Change one licence plan.")
+    _common_options(set_plan)
+    set_plan.add_argument("--license-key", required=True)
+    set_plan.add_argument("--plan", required=True, choices=plans.PLAN_ORDER)
+
+    set_slots = sub.add_parser("set-device-slots", help="Set the device slots of a licence.")
+    _common_options(set_slots)
+    set_slots.add_argument("--license-key", required=True)
+    set_slots.add_argument("--limit", type=int, required=True, help="1 or more.")
+
     code = sub.add_parser("create-code", help="Create a discount code.")
     _common_options(code)
     code.add_argument("--code", required=True)
@@ -251,6 +261,21 @@ def build_rpc(args):
         return "admin_set_licence_status", {
             "p_license_key": args.license_key.strip(),
             "p_status": status,
+        }
+    if command == "set-plan":
+        plan = plans.normalise_plan(args.plan)
+        if plan is None:
+            raise AdminError("Plan must be week, month or exam.")
+        return "admin_set_plan", {
+            "p_license_key": args.license_key.strip(),
+            "p_plan": plan,
+        }
+    if command == "set-device-slots":
+        if args.limit < 1:
+            raise AdminError("--limit must be at least 1.")
+        return "admin_set_device_limit", {
+            "p_license_key": args.license_key.strip(),
+            "p_device_limit": int(args.limit),
         }
     if command == "create-code":
         code = args.code.strip().upper()

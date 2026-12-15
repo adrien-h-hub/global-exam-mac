@@ -153,6 +153,7 @@ class FakeCtk:
     CTkSwitch = FakeWidget
     CTkProgressBar = FakeWidget
     CTkTextbox = FakeWidget
+    CTkScrollableFrame = FakeWidget
 
     @staticmethod
     def CTkFont(*args, **kwargs):
@@ -241,6 +242,13 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
     assert dashboard.update_btn in [button for button, _key in dashboard._tool_buttons]
     assert dashboard.history_btn in [button for button, _key in dashboard._tool_buttons]
     assert dashboard.email_lbl.kwargs["text"] == "test@example.com"
+    assert dashboard.owner_btn is None
+
+    dashboard.license_data = {"is_owner": True}
+    dashboard.open_owner_panel = lambda: None
+    app.GlobalExamDashboard._build_ui(dashboard)
+    assert dashboard.owner_btn is not None
+    assert dashboard.owner_btn.kwargs["text"] == i18n.t("nav.owner")
 
 
 class FakeSession:

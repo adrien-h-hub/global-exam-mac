@@ -45,6 +45,7 @@ from .orbit import (
     logging_setup,
     macos as macos_module,
     notify,
+    owner,
     plans,
     preflight,
     progress,
@@ -2056,6 +2057,15 @@ class GlobalExamDashboard(ctk.CTk):
         self._history_window = None
         self._setup_window = None
         self._prefs_window = None
+        self._owner_window = None
+        self._owner_refresh_job = None
+        self._owner_admin_client = None
+        self._owner_can_admin = False
+        self._owner_refreshing = False
+        self._owner_prompt_window = None
+        self._owner_confirm_window = None
+        self._owner_request_cards = []
+        self._owner_licence_cards = []
         self._last_status = ""
         self._onboarded = bool(self.settings["onboarded"])
         self._next_step_setup_report = None
@@ -2712,6 +2722,20 @@ class GlobalExamDashboard(ctk.CTk):
             anchor="w",
         )
         self.devices_btn.pack(fill="x", padx=12, pady=(0, 3))
+        self.owner_btn = None
+        if plans.is_owner(getattr(self, "license_data", {})):
+            self.owner_btn = self._tool_button(
+                rail,
+                "nav.owner",
+                self.open_owner_panel,
+                role="ghost",
+                height=34,
+                corner_radius=ui.NAV_RADIUS,
+                font_role="body",
+                font_size=10,
+                anchor="w",
+            )
+            self.owner_btn.pack(fill="x", padx=12, pady=(0, 3))
 
         sensors = ctk.CTkFrame(rail, fg_color="transparent")
         sensors.pack(fill="x", padx=16, pady=(20, 0))
@@ -3600,6 +3624,835 @@ class GlobalExamDashboard(ctk.CTk):
             min_height,
         )
         return window, close, content, footer, colors
+
+    # -- owner panel -----------------------------------------------------
+    def _is_owner_account(self):
+        """The owner panel is visible only when the server flag is true."""
+        return plans.is_owner(getattr(self, "license_data", {}))
+
+    def _owner_plan_label(self, value):
+        plan = plans.normalise_plan(value)
+        return self._tr("plan." + plan) if plan else self._tr("plan.unknown")
+
+    def _owner_status_label(self, value):
+        status = str(value or "").strip().lower()
+        if status in plans.LICENCE_STATUSES:
+            return self._tr("owner.status." + status)
+        return status or "—"
+
+    def _owner_set_status(self, text, role="muted"):
+        label = getattr(self, "_owner_status_lbl", None)
+        if label is None:
+            return
+        colors = getattr(self, "_owner_colors", None) or ui.dashboard_style(
+            getattr(self, "appearance", "dark")
+        )
+        tone = {
+            "success": "ok",
+            "danger": "danger",
+            "warn": "warn",
+        }.get(role, "muted")
+        try:
+            label.configure(text=text, text_color=colors.get(tone, colors["muted"]))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _owner_error_text(self, result):
+        result = result if isinstance(result, dict) else {}
+        error = str(result.get("error") or "").strip()
+        detail = str(result.get("detail") or result.get("message") or "").strip()
+        if error:
+            key = "owner.error." + error
+            translated = self._tr(key)
+            base = error if translated == key else translated
+        else:
+            base = self._tr("owner.error.server_error")
+        if detail and detail not in base:
+            return f"{base}: {detail}"
+        return base
+
+    def open_owner_panel(self):
+        """Open the owner panel. Normal licences never get past this guard."""
+        if not self._is_owner_account():
+            return
+        window, _close, content, footer, colors = self._open_dialog(
+            "_owner_window", "owner", 1100, 760, 880, 600
+        )
+        if window is None:
+            return
+        self._owner_window = window
+        self._owner_colors = colors
+        self._owner_refresh_job = None
+        self._owner_refreshing = False
+        self._owner_admin_client = None
+        self._owner_can_admin = False
+        self._owner_prompt_window = None
+        self._owner_confirm_window = None
+        self._owner_request_cards = []
+        self._owner_licence_cards = []
+        self._owner_request_rows = []
+        self._owner_licence_rows = []
+        try:
+            window.protocol("WM_DELETE_WINDOW", self._close_owner_panel)
+        except Exception:
+            pass
+
+        self._owner_status_lbl = ctk.CTkLabel(
+            content,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 10, "bold"),
+            wraplength=900,
+            justify="left",
+            anchor="w",
+            height=18,
+        )
+        self._owner_status_lbl.pack(fill="x", pady=(0, 8))
+
+        body = ctk.CTkFrame(content, fg_color="transparent")
+        body.pack(fill="both", expand=True)
+        requests_col = ctk.CTkFrame(
+            body,
+            fg_color=colors["surface"],
+            border_width=1,
+            border_color=colors["line"],
+            corner_radius=12,
+        )
+        requests_col.pack(side="left", fill="both", expand=True, padx=(0, 6))
+        ctk.CTkLabel(
+            requests_col,
+            text=self._tr("owner.requests.title"),
+            text_color=colors["text"],
+            font=_font("display", 14, "bold"),
+            anchor="w",
+            height=24,
+        ).pack(fill="x", padx=14, pady=(12, 4))
+        self._owner_requests_box = ctk.CTkScrollableFrame(
+            requests_col, fg_color="transparent"
+        )
+        self._owner_requests_box.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        licences_col = ctk.CTkFrame(
+            body,
+            fg_color=colors["surface"],
+            border_width=1,
+            border_color=colors["line"],
+            corner_radius=12,
+        )
+        licences_col.pack(side="left", fill="both", expand=True, padx=(6, 0))
+        ctk.CTkLabel(
+            licences_col,
+            text=self._tr("owner.licences.title"),
+            text_color=colors["text"],
+            font=_font("display", 14, "bold"),
+            anchor="w",
+            height=24,
+        ).pack(fill="x", padx=14, pady=(12, 4))
+        self._owner_licences_box = ctk.CTkScrollableFrame(
+            licences_col, fg_color="transparent"
+        )
+        self._owner_licences_box.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        refresh_btn = self._dialog_button(
+            footer, "common.refresh", self._owner_refresh_async, width=100, height=32
+        )
+        refresh_btn.pack(side="left")
+        close_btn = self._dialog_button(
+            footer, "common.close", self._close_owner_panel, width=96, height=32
+        )
+        close_btn.pack(side="right")
+
+        try:
+            bundled_secrets, _ = load_secrets()
+        except Exception:
+            bundled_secrets = {}
+        url, key, path = owner.load_owner_credentials(
+            app_secrets=bundled_secrets or {}
+        )
+        if not owner.owner_credentials_ready(url, key):
+            self._owner_set_status(
+                self._tr("owner.key_missing", path=path), "warn"
+            )
+            self._owner_render_requests([])
+            self._owner_render_licences([])
+            return
+        try:
+            self._owner_admin_client = owner.create_owner_client(url, key)
+        except Exception as exc:
+            self._owner_admin_client = None
+            self._owner_can_admin = False
+            self._owner_set_status(
+                self._tr("owner.key_error", error=str(exc)[:200]), "danger"
+            )
+            self._owner_render_requests([])
+            self._owner_render_licences([])
+            return
+        self._owner_can_admin = True
+        self._owner_refresh_async()
+        self._owner_schedule_refresh()
+
+    def _owner_cancel_refresh(self):
+        job = getattr(self, "_owner_refresh_job", None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+            self._owner_refresh_job = None
+
+    def _owner_schedule_refresh(self):
+        self._owner_cancel_refresh()
+        if not getattr(self, "_owner_can_admin", False):
+            return
+        if getattr(self, "_owner_window", None) is None:
+            return
+        try:
+            self._owner_refresh_job = self.after(60000, self._owner_refresh_tick)
+        except Exception:
+            self._owner_refresh_job = None
+
+    def _owner_refresh_tick(self):
+        self._owner_refresh_job = None
+        if not getattr(self, "_owner_can_admin", False):
+            return
+        if getattr(self, "_owner_window", None) is None:
+            return
+        self._owner_refresh_async()
+        self._owner_schedule_refresh()
+
+    def _owner_refresh_async(self):
+        client = getattr(self, "_owner_admin_client", None)
+        if not getattr(self, "_owner_can_admin", False) or client is None:
+            return
+        if getattr(self, "_owner_window", None) is None:
+            return
+        if getattr(self, "_owner_refreshing", False):
+            return
+        self._owner_refreshing = True
+
+        def worker():
+            requests_result = owner.list_account_requests(client)
+            licences_result = owner.list_licences(client)
+            schedule_ui(
+                self,
+                self._owner_refresh_finished,
+                requests_result,
+                licences_result,
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _owner_refresh_finished(self, requests_result, licences_result):
+        self._owner_refreshing = False
+        if getattr(self, "_closed", False):
+            return
+        if getattr(self, "_owner_window", None) is None:
+            return
+        for result in (requests_result, licences_result):
+            if isinstance(result, dict) and result.get("ok") is False:
+                self._owner_set_status(self._owner_error_text(result), "danger")
+        if isinstance(requests_result, dict) and requests_result.get("ok"):
+            self._owner_request_rows = requests_result.get("rows", [])
+            self._owner_render_requests(self._owner_request_rows)
+        if isinstance(licences_result, dict) and licences_result.get("ok"):
+            self._owner_licence_rows = licences_result.get("rows", [])
+            self._owner_render_licences(self._owner_licence_rows)
+
+    def _owner_clear_cards(self, attribute):
+        for card in getattr(self, attribute, []):
+            try:
+                card.destroy()
+            except Exception:
+                pass
+        setattr(self, attribute, [])
+
+    def _owner_render_requests(self, rows):
+        box = getattr(self, "_owner_requests_box", None)
+        if box is None:
+            return
+        self._owner_clear_cards("_owner_request_cards")
+        colors = getattr(self, "_owner_colors", None) or ui.dashboard_style(
+            getattr(self, "appearance", "dark")
+        )
+        pending = owner.pending_requests(rows)
+        if not pending:
+            empty = ctk.CTkLabel(
+                box,
+                text=self._tr("owner.requests.empty"),
+                text_color=colors["muted"],
+                font=_font("body", 10),
+                anchor="w",
+                justify="left",
+            )
+            empty.pack(fill="x", padx=8, pady=10)
+            self._owner_request_cards = [empty]
+            return
+        cards = []
+        for row in pending:
+            card = ctk.CTkFrame(
+                box,
+                fg_color=colors["surface_2"],
+                border_width=1,
+                border_color=colors["line"],
+                corner_radius=12,
+            )
+            card.pack(fill="x", padx=2, pady=4)
+            username = str(row.get("username") or "—")
+            lines = [
+                f"{self._tr('owner.field.username')}: {username}",
+                f"{self._tr('owner.field.email')}: {row.get('email') or '—'}",
+                f"{self._tr('owner.field.licence_key')}: {row.get('license_key') or '—'}",
+                f"{self._tr('owner.field.plan')}: {self._owner_plan_label(row.get('desired_plan'))}",
+                f"{self._tr('owner.field.message')}: {row.get('message') or '—'}",
+                f"{self._tr('owner.field.date')}: {str(row.get('created_at') or '—')[:16]}",
+            ]
+            ctk.CTkLabel(
+                card,
+                text="\n".join(lines),
+                text_color=colors["text"],
+                font=_font("body", 9),
+                justify="left",
+                anchor="w",
+                wraplength=430,
+            ).pack(fill="x", padx=12, pady=(10, 6))
+            if getattr(self, "_owner_can_admin", False):
+                actions = ctk.CTkFrame(card, fg_color="transparent")
+                actions.pack(fill="x", padx=12, pady=(0, 10))
+                accept = self._owner_action_button(
+                    actions,
+                    "owner.action.accept",
+                    lambda request=row: self._owner_accept_request(request),
+                    role="primary",
+                )
+                accept.pack(side="left", padx=(0, 6))
+                refuse = self._owner_action_button(
+                    actions,
+                    "owner.action.refuse",
+                    lambda request=row: self._owner_refuse_request(request),
+                    role="secondary_danger",
+                )
+                refuse.pack(side="left")
+            cards.append(card)
+        self._owner_request_cards = cards
+
+    def _owner_action_button(self, parent, key, command, role="outline"):
+        text = self._tr(key)
+        return self._button(
+            parent,
+            role=role,
+            text=text,
+            width=_fit_button_width(text, 64, padding=18),
+            height=26,
+            corner_radius=8,
+            font=_font("body", 8, "bold"),
+            command=command,
+        )
+
+    def _owner_render_licences(self, rows):
+        box = getattr(self, "_owner_licences_box", None)
+        if box is None:
+            return
+        self._owner_clear_cards("_owner_licence_cards")
+        colors = getattr(self, "_owner_colors", None) or ui.dashboard_style(
+            getattr(self, "appearance", "dark")
+        )
+        rows = [row for row in (rows or []) if isinstance(row, dict)]
+        if not rows:
+            empty = ctk.CTkLabel(
+                box,
+                text=self._tr("owner.licences.empty"),
+                text_color=colors["muted"],
+                font=_font("body", 10),
+                anchor="w",
+                justify="left",
+            )
+            empty.pack(fill="x", padx=8, pady=10)
+            self._owner_licence_cards = [empty]
+            return
+        cards = []
+        for row in rows:
+            card = ctk.CTkFrame(
+                box,
+                fg_color=colors["surface_2"],
+                border_width=1,
+                border_color=colors["line"],
+                corner_radius=12,
+            )
+            card.pack(fill="x", padx=2, pady=4)
+            username = str(row.get("username") or row.get("app_username") or "—")
+            status = str(row.get("status") or "").strip().lower()
+            devices = owner.licence_devices(row)
+            device_names = ", ".join(devices) or self._tr("owner.devices.none")
+            limit = row.get("device_limit")
+            devices_line = self._tr(
+                "owner.devices.line",
+                devices=device_names,
+                limit=limit if limit is not None else "—",
+            )
+            lines = [
+                f"{self._tr('owner.field.username')}: {username}",
+                f"{self._tr('owner.field.licence_key')}: {row.get('license_key') or '—'}",
+                f"{self._tr('owner.field.plan')}: {self._owner_plan_label(row.get('plan'))}",
+                f"{self._tr('owner.field.end_date')}: {row.get('end_date') or '—'}",
+                f"{self._tr('owner.field.status')}: {self._owner_status_label(status)}",
+                f"{self._tr('owner.field.devices')}: {devices_line}",
+            ]
+            ctk.CTkLabel(
+                card,
+                text="\n".join(lines),
+                text_color=colors["text"],
+                font=_font("body", 9),
+                justify="left",
+                anchor="w",
+                wraplength=430,
+            ).pack(fill="x", padx=12, pady=(10, 6))
+            if getattr(self, "_owner_can_admin", False):
+                actions = ctk.CTkFrame(card, fg_color="transparent")
+                actions.pack(fill="x", padx=12, pady=(0, 10))
+                if status == "blocked":
+                    unblock = self._owner_action_button(
+                        actions,
+                        "owner.action.unblock",
+                        lambda licence=row: self._owner_unblock_licence(licence),
+                        role="success",
+                    )
+                    unblock.pack(side="left", padx=(0, 4))
+                else:
+                    block = self._owner_action_button(
+                        actions,
+                        "owner.action.block",
+                        lambda licence=row: self._owner_block_licence(licence),
+                        role="secondary_danger",
+                    )
+                    block.pack(side="left", padx=(0, 4))
+                for key, handler in (
+                    ("owner.action.extend", self._owner_extend_licence),
+                    ("owner.action.change_plan", self._owner_change_plan),
+                    ("owner.action.device_slots", self._owner_set_device_slots),
+                ):
+                    button = self._owner_action_button(
+                        actions,
+                        key,
+                        lambda licence=row, fn=handler: fn(licence),
+                    )
+                    button.pack(side="left", padx=(0, 4))
+            cards.append(card)
+        self._owner_licence_cards = cards
+
+    def _close_owner_panel(self):
+        self._owner_cancel_refresh()
+        for attribute in ("_owner_prompt_window", "_owner_confirm_window"):
+            window = getattr(self, attribute, None)
+            if window is not None:
+                try:
+                    window.destroy()
+                except Exception:
+                    pass
+                setattr(self, attribute, None)
+        window = getattr(self, "_owner_window", None)
+        self._owner_window = None
+        if window is not None:
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+    def _owner_action_done(self, result, success_key, kwargs):
+        if getattr(self, "_closed", False):
+            return
+        if getattr(self, "_owner_window", None) is None:
+            return
+        if isinstance(result, dict) and result.get("ok") is True:
+            self._owner_set_status(self._tr(success_key, **kwargs), "success")
+            self._owner_refresh_async()
+        else:
+            self._owner_set_status(self._owner_error_text(result), "danger")
+
+    def _owner_run_action(self, action, success_key, **kwargs):
+        client = getattr(self, "_owner_admin_client", None)
+        if not getattr(self, "_owner_can_admin", False) or client is None:
+            self._owner_set_status(
+                self._tr("owner.key_missing", path=owner.owner_key_path()), "warn"
+            )
+            return
+        self._owner_set_status(self._tr("owner.working"), "muted")
+
+        def worker():
+            try:
+                result = action(client)
+            except Exception as exc:
+                result = {
+                    "ok": False,
+                    "error": "request_failed",
+                    "detail": str(exc)[:300],
+                }
+            schedule_ui(self, self._owner_action_done, result, success_key, kwargs)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _owner_confirm(self, title, message):
+        if getattr(self, "_owner_confirm_window", None) is not None:
+            return False
+        colors = getattr(self, "_owner_colors", None) or ui.dashboard_style(
+            getattr(self, "appearance", "dark")
+        )
+        window = ctk.CTkToplevel(self)
+        self._owner_confirm_window = window
+        result = {"value": False}
+        window.title(title)
+        try:
+            window.configure(fg_color=colors["bg"])
+            window.geometry("480x230")
+            window.resizable(False, False)
+            window.transient(self)
+        except Exception:
+            pass
+        frame = ctk.CTkFrame(window, fg_color=colors["bg"], corner_radius=0)
+        frame.pack(fill="both", expand=True, padx=24, pady=22)
+        ctk.CTkLabel(
+            frame,
+            text=title,
+            text_color=colors["text"],
+            font=_font("display", 16, "bold"),
+            anchor="w",
+            justify="left",
+        ).pack(fill="x")
+        ctk.CTkLabel(
+            frame,
+            text=message,
+            text_color=colors["muted"],
+            font=_font("body", 10),
+            anchor="w",
+            justify="left",
+            wraplength=420,
+        ).pack(fill="x", pady=(10, 18))
+        row = ctk.CTkFrame(frame, fg_color="transparent")
+        row.pack(fill="x", side="bottom")
+
+        def close(value):
+            result["value"] = bool(value)
+            if getattr(self, "_owner_confirm_window", None) is window:
+                self._owner_confirm_window = None
+            try:
+                window.grab_release()
+            except Exception:
+                pass
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+        cancel = self._button(
+            row,
+            role="outline",
+            text=self._tr("common.cancel"),
+            width=96,
+            height=30,
+            corner_radius=8,
+            font=_font("body", 9, "bold"),
+            command=lambda: close(False),
+        )
+        cancel.pack(side="right", padx=(6, 0))
+        ok = self._button(
+            row,
+            role="primary",
+            text=self._tr("owner.confirm.ok"),
+            width=110,
+            height=30,
+            corner_radius=8,
+            font=_font("body", 9, "bold"),
+            command=lambda: close(True),
+        )
+        ok.pack(side="right")
+        try:
+            window.protocol("WM_DELETE_WINDOW", lambda: close(False))
+        except Exception:
+            pass
+        try:
+            window.grab_set()
+            window.wait_window()
+        except Exception:
+            pass
+        return result["value"]
+
+    def _owner_prompt(
+        self,
+        title,
+        label,
+        value="",
+        options=None,
+        confirm_key="owner.confirm.ok",
+    ):
+        if getattr(self, "_owner_prompt_window", None) is not None:
+            return None
+        colors = getattr(self, "_owner_colors", None) or ui.dashboard_style(
+            getattr(self, "appearance", "dark")
+        )
+        window = ctk.CTkToplevel(self)
+        self._owner_prompt_window = window
+        result = {"value": None}
+        window.title(title)
+        try:
+            window.configure(fg_color=colors["bg"])
+            window.geometry("480x250")
+            window.resizable(False, False)
+            window.transient(self)
+        except Exception:
+            pass
+        frame = ctk.CTkFrame(window, fg_color=colors["bg"], corner_radius=0)
+        frame.pack(fill="both", expand=True, padx=24, pady=22)
+        ctk.CTkLabel(
+            frame,
+            text=title,
+            text_color=colors["text"],
+            font=_font("display", 16, "bold"),
+            anchor="w",
+            justify="left",
+        ).pack(fill="x")
+        ctk.CTkLabel(
+            frame,
+            text=label,
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+        ).pack(fill="x", pady=(10, 4))
+        field = ctk.CTkFrame(frame, fg_color="transparent")
+        field.pack(fill="x", pady=(0, 16))
+        if options:
+            labels = [str(item[0]) for item in options]
+            mapping = {str(item[0]): item[1] for item in options}
+            current = str(value or "")
+            selected = next(
+                (name for name, code in options if str(code) == current),
+                labels[0],
+            )
+            menu = ctk.CTkOptionMenu(
+                field,
+                values=labels,
+                fg_color=colors["surface"],
+                button_color=colors["accent"],
+                button_hover_color=colors["accent_press"],
+                text_color=colors["text"],
+                dropdown_fg_color=colors["surface"],
+                dropdown_text_color=colors["text"],
+                font=_font("body", 10),
+            )
+            menu.set(selected)
+            menu.pack(fill="x")
+
+            def getter():
+                return mapping.get(menu.get(), menu.get())
+
+        else:
+            entry = ctk.CTkEntry(
+                field,
+                fg_color=colors["surface"],
+                border_color=colors["line"],
+                text_color=colors["text"],
+                font=_font("body", 10),
+            )
+            entry.insert(0, str(value or ""))
+            entry.pack(fill="x")
+
+            def getter():
+                return entry.get()
+
+        row = ctk.CTkFrame(frame, fg_color="transparent")
+        row.pack(fill="x", side="bottom")
+
+        def close(confirmed):
+            if confirmed:
+                try:
+                    result["value"] = getter()
+                except Exception:
+                    result["value"] = ""
+            if getattr(self, "_owner_prompt_window", None) is window:
+                self._owner_prompt_window = None
+            try:
+                window.grab_release()
+            except Exception:
+                pass
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+        cancel = self._button(
+            row,
+            role="outline",
+            text=self._tr("common.cancel"),
+            width=96,
+            height=30,
+            corner_radius=8,
+            font=_font("body", 9, "bold"),
+            command=lambda: close(False),
+        )
+        cancel.pack(side="right", padx=(6, 0))
+        ok = self._button(
+            row,
+            role="primary",
+            text=self._tr(confirm_key),
+            width=120,
+            height=30,
+            corner_radius=8,
+            font=_font("body", 9, "bold"),
+            command=lambda: close(True),
+        )
+        ok.pack(side="right")
+        try:
+            window.protocol("WM_DELETE_WINDOW", lambda: close(False))
+        except Exception:
+            pass
+        try:
+            window.grab_set()
+            window.wait_window()
+        except Exception:
+            pass
+        return result["value"]
+
+    def _owner_accept_request(self, row):
+        username = str(row.get("username") or "")
+        if not self._owner_confirm(
+            self._tr("owner.confirm.accept_title"),
+            self._tr("owner.confirm.accept_body", username=username),
+        ):
+            return
+        self._owner_run_action(
+            lambda client: owner.decide_account(
+                client,
+                row.get("id"),
+                "approved",
+                license_key=row.get("license_key"),
+                plan=row.get("desired_plan"),
+            ),
+            "owner.success.accepted",
+        )
+
+    def _owner_refuse_request(self, row):
+        reason = self._owner_prompt(
+            self._tr("owner.prompt.refuse_title"),
+            self._tr("owner.prompt.reason"),
+            value="",
+            confirm_key="owner.prompt.refuse_confirm",
+        )
+        if reason is None:
+            return
+        self._owner_run_action(
+            lambda client: owner.decide_account(
+                client,
+                row.get("id"),
+                "refused",
+                note=str(reason),
+            ),
+            "owner.success.refused",
+        )
+
+    def _owner_block_licence(self, row):
+        username = str(
+            row.get("username") or row.get("app_username") or ""
+        )
+        if not self._owner_confirm(
+            self._tr("owner.confirm.block_title"),
+            self._tr("owner.confirm.block_body", username=username),
+        ):
+            return
+        license_key = row.get("license_key")
+        self._owner_run_action(
+            lambda client: owner.set_licence_status(
+                client, license_key, "blocked"
+            ),
+            "owner.success.blocked",
+        )
+
+    def _owner_unblock_licence(self, row):
+        username = str(
+            row.get("username") or row.get("app_username") or ""
+        )
+        if not self._owner_confirm(
+            self._tr("owner.confirm.unblock_title"),
+            self._tr("owner.confirm.unblock_body", username=username),
+        ):
+            return
+        license_key = row.get("license_key")
+        self._owner_run_action(
+            lambda client: owner.set_licence_status(
+                client, license_key, "active"
+            ),
+            "owner.success.unblocked",
+        )
+
+    def _owner_extend_licence(self, row):
+        license_key = row.get("license_key")
+        value = self._owner_prompt(
+            self._tr("owner.prompt.extend_title"),
+            self._tr("owner.prompt.extend_label"),
+            value=str(row.get("end_date") or ""),
+            confirm_key="owner.prompt.extend_confirm",
+        )
+        if value is None:
+            return
+        parsed = plans.parse_date(value)
+        if parsed is None:
+            self._owner_set_status(self._tr("owner.error.invalid_date"), "danger")
+            return
+        self._owner_run_action(
+            lambda client: owner.extend_licence(
+                client, license_key, parsed.isoformat()
+            ),
+            "owner.success.extended",
+        )
+
+    def _owner_change_plan(self, row):
+        license_key = row.get("license_key")
+        current = plans.normalise_plan(row.get("plan")) or plans.PLAN_ORDER[0]
+        options = [
+            (self._tr("plan." + code), code) for code in plans.PLAN_ORDER
+        ]
+        value = self._owner_prompt(
+            self._tr("owner.prompt.plan_title"),
+            self._tr("owner.prompt.plan_label"),
+            value=current,
+            options=options,
+            confirm_key="owner.prompt.plan_confirm",
+        )
+        if value is None:
+            return
+        plan = plans.normalise_plan(value)
+        if plan is None:
+            for code in plans.PLAN_ORDER:
+                if str(value) == self._tr("plan." + code):
+                    plan = code
+                    break
+        if plan is None:
+            self._owner_set_status(self._tr("owner.error.invalid_plan"), "danger")
+            return
+        self._owner_run_action(
+            lambda client: owner.set_plan(client, license_key, plan),
+            "owner.success.plan_changed",
+        )
+
+    def _owner_set_device_slots(self, row):
+        license_key = row.get("license_key")
+        value = self._owner_prompt(
+            self._tr("owner.prompt.slots_title"),
+            self._tr("owner.prompt.slots_label"),
+            value=str(row.get("device_limit") or 1),
+            confirm_key="owner.prompt.slots_confirm",
+        )
+        if value is None:
+            return
+        try:
+            limit = int(str(value).strip())
+        except (TypeError, ValueError):
+            limit = 0
+        if limit < 1 or limit > owner.MAX_DEVICE_SLOTS:
+            self._owner_set_status(self._tr("owner.error.invalid_slots"), "danger")
+            return
+        self._owner_run_action(
+            lambda client: owner.set_device_limit(client, license_key, limit),
+            "owner.success.slots_changed",
+        )
 
     def open_setup_check(self):
         """Open the guided setup checklist; called once on a fresh install."""
