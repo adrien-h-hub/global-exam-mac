@@ -223,7 +223,7 @@ jobs:
               if not name or not version:
                   continue
               wheel = dist.read_text("WHEEL") or ""
-              if "Root-Is-Purelib: true" in wheel or "universal2" in wheel:
+              if "Root-Is-Purelib: true" in wheel:
                   continue
               with tempfile.TemporaryDirectory() as temp:
                   download_dir = pathlib.Path(temp) / "wheel"
