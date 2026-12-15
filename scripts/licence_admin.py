@@ -113,7 +113,12 @@ def build_parser():
         default=None,
         help="End date YYYY-MM-DD. Required for exam; optional for week/month.",
     )
-    create.add_argument("--device-limit", type=int, default=1)
+    create.add_argument(
+        "--device-limit",
+        type=int,
+        default=3,
+        help="Device slots, 1 to 5 (default 3).",
+    )
     create.add_argument("--ge-email", default="", help="GlobalExam account email.")
 
     extend = sub.add_parser("extend-licence", help="Move a licence end date.")
@@ -166,6 +171,36 @@ def build_parser():
         parser_cmd.add_argument("--request-id", type=int, required=True)
         parser_cmd.add_argument("--note", default="")
         parser_cmd.add_argument("--decided-by", default=None)
+    device_code = sub.add_parser(
+        "create-device-code",
+        help="Create a one-time approval code for a new computer.",
+    )
+    _common_options(device_code)
+    device_code.add_argument("--license-key", required=True)
+    device_code.add_argument(
+        "--hwid", required=True, help="Machine code shown in the app."
+    )
+    device_code.add_argument(
+        "--hours", type=int, default=24, help="Hours before the code expires (default 24)."
+    )
+
+    list_devices = sub.add_parser("list-devices", help="List the computers on a licence.")
+    _common_options(list_devices)
+    list_devices.add_argument("--license-key", required=True)
+
+    remove_device = sub.add_parser(
+        "remove-device", help="Free a device slot by removing one computer."
+    )
+    _common_options(remove_device)
+    remove_device.add_argument("--license-key", required=True)
+    remove_device.add_argument("--hwid", required=True, help="Machine code to remove.")
+
+    set_limit = sub.add_parser(
+        "set-device-limit", help="Set the device slots of one licence (1 to 5)."
+    )
+    _common_options(set_limit)
+    set_limit.add_argument("--license-key", required=True)
+    set_limit.add_argument("--limit", type=int, required=True, help="1 to 5.")
     return parser
 
 
@@ -193,8 +228,8 @@ def build_rpc(args):
             raise AdminError("--end is required for the exam plan.")
         if end < start:
             raise AdminError("--end cannot be before --start.")
-        if args.device_limit < 1:
-            raise AdminError("--device-limit must be at least 1.")
+        if not 1 <= args.device_limit <= 5:
+            raise AdminError("--device-limit must be between 1 and 5.")
         return "admin_create_licence", {
             "p_username": args.username.strip(),
             "p_password": args.password,
@@ -271,6 +306,33 @@ def build_rpc(args):
             if getattr(args, "end", None):
                 params["p_end_date"] = _required_date(args.end, "--end").isoformat()
         return "decide_account", params
+    if command == "create-device-code":
+        hwid = args.hwid.strip()
+        if not hwid:
+            raise AdminError("--hwid cannot be empty.")
+        if not 1 <= args.hours <= 168:
+            raise AdminError("--hours must be between 1 and 168.")
+        return "admin_create_device_code", {
+            "p_license_key": args.license_key.strip(),
+            "p_hwid": hwid,
+            "p_hours": int(args.hours),
+        }
+    if command == "list-devices":
+        return "admin_list_licence_devices", {
+            "p_license_key": args.license_key.strip(),
+        }
+    if command == "remove-device":
+        return "admin_remove_licence_device", {
+            "p_license_key": args.license_key.strip(),
+            "p_hwid": args.hwid.strip(),
+        }
+    if command == "set-device-limit":
+        if not 1 <= args.limit <= 5:
+            raise AdminError("--limit must be between 1 and 5.")
+        return "admin_set_device_limit", {
+            "p_license_key": args.license_key.strip(),
+            "p_device_limit": int(args.limit),
+        }
     raise AdminError(f"Unknown command: {command}")
 
 

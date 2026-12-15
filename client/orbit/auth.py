@@ -20,6 +20,26 @@ class MachineMismatchError(AuthError):
     """The licence is bound to a different hardware fingerprint."""
 
 
+class DeviceNotRegisteredError(AuthError):
+    """This computer has no device slot yet; it needs an approval code."""
+
+    def __init__(self, machine_code, device_limit=0, devices_used=0):
+        self.machine_code = _text(machine_code)
+        self.device_limit = int(device_limit or 0)
+        self.devices_used = int(devices_used or 0)
+        super().__init__(
+            i18n.t("auth.device_not_registered", code=self.machine_code or "?")
+        )
+
+
+class TooManyRunningError(AuthError):
+    """Two registered computers already run the app on this licence."""
+
+    def __init__(self, running=2):
+        self.running = int(running or 2)
+        super().__init__(i18n.t("auth.too_many_running"))
+
+
 _ERROR_KEYS = {
     "no_hwid": "auth.no_hwid",
     "banned": "auth.banned",
@@ -31,6 +51,16 @@ _ERROR_KEYS = {
     "refused": "auth.refused",
     "binding_failed": "auth.binding_failed",
     "rate_limited": "auth.rate_limited",
+}
+
+# Errors returned by register_device. Each one has its own clear message.
+_DEVICE_ERROR_KEYS = {
+    "code_required": "auth.code_required",
+    "bad_code": "auth.bad_code",
+    "code_used": "auth.code_used",
+    "code_expired": "auth.code_expired",
+    "code_other_machine": "auth.code_other_machine",
+    "slots_full": "auth.slots_full",
 }
 
 
@@ -105,6 +135,14 @@ def _raise_login_error(payload, primary):
         raise MachineMismatchError(
             i18n.t("auth.other_machine", code=_short_hwid(primary))
         )
+    if error == "device_not_registered":
+        code = _text(payload.get("machine_code")) or primary
+        config.emit(f"[AUTH] New computer {_short_hwid(code)} needs an approval code.")
+        raise DeviceNotRegisteredError(
+            code,
+            payload.get("device_limit") or 0,
+            payload.get("devices_used") or 0,
+        )
     key = _ERROR_KEYS.get(error)
     if key:
         raise AuthError(i18n.t(key))
@@ -177,9 +215,97 @@ def report_session_status(client, username, license_key, hwid, status):
         },
     ).execute()
     payload = _rpc_payload(response)
+    if isinstance(payload, dict) and not payload.get("ok"):
+        error = str(payload.get("error") or "").strip().lower()
+        if error == "too_many_running":
+            raise TooManyRunningError(payload.get("running"))
+        if error == "device_not_registered":
+            raise DeviceNotRegisteredError(_text(payload.get("machine_code")) or hwid)
     if not isinstance(payload, dict) or not payload.get("ok"):
         raise AuthError(i18n.t("login.network_error"))
     return True
+
+
+def register_device(
+    client,
+    username,
+    password,
+    license_key,
+    hwids,
+    code,
+    device_name="",
+    platform="",
+):
+    """Register this computer with a one-time approval code from the owner.
+
+    The server re-checks the password, the licence status, the free slots and
+    the code. It spends the code only when the device row is written.
+    """
+    candidates = _candidate_list(hwids)
+    if not candidates:
+        raise AuthError(i18n.t("auth.no_hwid"))
+    primary = candidates[0]
+
+    response = client.rpc(
+        "register_device",
+        {
+            "p_username": username,
+            "p_password": password,
+            "p_license_key": license_key,
+            "p_hwids": candidates,
+            "p_code": str(code or "").strip(),
+            "p_device_name": str(device_name or "").strip(),
+            "p_platform": str(platform or "").strip(),
+        },
+    ).execute()
+    payload = _rpc_payload(response)
+    if not isinstance(payload, dict):
+        raise AuthError(i18n.t("auth.server_error"))
+    if not payload.get("ok"):
+        error = str(payload.get("error") or "").strip().lower()
+        key = _DEVICE_ERROR_KEYS.get(error)
+        if key:
+            raise AuthError(i18n.t(key))
+        _raise_login_error(payload, primary)
+
+    license_data = payload.get("license")
+    if not isinstance(license_data, dict) or not license_data:
+        raise AuthError(i18n.t("auth.server_error"))
+    return license_data
+
+
+def list_devices(client, username, license_key, hwid):
+    """Registered computers for this licence: ``(devices, device_limit)``."""
+    response = client.rpc(
+        "list_licence_devices",
+        {"p_username": username, "p_license_key": license_key, "p_hwid": hwid},
+    ).execute()
+    payload = _rpc_payload(response)
+    if not isinstance(payload, dict) or not payload.get("ok"):
+        raise AuthError(i18n.t("auth.server_error"))
+    devices = payload.get("devices")
+    if not isinstance(devices, list):
+        devices = []
+    try:
+        limit = int(payload.get("device_limit") or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    return devices, limit
+
+
+def remove_device(client, username, license_key, hwid, device_id):
+    """Free one device slot. Returns True when the server removed the row."""
+    response = client.rpc(
+        "remove_licence_device",
+        {
+            "p_username": username,
+            "p_license_key": license_key,
+            "p_hwid": hwid,
+            "p_device_id": int(device_id),
+        },
+    ).execute()
+    payload = _rpc_payload(response)
+    return bool(isinstance(payload, dict) and payload.get("ok"))
 
 
 def check_saved_licence_details(client, username, license_key, hwid):
@@ -208,6 +334,8 @@ def check_saved_licence_details(client, username, license_key, hwid):
         return "valid", license_data if isinstance(license_data, dict) else {}
     error = str(payload.get("error") or "").strip().lower()
     if error in ("blocked", "expired", "pending", "refused"):
+        return error, {"error": error}
+    if error in ("too_many_running", "device_not_registered"):
         return error, {"error": error}
     if error in ("invalid", "not_authorised", "invalid_status"):
         return "invalid", {"error": error}

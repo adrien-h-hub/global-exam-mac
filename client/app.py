@@ -54,9 +54,13 @@ from .orbit import (
 )
 from .orbit.auth import (
     AuthError,
+    DeviceNotRegisteredError,
     authenticate_with_refresh,
     check_saved_licence_details,
+    list_devices,
     load_secrets,
+    register_device,
+    remove_device,
     report_session_status,
 )
 from .orbit.config import (
@@ -92,6 +96,20 @@ def _font(role, size, weight="normal"):
 def _canvas_font(role, size, weight="normal"):
     """Font tuple for tk.Canvas text drawn by the orbit dials."""
     return (ui.font_family(role), int(size), weight)
+
+
+def _format_last_seen(value):
+    """Show a server timestamp as a short local date and time."""
+    text = str(value or "").strip()
+    if not text:
+        return i18n.t("devices.never")
+    try:
+        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text[:16]
+    if stamp.tzinfo is not None:
+        stamp = stamp.astimezone()
+    return stamp.strftime("%Y-%m-%d %H:%M")
 
 
 def _dot(parent, color, size=6):
@@ -1122,6 +1140,7 @@ class LoginWindow(ctk.CTk):
         self._closed = False
         self._verify_inflight = False
         self._discount_inflight = False
+        self._approval_inflight = False
 
         self.hwids = hwids or candidate_hwids()
         self.session = session or SessionStore(hwid=self.hwids[0])
@@ -1368,6 +1387,59 @@ class LoginWindow(ctk.CTk):
         )
         self.error_lbl.pack(fill="x")
 
+        # Shown only when the server says this computer has no device slot yet.
+        self.approval_frame = ctk.CTkFrame(form, fg_color="transparent")
+        self.machine_code_entry = ctk.CTkEntry(
+            self.approval_frame,
+            height=32,
+            corner_radius=ui.INPUT_RADIUS,
+            border_width=1,
+            border_color=style["line"],
+            fg_color=style["rail"],
+            text_color=style["text"],
+            font=_font("mono", 9),
+        )
+        self.machine_code_entry.pack(fill="x", pady=(0, 6))
+        self.machine_code_entry.configure(state="readonly")
+        ctk.CTkLabel(
+            self.approval_frame,
+            text=i18n.t("login.approval_hint"),
+            text_color=style["muted"],
+            font=_font("body", 8),
+            wraplength=310,
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", pady=(0, 6))
+        code_row = ctk.CTkFrame(self.approval_frame, fg_color="transparent")
+        code_row.pack(fill="x")
+        self.approval_entry = ctk.CTkEntry(
+            code_row,
+            placeholder_text=i18n.t("login.approval_placeholder"),
+            **{**field_style(), "width": 190, "height": 34},
+        )
+        self.approval_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        ui.describe_widget(
+            self.approval_entry,
+            i18n.t("login.field.approval"),
+            i18n.t("login.approval_hint"),
+        )
+        self.approval_btn = ctk.CTkButton(
+            code_row,
+            text=i18n.t("login.approval_activate"),
+            width=124,
+            height=34,
+            corner_radius=ui.BUTTON_RADIUS,
+            font=_font("body", 8, "bold"),
+            command=self.activate_device,
+            **ui.button_style("primary", self.appearance),
+        )
+        self.approval_btn.pack(side="right")
+        ui.describe_widget(
+            self.approval_btn,
+            i18n.t("login.approval_activate"),
+            i18n.t("login.approval_hint"),
+        )
+
     def _show_error(self, text, role="danger"):
         self.error_lbl.configure(
             text=text, text_color=ui.text_color(role, self.appearance)
@@ -1448,6 +1520,8 @@ class LoginWindow(ctk.CTk):
                     hwids,
                     lambda: candidate_hwids(deep=True),
                 )
+            except DeviceNotRegisteredError as exc:
+                schedule_ui(self, self._show_approval, exc.machine_code)
             except AuthError as exc:
                 schedule_ui(self, self._finish_error, str(exc))
             except Exception as exc:
@@ -1522,6 +1596,84 @@ class LoginWindow(ctk.CTk):
         self._verify_inflight = False
         self._show_error(message)
         self.login_btn.configure(state="normal", text=i18n.t("login.authenticate"))
+
+    def _show_approval(self, machine_code):
+        """Ask for the one-time code that registers this new computer."""
+        self._verify_inflight = False
+        self.login_btn.configure(state="normal", text=i18n.t("login.authenticate"))
+        try:
+            self.machine_code_entry.configure(state="normal")
+            self.machine_code_entry.delete(0, "end")
+            self.machine_code_entry.insert(0, machine_code or "?")
+            self.machine_code_entry.configure(state="readonly")
+            self.approval_frame.pack(fill="x", pady=(8, 0))
+            self.approval_entry.focus_set()
+        except tk.TclError:
+            pass
+        self._show_error(
+            i18n.t("auth.device_not_registered", code=machine_code or "?"), "warn"
+        )
+
+    def activate_device(self):
+        """Send the approval code; the server registers this computer."""
+        if self._closed or self._approval_inflight:
+            return
+        if not self.supabase:
+            self._show_error(i18n.t("login.server_error"))
+            return
+        username = self.user_entry.get().strip()
+        password = self.pass_entry.get()
+        license_key = self.key_entry.get().strip()
+        code = self.approval_entry.get().strip()
+        if not username or not password or not license_key:
+            self._show_error(i18n.t("login.fill_all"))
+            return
+        if not code:
+            self._show_error(i18n.t("auth.code_required"), "warn")
+            return
+
+        self._approval_inflight = True
+        self.error_lbl.configure(text="")
+        self.approval_btn.configure(
+            state="disabled", text=i18n.t("login.approval_working")
+        )
+
+        def worker():
+            try:
+                hwids = candidate_hwids()
+                license_data = register_device(
+                    self.supabase,
+                    username,
+                    password,
+                    license_key,
+                    hwids,
+                    code,
+                    device_name=platform.node() or "",
+                    platform=platform.system(),
+                )
+            except AuthError as exc:
+                schedule_ui(self, self._finish_approval_error, str(exc))
+            except Exception as exc:
+                config.emit(f"[!] Device approval failed: {exc}")
+                schedule_ui(
+                    self, self._finish_approval_error, i18n.t("login.network_error")
+                )
+            else:
+                schedule_ui(
+                    self, self._finish_success, license_data, username, license_key, hwids
+                )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_approval_error(self, message):
+        self._approval_inflight = False
+        try:
+            self.approval_btn.configure(
+                state="normal", text=i18n.t("login.approval_activate")
+            )
+        except tk.TclError:
+            pass
+        self._show_error(message)
 
     def _finish_success(self, license_data, username, license_key, used_hwids=None):
         self.authenticated = True
@@ -2548,6 +2700,18 @@ class GlobalExamDashboard(ctk.CTk):
             anchor="w",
         )
         self.prefs_btn.pack(fill="x", padx=12, pady=(0, 3))
+        self.devices_btn = self._tool_button(
+            rail,
+            "devices.button",
+            self.open_devices,
+            role="ghost",
+            height=34,
+            corner_radius=ui.NAV_RADIUS,
+            font_role="body",
+            font_size=10,
+            anchor="w",
+        )
+        self.devices_btn.pack(fill="x", padx=12, pady=(0, 3))
 
         sensors = ctk.CTkFrame(rail, fg_color="transparent")
         sensors.pack(fill="x", padx=16, pady=(20, 0))
@@ -3869,6 +4033,181 @@ class GlobalExamDashboard(ctk.CTk):
             footer, "common.close", close, width=76, height=30
         )
         self._fit_dialog_footer(footer, actions, action_buttons, close_button)
+
+    # -- devices ---------------------------------------------------------
+    def open_devices(self):
+        """Show the computers registered on this licence."""
+        window, close, container, footer, colors = self._open_dialog(
+            "_devices_window", "devices", 560, 520, 480, 420
+        )
+        if window is None:
+            return
+        self._devices_rows = ctk.CTkFrame(container, fg_color="transparent")
+        self._devices_rows.pack(fill="both", expand=True)
+        self._devices_status = ctk.CTkLabel(
+            container,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=480,
+        )
+        self._devices_status.pack(fill="x", pady=(6, 0))
+        self._dialog_button(footer, "common.close", close, width=76, height=30).pack(
+            side="right"
+        )
+        self._load_devices()
+
+    def _load_devices(self):
+        frame = getattr(self, "_devices_rows", None)
+        if frame is None:
+            return
+        for child in frame.winfo_children():
+            child.destroy()
+        try:
+            self._devices_status.configure(text=i18n.t("devices.subtitle"))
+        except (tk.TclError, AttributeError):
+            pass
+
+        def worker():
+            try:
+                devices, limit = list_devices(
+                    self.supabase,
+                    self.username,
+                    self.license_key,
+                    candidate_hwids()[0],
+                )
+            except Exception as exc:
+                config.emit(f"[!] Device list failed: {exc}")
+                schedule_ui(self, self._devices_failed)
+            else:
+                schedule_ui(self, self._show_devices, devices, limit)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _devices_failed(self):
+        try:
+            self._devices_status.configure(text=i18n.t("devices.load_failed"))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _show_devices(self, devices, limit):
+        frame = getattr(self, "_devices_rows", None)
+        if frame is None:
+            return
+        try:
+            if not frame.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        for child in frame.winfo_children():
+            child.destroy()
+        colors = ui.dashboard_style(self.appearance)
+        if not devices:
+            ctk.CTkLabel(
+                frame,
+                text=i18n.t("devices.empty"),
+                text_color=colors["muted"],
+                font=_font("body", 10),
+                anchor="w",
+            ).pack(anchor="w", pady=10)
+        for device in devices:
+            self._device_row(frame, device, colors)
+        try:
+            self._devices_status.configure(
+                text=i18n.t(
+                    "devices.slots",
+                    used=len(devices),
+                    limit=limit or len(devices),
+                )
+            )
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _device_row(self, parent, device, colors):
+        """One registered computer: name, last seen time and a Remove button."""
+        row = ctk.CTkFrame(
+            parent,
+            fg_color=colors["surface"],
+            corner_radius=ui.CARD_RADIUS,
+            border_width=1,
+            border_color=colors["line"],
+        )
+        row.pack(fill="x", pady=4)
+        text = ctk.CTkFrame(row, fg_color="transparent")
+        text.pack(side="left", fill="x", expand=True, padx=14, pady=10)
+        name = str(device.get("name") or "").strip() or i18n.t("devices.current")
+        if device.get("current"):
+            name = f"{name} · {i18n.t('devices.current')}"
+        ctk.CTkLabel(
+            text,
+            text=name,
+            text_color=colors["text"],
+            font=_font("body", 10, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        ctk.CTkLabel(
+            text,
+            text=i18n.t("devices.last_seen", when=_format_last_seen(device.get("last_seen"))),
+            text_color=colors["muted"],
+            font=_font("mono", 8),
+            anchor="w",
+        ).pack(fill="x", pady=(2, 0))
+        remove_btn = self._button(
+            row,
+            role="ghost",
+            text=i18n.t("devices.remove"),
+            width=84,
+            height=28,
+            corner_radius=ui.BUTTON_RADIUS,
+            font=_font("body", 8),
+            command=lambda item=device: self._remove_device(item),
+        )
+        remove_btn.pack(side="right", padx=(0, 10))
+        if device.get("running"):
+            ctk.CTkLabel(
+                row,
+                text=i18n.t("devices.running"),
+                text_color=ui.text_color("success", self.appearance),
+                font=_font("mono", 8, "bold"),
+            ).pack(side="right", padx=(0, 8))
+
+    def _remove_device(self, device):
+        name = str(device.get("name") or "").strip() or i18n.t("devices.current")
+        if not tk_messagebox.askyesno(
+            i18n.t("devices.title"), i18n.t("devices.remove_confirm", name=name)
+        ):
+            return
+        device_id = device.get("id")
+        if device_id is None:
+            return
+
+        def worker():
+            try:
+                ok = remove_device(
+                    self.supabase,
+                    self.username,
+                    self.license_key,
+                    candidate_hwids()[0],
+                    device_id,
+                )
+            except Exception as exc:
+                config.emit(f"[!] Device removal failed: {exc}")
+                ok = False
+            schedule_ui(self, self._device_removed, ok)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _device_removed(self, ok):
+        try:
+            self._devices_status.configure(
+                text=i18n.t("devices.removed" if ok else "devices.remove_failed")
+            )
+        except (tk.TclError, AttributeError):
+            pass
+        if ok:
+            self._load_devices()
 
     def on_channel_change(self, display):
         channel = "beta" if display == self._tr("prefs.channel.beta") else "stable"
@@ -6543,6 +6882,23 @@ class GlobalExamDashboard(ctk.CTk):
             config.emit(message)
         self.on_close()
 
+    def _stop_for_too_many(self, message):
+        """Stop the app when two other computers already run this licence."""
+        self._licence_invalid = True
+        setter = getattr(self, "_set_live_progress_state", None)
+        if callable(setter):
+            setter(progress.STATE_LICENCE_INVALID)
+        self.exit_code = keepalive.EXIT_LICENCE_INVALID
+        try:
+            tk_messagebox.showinfo(i18n.t("devices.title"), message)
+        except tk.TclError:
+            pass
+        try:
+            self.append_log(message)
+        except Exception:
+            config.emit(message)
+        self.on_close()
+
     def _start_heartbeat(self):
         def ping():
             while not self.bot.shutdown_requested:
@@ -6571,6 +6927,17 @@ class GlobalExamDashboard(ctk.CTk):
                         except Exception:
                             pass
                         self.set_badge("NET", "ok", "ONLINE")
+                    elif status in ("too_many_running", "device_not_registered"):
+                        if status == "too_many_running":
+                            message = i18n.t("auth.too_many_running")
+                        else:
+                            message = i18n.t(
+                                "auth.device_not_registered",
+                                code=candidate_hwids()[0],
+                            )
+                        config.emit(message)
+                        schedule_ui(self, self._stop_for_too_many, message)
+                        return
                     elif status in ("invalid", "blocked", "expired", "pending", "refused"):
                         try:
                             preflight.clear_licence_cache()

@@ -12,6 +12,8 @@ This release adds automatic recovery for changed pages, one-file support reports
 
 **Owner action before using plans and discount codes:** run `supabase/migrations/20261215170000_plans_and_discount_codes.sql` in the Supabase SQL editor after the existing licence-lock migration. Existing sign-in remains usable until then, but the new plan and code features need this SQL.
 
+**Owner action before using device slots:** run `supabase/migrations/20261215190000_device_slots_and_approval_codes.sql` after that one. It gives each licence 3 device slots, adds the one-time approval codes and the Mes appareils view, and limits the app to 2 running computers.
+
 **Install on macOS:** download `Global-Exam-Bot-3.7.0-macOS.dmg` below, open it, drag `Global Exam Bot.app` to Applications, then open the app. **Install on Windows:** download `Global-Exam-Bot-3.7.0-windows-x64.zip` below, extract it to a writable folder, then run `Global Exam Bot.exe`.
 
 **Updating from 3.6.0.** Click **Updates** in the app, or restart the app and let it check. On macOS you can also run `/Applications/Global Exam Bot.app/Contents/MacOS/Global Exam Bot --update` after the release appears. macOS 11 or newer is required.
