@@ -129,7 +129,9 @@ def test_install_windows_deletes_a_damaged_download(tmp_path, monkeypatch):
     )
     with pytest.raises(launcher.InstallError):
         launcher.install_windows()
-    assert not (tmp_path / (launcher.APP_NAME + "-" + launcher.FALLBACK_VERSION + ".zip")).exists()
+    assert not (
+        tmp_path / (launcher.DOWNLOAD_PREFIX + "-" + launcher.FALLBACK_VERSION + ".zip")
+    ).exists()
 
 
 def test_macos_target_dir_falls_back_to_the_home_folder(monkeypatch, tmp_path):
@@ -364,7 +366,7 @@ def test_install_windows_uses_the_release_manifest(tmp_path, monkeypatch):
     }
     exe, installed = launcher.install_windows(release=release)
     assert seen["url"] == release["windows_url"]
-    assert Path(seen["destination"]).name == "OrbitAutoPilot-9.9.9.zip"
+    assert Path(seen["destination"]).name == "Global-Exam-Bot-9.9.9.zip"
     assert installed is True
     assert Path(exe).is_file()
 
@@ -382,4 +384,6 @@ def test_install_windows_reports_the_three_stages(tmp_path, monkeypatch):
     assert stages == ["download", "check", "install"]
     assert installed is True
     assert Path(exe).is_file()
-    assert not (tmp_path / (launcher.APP_NAME + "-" + launcher.FALLBACK_VERSION + ".zip")).exists()
+    assert not (
+        tmp_path / (launcher.DOWNLOAD_PREFIX + "-" + launcher.FALLBACK_VERSION + ".zip")
+    ).exists()

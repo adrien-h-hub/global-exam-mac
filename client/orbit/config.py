@@ -12,6 +12,15 @@ import sys
 import tempfile
 
 APP_NAME = "OrbitAutoPilot"
+# Public file names. The owner finds his downloads by the product name, so the
+# release assets and the bundle/exe inside them say "Global Exam Bot". The
+# internal identity (data folders, logs, keychain, window title) stays APP_NAME.
+DISPLAY_NAME = "Global Exam Bot"
+APP_BUNDLE_NAME = "Global Exam Bot"
+APP_EXE_NAME = "Global Exam Bot.exe"
+# Installs made before the rename keep working and keep updating in place.
+LEGACY_APP_BUNDLE_NAME = "OrbitAutoPilot"
+LEGACY_APP_EXE_NAME = "OrbitAutoPilot.exe"
 BUNDLE_IDENTIFIER = "com.orbitautopilot.app"
 PLATFORM_SYSTEM = platform.system()
 IS_MAC = PLATFORM_SYSTEM == "Darwin"

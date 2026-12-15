@@ -30,9 +30,14 @@ import zipfile
 VERSION = "3.5.1"
 APP_VERSION = "3.7.0"
 FALLBACK_VERSION = "3.5.9"
+# The install folder and the app identity stay OrbitAutoPilot; the files the
+# owner downloads and runs say "Global Exam Bot".
 APP_NAME = "OrbitAutoPilot"
-EXE_NAME = "OrbitAutoPilot.exe"
-MAC_APP_NAME = "OrbitAutoPilot.app"
+EXE_NAME = "Global Exam Bot.exe"
+MAC_APP_NAME = "Global Exam Bot.app"
+LEGACY_EXE_NAME = "OrbitAutoPilot.exe"
+LEGACY_MAC_APP_NAME = "OrbitAutoPilot.app"
+DOWNLOAD_PREFIX = "Global-Exam-Bot"
 REPO = "adrien-h-hub/global-exam-mac"
 # The launcher reads the newest release manifest, so it keeps installing the
 # current app after a release. The launcher itself has its own release, so the
@@ -97,19 +102,19 @@ PALETTE = {
 
 STRINGS = {
     "en": {
-        "title": "OrbitAutoPilot",
+        "title": "Global Exam Bot",
         "version": "Version " + VERSION,
         "platform_windows": "Windows",
         "platform_macos": "macOS",
-        "stage_download": "Downloading OrbitAutoPilot " + APP_VERSION,
-        "detail_download": "OrbitAutoPilot is not installed yet. It will install in your user folder.",
+        "stage_download": "Downloading Global Exam Bot " + APP_VERSION,
+        "detail_download": "Global Exam Bot is not installed yet. It will install in your user folder.",
         "stage_check": "Checking the download",
         "detail_check": "The SHA-256 digest must match the official build.",
-        "stage_install": "Installing OrbitAutoPilot " + APP_VERSION,
-        "detail_install": "Windows: writing OrbitAutoPilot.exe to your user folder.",
+        "stage_install": "Installing Global Exam Bot " + APP_VERSION,
+        "detail_install": "Windows: writing Global Exam Bot.exe to your user folder.",
         "stage_copy": "Copying the app to Applications",
-        "detail_copy": "macOS: OrbitAutoPilot.app is copied, then opened.",
-        "stage_start": "OrbitAutoPilot is starting",
+        "detail_copy": "macOS: Global Exam Bot.app is copied, then opened.",
+        "stage_start": "Global Exam Bot is starting",
         "detail_start": "The window closes by itself.",
         "stopped": "Stopped",
         "installed": "Installed",
@@ -120,27 +125,27 @@ STRINGS = {
         "footnote": "Official build · SHA-256 checked",
         "network": "The download failed. Check your connection, then try again.",
         "damaged": "The download is damaged. Try again.",
-        "no_exe": "The download has no OrbitAutoPilot.exe.",
+        "no_exe": "The download has no Global Exam Bot.exe.",
         "mount": "macOS could not open the disk image.",
-        "no_app": "The disk image has no OrbitAutoPilot.app.",
+        "no_app": "The disk image has no Global Exam Bot.app.",
         "copy": "macOS could not copy the app to Applications.",
         "start": "The app is installed but did not start. Open it from its folder.",
-        "old_macos": "OrbitAutoPilot needs macOS 11 Big Sur or newer. This Mac runs macOS {version}. The automated browser no longer supports older macOS versions.",
+        "old_macos": "Global Exam Bot needs macOS 11 Big Sur or newer. This Mac runs macOS {version}. The automated browser no longer supports older macOS versions.",
     },
     "fr": {
-        "title": "OrbitAutoPilot",
+        "title": "Global Exam Bot",
         "version": "Version " + VERSION,
         "platform_windows": "Windows",
         "platform_macos": "macOS",
-        "stage_download": "Téléchargement d’OrbitAutoPilot " + APP_VERSION,
-        "detail_download": "OrbitAutoPilot n’est pas encore installé. Il va s’installer dans votre dossier utilisateur.",
+        "stage_download": "Téléchargement de Global Exam Bot " + APP_VERSION,
+        "detail_download": "Global Exam Bot n’est pas encore installé. Il va s’installer dans votre dossier utilisateur.",
         "stage_check": "Vérification du téléchargement",
         "detail_check": "L’empreinte SHA-256 doit correspondre à la version officielle.",
-        "stage_install": "Installation d’OrbitAutoPilot " + APP_VERSION,
-        "detail_install": "Windows : écriture d’OrbitAutoPilot.exe dans votre dossier utilisateur.",
+        "stage_install": "Installation de Global Exam Bot " + APP_VERSION,
+        "detail_install": "Windows : écriture de Global Exam Bot.exe dans votre dossier utilisateur.",
         "stage_copy": "Copie de l’application dans Applications",
-        "detail_copy": "macOS : OrbitAutoPilot.app est copiée, puis ouverte.",
-        "stage_start": "OrbitAutoPilot démarre",
+        "detail_copy": "macOS : Global Exam Bot.app est copiée, puis ouverte.",
+        "stage_start": "Global Exam Bot démarre",
         "detail_start": "La fenêtre se ferme toute seule.",
         "stopped": "Arrêté",
         "installed": "Installé",
@@ -151,12 +156,12 @@ STRINGS = {
         "footnote": "Version officielle · SHA-256 vérifiée",
         "network": "Le téléchargement a échoué. Vérifiez la connexion, puis réessayez.",
         "damaged": "Le téléchargement est abîmé. Réessayez.",
-        "no_exe": "Le téléchargement ne contient pas OrbitAutoPilot.exe.",
+        "no_exe": "Le téléchargement ne contient pas Global Exam Bot.exe.",
         "mount": "macOS n’a pas pu ouvrir l’image disque.",
-        "no_app": "L’image disque ne contient pas OrbitAutoPilot.app.",
+        "no_app": "L’image disque ne contient pas Global Exam Bot.app.",
         "copy": "macOS n’a pas pu copier l’application dans Applications.",
         "start": "L’application est installée mais n’a pas démarré. Ouvrez-la depuis son dossier.",
-        "old_macos": "OrbitAutoPilot nécessite macOS 11 Big Sur ou plus récent. Ce Mac utilise macOS {version}. Le navigateur automatisé ne prend plus en charge les versions plus anciennes de macOS.",
+        "old_macos": "Global Exam Bot nécessite macOS 11 Big Sur ou plus récent. Ce Mac utilise macOS {version}. Le navigateur automatisé ne prend plus en charge les versions plus anciennes de macOS.",
     },
 }
 
@@ -326,22 +331,24 @@ def windows_exe(folder=None, isfile=os.path.isfile, getsize=os.path.getsize):
     if folder is None:
         folders.append(windows_install_dir())
     for candidate in folders:
-        path = os.path.join(candidate, EXE_NAME)
-        try:
-            if isfile(path) and getsize(path) > 1024:
-                return path
-        except OSError:
-            continue
+        for name in (EXE_NAME, LEGACY_EXE_NAME):
+            path = os.path.join(candidate, name)
+            try:
+                if isfile(path) and getsize(path) > 1024:
+                    return path
+            except OSError:
+                continue
     return None
 
 
 def macos_app_path(isdir=os.path.isdir):
-    for candidate in (
-        "/Applications/" + MAC_APP_NAME,
-        os.path.expanduser("~/Applications/" + MAC_APP_NAME),
-    ):
-        if isdir(candidate):
-            return candidate
+    for name in (MAC_APP_NAME, LEGACY_MAC_APP_NAME):
+        for candidate in (
+            "/Applications/" + name,
+            os.path.expanduser("~/Applications/" + name),
+        ):
+            if isdir(candidate):
+                return candidate
     return None
 
 
@@ -502,13 +509,14 @@ def download(url, destination, on_progress=None, opener=None):
     return destination
 
 
-def extract_exe(archive, folder, on_progress=None):
-    """Write ``OrbitAutoPilot.exe`` from the ZIP into ``folder``."""
-    target = os.path.join(folder, EXE_NAME)
+def extract_exe(archive, folder, on_progress=None, exe_name=EXE_NAME):
+    """Write the app exe from the ZIP into ``folder`` under ``exe_name``."""
+    target = os.path.join(folder, exe_name)
+    accepted = (EXE_NAME.lower(), LEGACY_EXE_NAME.lower())
     with zipfile.ZipFile(archive) as bundle:
         member = None
         for info in bundle.infolist():
-            if info.filename.lower().endswith(EXE_NAME.lower()):
+            if info.filename.lower().endswith(accepted):
                 member = info
                 break
         if member is None:
@@ -541,7 +549,7 @@ def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, r
     expected = str(release.get("windows_sha256") or ZIP_SHA256)
     target = folder or windows_install_dir()
     os.makedirs(target, exist_ok=True)
-    archive = os.path.join(target, APP_NAME + "-" + version + ".zip")
+    archive = os.path.join(target, DOWNLOAD_PREFIX + "-" + version + ".zip")
 
     if on_stage:
         on_stage("download")
@@ -561,7 +569,9 @@ def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, r
 
     if on_stage:
         on_stage("install")
-    exe = extract_exe(archive, target, report_range(on_progress, 86, 99))
+    # An install that still runs the old name keeps its own file name.
+    exe_name = os.path.basename(exe) if exe else EXE_NAME
+    exe = extract_exe(archive, target, report_range(on_progress, 86, 99), exe_name=exe_name)
     write_version_sidecar(exe, version)
     try:
         os.remove(archive)
@@ -574,7 +584,11 @@ def copy_app(mount, destination, on_progress=None, on_stage=None, popen=subproce
     """Copy the .app with ``ditto`` and swap it in only after the copy succeeds."""
     source = os.path.join(mount, MAC_APP_NAME)
     if not os.path.isdir(source):
-        raise InstallError(T["no_app"])
+        # An older image carries the old bundle name.
+        bundles = [name for name in os.listdir(mount) if name.endswith(".app")]
+        if not bundles:
+            raise InstallError(T["no_app"])
+        source = os.path.join(mount, bundles[0])
     if on_stage:
         on_stage("copy")
     os.makedirs(os.path.dirname(destination), exist_ok=True)
@@ -618,7 +632,7 @@ def install_macos(on_progress=None, on_stage=None, opener=None, target_dir=None,
     url = str(release.get("macos_url") or MAC_URL)
     expected = str(release.get("sha256") or MAC_SHA256)
     workroom = tempfile.mkdtemp(prefix="orbit-launcher-")
-    image = os.path.join(workroom, APP_NAME + "-" + version + ".dmg")
+    image = os.path.join(workroom, DOWNLOAD_PREFIX + "-" + version + ".dmg")
     mount = os.path.join(workroom, "dmg")
 
     if on_stage:
@@ -650,7 +664,9 @@ def install_macos(on_progress=None, on_stage=None, opener=None, target_dir=None,
         shutil.rmtree(workroom, ignore_errors=True)
         raise InstallError(T["mount"])
 
-    destination = os.path.join(target_dir or macos_target_dir(), MAC_APP_NAME)
+    # An install that still carries the old bundle name keeps it.
+    app_name = os.path.basename(app) if app else MAC_APP_NAME
+    destination = os.path.join(target_dir or macos_target_dir(), app_name)
     try:
         try:
             copy_app(mount, destination, on_progress, on_stage)
@@ -659,7 +675,7 @@ def install_macos(on_progress=None, on_stage=None, opener=None, target_dir=None,
             # Macs, MDM, a read-only disk image). A per-user copy always works.
             if target_dir is not None or not destination.startswith("/Applications/"):
                 raise
-            fallback = os.path.join(os.path.expanduser("~/Applications"), MAC_APP_NAME)
+            fallback = os.path.join(os.path.expanduser("~/Applications"), app_name)
             os.makedirs(os.path.dirname(fallback), exist_ok=True)
             copy_app(mount, fallback, on_progress, on_stage)
             destination = fallback

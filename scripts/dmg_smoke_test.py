@@ -4,13 +4,13 @@ Runs only on macOS (it uses the real hdiutil/ditto), so the release workflow can
 prove that the artifact it publishes actually installs:
 
 1. hash the DMG and refuse a tampered digest;
-2. mount the DMG with `hdiutil attach` and stage `OrbitAutoPilot.app` out of it;
+2. mount the DMG with `hdiutil attach` and stage the `.app` out of it;
 3. run the generated `apply-update.sh` helper against a simulated installed copy
    in a temporary folder, exactly as a real update would replace it;
 4. confirm the replaced bundle is the new one and its Info.plist version matches
    `client/VERSION`.
 
-    python scripts/dmg_smoke_test.py dist/OrbitAutoPilot-3.4.8-universal2.dmg
+    python scripts/dmg_smoke_test.py dist/Global-Exam-Bot-3.4.8-macOS.dmg
 """
 
 import os
@@ -56,7 +56,7 @@ def make_installed_app(base, version="0.0.0"):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if len(argv) != 1:
-        print("usage: dmg_smoke_test.py <OrbitAutoPilot.dmg>", file=sys.stderr)
+        print("usage: dmg_smoke_test.py <Global-Exam-Bot.dmg>", file=sys.stderr)
         return 2
     dmg = os.path.abspath(argv[0])
     if not os.path.isfile(dmg):
@@ -73,7 +73,7 @@ def main(argv=None):
         manifest = launcher.parse_manifest(
             {
                 "version": "9.9.9",
-                "macos_url": "https://example.invalid/OrbitAutoPilot.dmg",
+                "macos_url": "https://example.invalid/Global-Exam-Bot.dmg",
                 "sha256": digest,
             }
         )

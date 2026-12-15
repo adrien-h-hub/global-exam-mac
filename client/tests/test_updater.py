@@ -1,6 +1,7 @@
 import hashlib
 import os
 import stat
+import zipfile
 
 import pytest
 
@@ -287,7 +288,26 @@ def test_install_dir_candidates_include_the_user_folder():
 
 
 def test_installed_app_path_uses_the_bundle_name():
-    assert launcher.installed_app_path("/Applications") == "/Applications/OrbitAutoPilot.app"
+    assert launcher.installed_app_path("/Applications") == "/Applications/Global Exam Bot.app"
+
+
+def test_installed_app_path_keeps_an_old_named_install(tmp_path):
+    (tmp_path / "OrbitAutoPilot.app").mkdir()
+    assert launcher.installed_app_path(str(tmp_path)) == str(tmp_path / "OrbitAutoPilot.app")
+
+
+def test_installed_app_path_prefers_the_new_bundle_name(tmp_path):
+    (tmp_path / "OrbitAutoPilot.app").mkdir()
+    (tmp_path / "Global Exam Bot.app").mkdir()
+    assert launcher.installed_app_path(str(tmp_path)) == str(tmp_path / "Global Exam Bot.app")
+
+
+def test_stage_archive_finds_the_new_windows_exe(tmp_path):
+    archive = tmp_path / "Global-Exam-Bot-3.7.0-windows-x64.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("Global Exam Bot.exe", "binary")
+    staged = launcher.stage_archive(str(archive), str(tmp_path / "stage"), is_windows=True)
+    assert staged.endswith("Global Exam Bot.exe")
 
 
 def test_run_refuses_an_older_release(monkeypatch):

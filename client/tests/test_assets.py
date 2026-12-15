@@ -152,13 +152,24 @@ def test_workflow_builds_and_publishes_the_windows_zip_for_the_updater():
     body = read(WORKFLOW)
     assert "Build Windows exe" in body
     assert "python scripts/build_windows.py" in body
-    assert "Compress-Archive -Path dist/OrbitAutoPilot.exe" in body
-    assert "OrbitAutoPilot-$version-windows-x64.zip" in body
+    assert 'Compress-Archive -Path "dist/Global Exam Bot.exe"' in body
+    assert "Global-Exam-Bot-$version-windows-x64.zip" in body
     assert '"windows_url"' in body
     assert '"windows_sha256"' in body
     assert 'name: windows-exe' in body
     assert '"$WINDOWS_ZIP"' in body or "$WINDOWS_ZIP" in body
     assert "python scripts/verify_windows_helper.py" in body
+
+
+def test_workflow_publishes_the_global_exam_bot_file_names():
+    body = read(WORKFLOW)
+    assert "--name \"Global Exam Bot\"" in body
+    assert "Global-Exam-Bot-${VERSION}-macOS.dmg" in body
+    assert "Global-Exam-Bot-$version-windows-x64.zip" in body
+    assert "Global Exam Bot.app" in body
+    assert "manifest.json" in body
+    # The old names stay accepted by the updater, not by the build.
+    assert "OrbitAutoPilot-${VERSION}" not in body
 
 
 def test_workflow_releases_matching_tags_and_new_versions_on_main():
@@ -253,8 +264,8 @@ def test_set_bundle_version_stamps_native_retina_metadata(tmp_path):
     info = set_bundle_version(str(bundle), "3.4.8")
     assert info["NSHighResolutionCapable"] is True
     assert info["NSRequiresAquaSystemAppearance"] is False
-    assert info["CFBundleDisplayName"] == "OrbitAutoPilot"
-    assert info["CFBundleName"] == "OrbitAutoPilot"
+    assert info["CFBundleDisplayName"] == "Global Exam Bot"
+    assert info["CFBundleName"] == "Global Exam Bot"
     assert info["LSApplicationCategoryType"] == "public.app-category.education"
     # An explicit, stronger identity/min-OS is preserved rather than downgraded.
     assert info["CFBundleIdentifier"] == "com.custom.build"

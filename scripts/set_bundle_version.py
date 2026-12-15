@@ -7,7 +7,7 @@ minimum macOS version and the bundle identity so Finder and Gatekeeper show a
 complete application. Run it before signing: changing Info.plist invalidates a
 signature.
 
-    python scripts/set_bundle_version.py dist/OrbitAutoPilot.app 3.4.8
+    python scripts/set_bundle_version.py "dist/Global Exam Bot.app" 3.4.8
 """
 
 import os
@@ -15,7 +15,9 @@ import plistlib
 import re
 import sys
 
-APP_NAME = "OrbitAutoPilot"
+# The name Finder shows. The bundle identifier stays the original one so
+# Gatekeeper, the keychain and existing installs keep their identity.
+APP_NAME = "Global Exam Bot"
 BUNDLE_IDENTIFIER = "com.orbitautopilot.app"
 MINIMUM_MACOS = "11.0"
 
@@ -68,7 +70,7 @@ def set_bundle_version(app_path, version):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if len(argv) != 2:
-        print("usage: set_bundle_version.py <OrbitAutoPilot.app> <version>", file=sys.stderr)
+        print("usage: set_bundle_version.py <app bundle> <version>", file=sys.stderr)
         return 2
     app_path, version = argv
     try:

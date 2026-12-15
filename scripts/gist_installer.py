@@ -1,4 +1,4 @@
-"""Install or update OrbitAutoPilot on Windows and macOS.
+"""Install or update Global Exam Bot on Windows and macOS.
 
 The script reads the release manifest, downloads the build for this computer,
 checks its SHA-256 digest, replaces the old install and starts the app.
@@ -22,8 +22,12 @@ MANIFEST_URLS = (
     "https://gist.githubusercontent.com/adrien-h-hub/c0333051233f4eb61308631ab2efce0c/raw/manifest.json",
     "https://github.com/adrien-h-hub/global-exam-mac/releases/latest/download/manifest.json",
 )
-EXE = "OrbitAutoPilot.exe"
-APP_NAME = "OrbitAutoPilot.app"
+EXE = "Global Exam Bot.exe"
+APP_NAME = "Global Exam Bot.app"
+# Installs made before the rename keep working.
+LEGACY_EXE = "OrbitAutoPilot.exe"
+LEGACY_APP_NAME = "OrbitAutoPilot.app"
+DOWNLOAD_PREFIX = "Global-Exam-Bot"
 USER_AGENT = "OrbitAutoPilotInstaller/2"
 
 
@@ -36,7 +40,7 @@ def fail(text):
         try:
             import ctypes
 
-            ctypes.windll.user32.MessageBoxW(None, text, "OrbitAutoPilot", 0x10)
+            ctypes.windll.user32.MessageBoxW(None, text, "Global Exam Bot", 0x10)
         except Exception:
             pass
 
@@ -127,12 +131,13 @@ def windows_exe(here):
         os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "OrbitAutoPilot"
     )
     for folder in (here, install_dir):
-        candidate = os.path.join(folder, EXE)
-        try:
-            if os.path.isfile(candidate) and os.path.getsize(candidate) > 1024:
-                return candidate
-        except OSError:
-            continue
+        for name in (EXE, LEGACY_EXE):
+            candidate = os.path.join(folder, name)
+            try:
+                if os.path.isfile(candidate) and os.path.getsize(candidate) > 1024:
+                    return candidate
+            except OSError:
+                continue
     return os.path.join(install_dir, EXE)
 
 
@@ -158,7 +163,7 @@ def _replace_with_retry(source, target, attempts=30):
             last_error = error
             time.sleep(1)
     raise RuntimeError(
-        "Close OrbitAutoPilot and run the installer again: " + str(last_error)
+        "Close Global Exam Bot and run the installer again: " + str(last_error)
     )
 
 
@@ -170,24 +175,25 @@ def install_windows(manifest, here, opener=urllib.request.urlopen):
     destination_dir = os.path.dirname(exe)
     os.makedirs(destination_dir, exist_ok=True)
     workroom = tempfile.mkdtemp(prefix="orbit-install-")
-    archive = os.path.join(workroom, "OrbitAutoPilot-" + version + ".zip")
+    archive = os.path.join(workroom, DOWNLOAD_PREFIX + "-" + version + ".zip")
     new_exe = exe + ".new"
     try:
-        print("Downloading OrbitAutoPilot " + version + " ...", flush=True)
+        print("Downloading Global Exam Bot " + version + " ...", flush=True)
         download(url, archive, opener)
         if sha256_of(archive) != expected:
             raise RuntimeError("The download is damaged. Try again.")
+        accepted = (EXE.lower(), LEGACY_EXE.lower())
         with zipfile.ZipFile(archive) as bundle:
             for name in bundle.namelist():
-                if name.lower().endswith(EXE.lower()):
+                if name.lower().endswith(accepted):
                     with bundle.open(name) as source, open(new_exe, "wb") as target:
                         shutil.copyfileobj(source, target)
                     break
             else:
-                raise RuntimeError("The download has no OrbitAutoPilot.exe.")
+                raise RuntimeError("The download has no Global Exam Bot.exe.")
         _replace_with_retry(new_exe, exe)
         _write_windows_version(exe, version)
-        print("OrbitAutoPilot " + version + " is installed.", flush=True)
+        print("Global Exam Bot " + version + " is installed.", flush=True)
     finally:
         shutil.rmtree(workroom, ignore_errors=True)
         try:
@@ -211,12 +217,13 @@ def macos_installed_version(app_path):
 
 
 def macos_app_path():
-    for candidate in (
-        "/Applications/" + APP_NAME,
-        os.path.expanduser("~/Applications/" + APP_NAME),
-    ):
-        if os.path.isdir(candidate):
-            return candidate
+    for name in (APP_NAME, LEGACY_APP_NAME):
+        for candidate in (
+            "/Applications/" + name,
+            os.path.expanduser("~/Applications/" + name),
+        ):
+            if os.path.isdir(candidate):
+                return candidate
     return None
 
 
@@ -250,12 +257,12 @@ def install_macos(manifest, opener=urllib.request.urlopen):
         return existing, False
 
     workroom = tempfile.mkdtemp(prefix="orbit-install-")
-    image = os.path.join(workroom, "OrbitAutoPilot-" + version + ".dmg")
+    image = os.path.join(workroom, DOWNLOAD_PREFIX + "-" + version + ".dmg")
     mount = os.path.join(workroom, "mounted")
     os.makedirs(mount, exist_ok=True)
     attached = False
     try:
-        print("Downloading OrbitAutoPilot " + version + " ...", flush=True)
+        print("Downloading Global Exam Bot " + version + " ...", flush=True)
         download(url, image, opener)
         if sha256_of(image) != expected:
             raise RuntimeError("The download is damaged. Try again.")
@@ -279,23 +286,28 @@ def install_macos(manifest, opener=urllib.request.urlopen):
         attached = True
         source = os.path.join(mount, APP_NAME)
         if not os.path.isdir(source):
-            raise RuntimeError("The disk image has no OrbitAutoPilot.app.")
+            # An older image carries the old bundle name.
+            bundles = [name for name in os.listdir(mount) if name.endswith(".app")]
+            if not bundles:
+                raise RuntimeError("The disk image has no Global Exam Bot.app.")
+            source = os.path.join(mount, bundles[0])
+        app_name = os.path.basename(existing) if existing else APP_NAME
         target_dir = (
             "/Applications"
             if os.access("/Applications", os.W_OK)
             else os.path.expanduser("~/Applications")
         )
-        target = os.path.join(target_dir, APP_NAME)
+        target = os.path.join(target_dir, app_name)
         try:
             _macos_copy(source, target)
         except Exception:
             if target_dir != "/Applications":
                 raise RuntimeError(
-                    "macOS could not copy the app. Close OrbitAutoPilot and try again."
+                    "macOS could not copy the app. Close Global Exam Bot and try again."
                 )
-            target = os.path.join(os.path.expanduser("~/Applications"), APP_NAME)
+            target = os.path.join(os.path.expanduser("~/Applications"), app_name)
             _macos_copy(source, target)
-        print("OrbitAutoPilot " + version + " is installed.", flush=True)
+        print("Global Exam Bot " + version + " is installed.", flush=True)
         return target, True
     finally:
         if attached:
@@ -326,7 +338,7 @@ def main():
     else:
         path, changed = install_macos(manifest)
     if not changed:
-        print("OrbitAutoPilot is already up to date.", flush=True)
+        print("Global Exam Bot is already up to date.", flush=True)
     start_app(path, system)
     return path
 

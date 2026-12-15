@@ -10,10 +10,10 @@ The updater (`client/launcher.py`) and the release workflow
 ```json
 {
   "version": "3.7.0",
-  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.0/OrbitAutoPilot-3.7.0-universal2.dmg",
+  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.0/Global-Exam-Bot-3.7.0-macOS.dmg",
   "sha256": "<64 hex characters>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.0/OrbitAutoPilot-3.7.0-windows-x64.zip",
+  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.0/Global-Exam-Bot-3.7.0-windows-x64.zip",
   "windows_sha256": "<64 hex characters>",
   "min_windows": "10",
   "signed": false,
@@ -21,7 +21,7 @@ The updater (`client/launcher.py`) and the release workflow
   "notes": "optional, free text",
   "beta": {
     "version": "3.7.0-beta.1",
-    "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.0-beta.1/OrbitAutoPilot-3.7.0-beta.1-universal2.dmg",
+    "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.0-beta.1/Global-Exam-Bot-3.7.0-beta.1-macOS.dmg",
     "sha256": "<64 hex characters>",
     "notes": "optional beta notes"
   }
@@ -34,7 +34,7 @@ Rules:
 - `macos_url` is the macOS artifact URL (a `.dmg`, or a `.zip` for older
   clients). It must be `https://`.
 - `windows_url` is the Windows artifact URL (a `.zip` containing
-  `OrbitAutoPilot.exe`). It must be `https://`. A release needs at least one of
+  `Global Exam Bot.exe`). It must be `https://`. A release needs at least one of
   `macos_url` or `windows_url`.
 - `sha256` is the digest of the macOS artifact. `windows_sha256` is the digest of
   the Windows artifact; if it is absent the shared `sha256` is used. The updater
@@ -60,12 +60,12 @@ macOS keeps the release manifest.
 
 | File | Purpose |
 | --- | --- |
-| `OrbitAutoPilot-<version>-universal2.dmg` | Primary macOS download (`macos_url`) |
-| `OrbitAutoPilot-<version>-universal2.zip` | Fallback archive for older clients |
-| `OrbitAutoPilot-<version>-windows-x64.zip` | Windows download (`windows_url`) |
+| `Global-Exam-Bot-<version>-macOS.dmg` | Primary macOS download (`macos_url`) |
+| `Global-Exam-Bot-<version>-macOS.zip` | Fallback archive for older clients |
+| `Global-Exam-Bot-<version>-windows-x64.zip` | Windows download (`windows_url`) |
 | `manifest.json` | Version, both artifact URLs and their SHA-256 digests |
 
-`OrbitAutoPilot.app` inside the DMG is a `universal2` bundle (arm64 + x86_64),
+`Global Exam Bot.app` inside the DMG is a `universal2` bundle (arm64 + x86_64),
 built from the two per-architecture PyInstaller bundles and merged with `lipo`.
 
 ## Update flow
@@ -94,7 +94,7 @@ exists, it publishes nothing and leaves the current assets in place.
 On Windows the flow is the same until staging: the ZIP is extracted with
 `zipfile`, then a detached PowerShell helper (`apply-update.ps1`) waits for the
 parent PID, waits for the one-file bootloader to release the exe file, copies
-`OrbitAutoPilot.exe` to `OrbitAutoPilot.exe.previous`, retries the copy, starts
+`Global Exam Bot.exe` to `Global Exam Bot.exe.previous`, retries the copy, starts
 the new exe and removes the temporary directory. If the copy still fails, it
 starts the current exe again. The exe must live in a writable folder, not in
 `Program Files` or inside the ZIP.
@@ -105,8 +105,8 @@ that is still running, after the process exits.
 
 ## Rollback
 
-`OrbitAutoPilot.app.previous` is kept beside the installed bundle on macOS.
-On Windows the saved file is `OrbitAutoPilot.exe.previous`. The dashboard menu
+`Global Exam Bot.app.previous` is kept beside the installed bundle on macOS.
+On Windows the saved file is `Global Exam Bot.exe.previous`. The dashboard menu
 item **Roll Back to Previous Version** writes a detached helper that waits for
 the app and the file lock, restores the saved copy and relaunches it. A rollback
 needs no network and no manifest.
@@ -118,13 +118,13 @@ Four layers check a build, from cheapest to most realistic:
 | Command | What it proves |
 | --- | --- |
 | `python -m pytest client/tests -q` | Unit tests plus `client/tests/test_macos_e2e_simulation.py`, which runs the real client code against executable `ioreg`/`security`/`hdiutil`/`ditto` shims, a TLS manifest server and a full update cycle. Windows-specific branches are covered by platform-parameterized tests. |
-| `<app>/Contents/MacOS/OrbitAutoPilot --self-test` (macOS) or `dist\OrbitAutoPilot.exe --self-test` (Windows) | The bundle imports its dependencies and can read its bundled secrets. |
+| `<app>/Contents/MacOS/Global Exam Bot --self-test` (macOS) or `dist\Global Exam Bot.exe --self-test` (Windows) | The bundle imports its dependencies and can read its bundled secrets. |
 | `python scripts/verify_windows_helper.py` (Windows) | Locks a temporary exe, runs the generated PowerShell helper, and checks the swap plus rollback on a real Windows file system. |
-| `<app>/Contents/MacOS/OrbitAutoPilot --smoke-test [--smoke-report <path>]` | Real machine checks: platform UUID, Keychain session round trip, Chromium cache, Tk, `Info.plist` version and icon, updater contract. Exits non-zero when a check fails. |
+| `<app>/Contents/MacOS/Global Exam Bot --smoke-test [--smoke-report <path>]` | Real machine checks: platform UUID, Keychain session round trip, Chromium cache, Tk, `Info.plist` version and icon, updater contract. Exits non-zero when a check fails. |
 
 The workflow's `windows` job builds the one-file exe, runs `--self-test` and
 `--diagnostics`, exercises the update helper, and uploads
-`OrbitAutoPilot-<version>-windows-x64.zip`. The universal job adds its digest to
+`Global-Exam-Bot-<version>-windows-x64.zip`. The universal job adds its digest to
 `manifest.json`, and the release job publishes the ZIP with the DMG. If the
 `WINDOWS_GIST_ID` and `WINDOWS_GIST_TOKEN` secrets exist, the release job also
 refreshes the Gist manifest that Windows users can select in Preferences.

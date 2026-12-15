@@ -48,9 +48,9 @@ This guide is interactive: open the collapsible blocks, follow the decision tree
 <a id="quick-start"></a>
 ## Quick start
 
-1. Open the [latest release](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) and download `OrbitAutoPilot-3.7.0-universal2.dmg` (macOS) or `OrbitAutoPilot-3.7.0-windows-x64.zip` (Windows).
-2. macOS: open the DMG and drag **OrbitAutoPilot** to **Applications**.
-   Windows: unzip the file in a folder you can write to, then run `OrbitAutoPilot.exe`.
+1. Open the [latest release](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) and download `Global-Exam-Bot-3.7.0-macOS.dmg` (macOS) or `Global-Exam-Bot-3.7.0-windows-x64.zip` (Windows).
+2. macOS: open the DMG and drag **Global Exam Bot** to **Applications**.
+   Windows: unzip the file in a folder you can write to, then run `Global Exam Bot.exe`.
 3. Open the app. If macOS blocks it, right-click the app and choose **Open**. If Windows SmartScreen appears, click **More info** then **Run anyway**.
 4. Sign in with your app username, app password and licence key.
 5. In the browser window, log in to GlobalExam manually and open your first activity.
@@ -69,7 +69,7 @@ That is the full happy path. The sections below explain each step, the safety ch
 | **Presets** | **Quick 5**, **Focus 10** and **Marathon 25** set the activity count, minutes and accuracy in one click. |
 | **Exact-slide resume** | The saved batch now includes the last question and part, so a relaunch can fast-forward to the right slide. |
 | **Selector health** | The engine checks the GlobalExam page anchors and writes the result to the log and the support bundle. |
-| **Automatic updates and rollback** | After sign-in the app installs a newer GitHub release by itself and restarts when no batch is running. Choose Stable or Beta in **Preferences**. The previous app bundle is kept as `OrbitAutoPilot.app.previous`; **Roll Back to Previous Version** restores it. |
+| **Automatic updates and rollback** | After sign-in the app installs a newer GitHub release by itself and restarts when no batch is running. Choose Stable or Beta in **Preferences**. The previous app bundle is kept as `Global Exam Bot.app.previous`; **Roll Back to Previous Version** restores it. |
 | **Notifications** | Optional desktop notifications for a finished batch, a stopped engine and a ready update. macOS uses `osascript`; Windows uses a native toast. |
 | **Accessibility** | Controls have descriptive labels and keyboard focus, including the icon buttons; ⌘R starts or resumes, and ⇧⌘P pauses. **Reduce motion** turns off the progress animation. |
 
@@ -113,13 +113,13 @@ Download these two files:
 
 | File | Why |
 | --- | --- |
-| `OrbitAutoPilot-3.7.0-universal2.dmg` | The application. One DMG runs on Apple silicon and Intel. |
+| `Global-Exam-Bot-3.7.0-macOS.dmg` | The application. One DMG runs on Apple silicon and Intel. |
 | `manifest.json` | The version, download URL and SHA-256 digest used by the updater and by the optional check below. |
 
 The direct download link is:
 
 ```text
-https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.0/OrbitAutoPilot-3.7.0-universal2.dmg
+https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.0/Global-Exam-Bot-3.7.0-macOS.dmg
 ```
 
 <details>
@@ -135,7 +135,7 @@ import json
 import pathlib
 
 manifest = json.loads(pathlib.Path("manifest.json").read_text(encoding="utf-8"))
-dmg = pathlib.Path(f"OrbitAutoPilot-{manifest['version']}-universal2.dmg")
+dmg = pathlib.Path(f"Global-Exam-Bot-{manifest['version']}-macOS.dmg")
 digest = hashlib.sha256()
 with dmg.open("rb") as handle:
     for chunk in iter(lambda: handle.read(1 << 20), b""):
@@ -155,10 +155,10 @@ If the result is `MISMATCH`, delete the DMG and download it again. Do not open i
 ### Step 2 — Install the application
 
 ```bash
-open ~/Downloads/OrbitAutoPilot-3.7.0-universal2.dmg
+open ~/Downloads/Global-Exam-Bot-3.7.0-macOS.dmg
 ```
 
-Drag **OrbitAutoPilot** onto the **Applications** shortcut in the DMG window.
+Drag **Global Exam Bot** onto the **Applications** shortcut in the DMG window.
 
 You can also copy it with Finder. Do not run the app from the DMG. Updates replace the installed copy in `/Applications` or, when that folder is not writable, in `~/Applications`.
 
@@ -166,16 +166,16 @@ You can also copy it with Finder. Do not run the app from the DMG. Updates repla
 
 The public build is not signed with an Apple Developer ID unless the maintainer configured the five `APPLE_*` secrets. macOS may show one of these messages:
 
-- “Apple could not verify OrbitAutoPilot is free of malware.”
-- “OrbitAutoPilot cannot be opened because the developer cannot be verified.”
+- “Apple could not verify Global Exam Bot is free of malware.”
+- “Global Exam Bot cannot be opened because the developer cannot be verified.”
 
 Use this sequence:
 
 1. Open **Applications** in Finder.
-2. Right-click **OrbitAutoPilot** and choose **Open**.
+2. Right-click **Global Exam Bot** and choose **Open**.
 3. Click **Open** again in the dialog.
 
-If macOS still blocks it, open **System Settings → Privacy & Security**, scroll to the security message for OrbitAutoPilot and click **Open Anyway**.
+If macOS still blocks it, open **System Settings → Privacy & Security**, scroll to the security message for Global Exam Bot and click **Open Anyway**.
 
 Do not disable Gatekeeper for the whole Mac. Do not use a downloaded copy from an unknown mirror. Verify the SHA-256 digest above if you are not sure.
 
@@ -198,28 +198,28 @@ See [CONTRACTS.md](CONTRACTS.md) and [.github/workflows/build-releases.yml](.git
 
 ### Windows installation
 
-1. Download `OrbitAutoPilot-3.7.0-windows-x64.zip` from the release page.
+1. Download `Global-Exam-Bot-3.7.0-windows-x64.zip` from the release page.
 2. Right-click the ZIP and choose **Extract All**. Do not run the exe from inside the ZIP.
-3. Keep the extracted `OrbitAutoPilot.exe` in a folder you can write to, for example `%LOCALAPPDATA%\OrbitAutoPilot`. Do not put it in `Program Files`; the updater must replace the exe.
-4. Run `OrbitAutoPilot.exe`. If SmartScreen appears, click **More info** then **Run anyway**.
+3. Keep the extracted `Global Exam Bot.exe` in a folder you can write to, for example `%LOCALAPPDATA%\OrbitAutoPilot`. Do not put it in `Program Files`; the updater must replace the exe.
+4. Run `Global Exam Bot.exe`. If SmartScreen appears, click **More info** then **Run anyway**.
 5. Sign in, log in to GlobalExam manually, then click **Start batch**.
 
-The Windows build is unsigned. The updater keeps the previous exe as `OrbitAutoPilot.exe.previous`, and **Updates → Roll Back to Previous Version** restores it.
+The Windows build is unsigned. The updater keeps the previous exe as `Global Exam Bot.exe.previous`, and **Updates → Roll Back to Previous Version** restores it.
 
 ### Step 4 — Keep the app up to date
 
-After you sign in, the app checks the newest GitHub release on its own. When a newer version is published on GitHub, the app downloads it over HTTPS, checks the SHA-256 digest, replaces the installed app and restarts. If a batch is running, the restart waits until the batch ends. The dashboard shows the download progress and the first release note in the log. You can click **Updates** in the toolbar to check again. The release workflow publishes a new version when you raise `client/VERSION` and push to `main` (or push a matching `v<version>` tag) and all tests and smoke checks pass. Builds that include this behaviour update themselves; an older build needs this update installed once. On Windows, the helper waits for the one-file exe and its bootloader to release the file, keeps a rollback copy and starts the new exe. On macOS, the helper keeps `OrbitAutoPilot.app.previous`, replaces the bundle and clears the quarantine flag before it reopens the app.
+After you sign in, the app checks the newest GitHub release on its own. When a newer version is published on GitHub, the app downloads it over HTTPS, checks the SHA-256 digest, replaces the installed app and restarts. If a batch is running, the restart waits until the batch ends. The dashboard shows the download progress and the first release note in the log. You can click **Updates** in the toolbar to check again. The release workflow publishes a new version when you raise `client/VERSION` and push to `main` (or push a matching `v<version>` tag) and all tests and smoke checks pass. Builds that include this behaviour update themselves; an older build needs this update installed once. On Windows, the helper waits for the one-file exe and its bootloader to release the file, keeps a rollback copy and starts the new exe. On macOS, the helper keeps `Global Exam Bot.app.previous`, replaces the bundle and clears the quarantine flag before it reopens the app.
 
 You can also run the check without opening the window:
 
 ```bash
-/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --check-update
+/Applications/Global Exam Bot.app/Contents/MacOS/Global Exam Bot --check-update
 ```
 
 On Windows:
 
 ```bat
-OrbitAutoPilot.exe --check-update
+Global Exam Bot.exe --check-update
 ```
 
 <p align="right"><a href="#contents">Back to contents</a></p>
@@ -334,10 +334,10 @@ The manifest contains:
 ```json
 {
   "version": "3.7.0",
-  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.0/OrbitAutoPilot-3.7.0-universal2.dmg",
+  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.0/Global-Exam-Bot-3.7.0-macOS.dmg",
   "sha256": "<64 hex characters>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.0/OrbitAutoPilot-3.7.0-windows-x64.zip",
+  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.0/Global-Exam-Bot-3.7.0-windows-x64.zip",
   "windows_sha256": "<64 hex characters>",
   "min_windows": "10",
   "signed": false,
@@ -348,7 +348,7 @@ The manifest contains:
 
 An optional `beta` object with the same fields publishes a prerelease. **Preferences** lets you choose the Stable or Beta channel; Beta falls back to Stable when the manifest has no beta entry.
 
-The updater refuses a manifest without HTTPS, a valid version or a 64-character SHA-256 digest. It downloads the artifact for this platform (DMG on macOS, ZIP on Windows), verifies the digest, extracts it and starts a detached helper. The helper keeps the current bundle as `OrbitAutoPilot.app.previous`, replaces the installed bundle, clears the quarantine attribute on the new copy and relaunches it. If the new version has a problem, **Roll Back to Previous Version** restores the saved copy without a download.
+The updater refuses a manifest without HTTPS, a valid version or a 64-character SHA-256 digest. It downloads the artifact for this platform (DMG on macOS, ZIP on Windows), verifies the digest, extracts it and starts a detached helper. The helper keeps the current bundle as `Global Exam Bot.app.previous`, replaces the installed bundle, clears the quarantine attribute on the new copy and relaunches it. If the new version has a problem, **Roll Back to Previous Version** restores the saved copy without a download.
 
 If the update fails, the installed app stays usable. Read the log or export a support bundle.
 
@@ -409,7 +409,7 @@ Open **Setup** in the dashboard, or **OrbitAutoPilot → Run Setup Check…** in
 Each fixable row has a **Repair** button: install Chromium, clear stale browser locks, or open the data folder. The log records the result. From Terminal, the same report is available as JSON:
 
 ```bash
-"/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot" --health-check
+"/Applications/Global Exam Bot.app/Contents/MacOS/Global Exam Bot" --health-check
 ```
 
 </details>
@@ -527,7 +527,7 @@ If the app cannot write its data folder, it may use `~/Library/Preferences/Orbit
 - Run the diagnostic check:
 
 ```bash
-/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --check-update
+/Applications/Global Exam Bot.app/Contents/MacOS/Global Exam Bot --check-update
 ```
 
 If the manifest is newer but the download fails, download the DMG from the release page and verify its SHA-256 manually.
@@ -551,9 +551,9 @@ If the manifest is newer but the download fails, download the DMG from the relea
 Use the app menu or these commands:
 
 ```bash
-/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --version
-/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --diagnostics
-/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --export-support-bundle ~/Desktop
+/Applications/Global Exam Bot.app/Contents/MacOS/Global Exam Bot --version
+/Applications/Global Exam Bot.app/Contents/MacOS/Global Exam Bot --diagnostics
+/Applications/Global Exam Bot.app/Contents/MacOS/Global Exam Bot --export-support-bundle ~/Desktop
 ```
 
 For a source run, replace the long path with `python main.py`.
@@ -610,7 +610,7 @@ The app does not upload your settings, batch state, browser profile or log. A su
 ## Uninstall
 
 1. Quit OrbitAutoPilot.
-2. macOS: drag `/Applications/OrbitAutoPilot.app` to the Trash. Windows: delete `OrbitAutoPilot.exe` and `OrbitAutoPilot.exe.previous`.
+2. macOS: drag `/Applications/Global Exam Bot.app` to the Trash. Windows: delete `Global Exam Bot.exe` and `Global Exam Bot.exe.previous`.
 
 The app, settings and saved progress are separate. To remove all local data, run:
 
@@ -721,7 +721,7 @@ The macOS build must run on macOS because it uses Tk, Keychain, `lipo`, `hdiutil
 ```bash
 python -m pip install "pyinstaller>=6.10,<7"
 python -m PyInstaller --noconfirm --clean --windowed \
-  --name "OrbitAutoPilot" \
+  --name "Global Exam Bot" \
   --osx-bundle-identifier "com.orbitautopilot.app" \
   --icon "assets/OrbitAutoPilot.icns" \
   --add-data "ge_secrets.json:." \
@@ -730,8 +730,8 @@ python -m PyInstaller --noconfirm --clean --windowed \
   --collect-data playwright \
   --collect-submodules playwright \
   main.py
-python scripts/set_bundle_version.py "dist/OrbitAutoPilot.app" "$(cat client/VERSION)"
-"dist/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot" --self-test
+python scripts/set_bundle_version.py "dist/Global Exam Bot.app" "$(cat client/VERSION)"
+"dist/Global Exam Bot.app/Contents/MacOS/Global Exam Bot" --self-test
 ```
 
 This local bundle has only the architecture of the Mac that built it.
@@ -740,8 +740,8 @@ This local bundle has only the architecture of the Mac that built it.
 
 ```bash
 scripts/make_dmg.sh \
-  "dist/OrbitAutoPilot.app" \
-  "dist/OrbitAutoPilot-$(cat client/VERSION)-$(uname -m).dmg"
+  "dist/Global Exam Bot.app" \
+  "dist/Global-Exam-Bot-$(cat client/VERSION)-$(uname -m).dmg"
 ```
 
 ### Official universal2 release
@@ -761,10 +761,10 @@ On Windows, with Python 3.11 and the runtime requirements installed:
 ```powershell
 pip install "pyinstaller>=6.10,<7"
 python scripts/build_windows.py
-.\dist\OrbitAutoPilot.exe --self-test
+.\dist\Global Exam Bot.exe --self-test
 ```
 
-The script generates `build/OrbitAutoPilot.ico` from `assets/icon_1024.png`, bundles `ge_secrets.json` and Playwright, and writes `dist/OrbitAutoPilot.exe`. The GitHub workflow builds the exe on a real Windows runner, runs `--self-test` and uploads `OrbitAutoPilot-<version>-windows-x64.zip` with the release. The manifest gets `windows_url` and `windows_sha256`.
+The script generates `build/Global-Exam-Bot.ico` from `assets/icon_1024.png`, bundles `ge_secrets.json` and Playwright, and writes `dist/Global Exam Bot.exe`. The GitHub workflow builds the exe on a real Windows runner, runs `--self-test` and uploads `Global-Exam-Bot-<version>-windows-x64.zip` with the release. The manifest gets `windows_url` and `windows_sha256`.
 
 The release contract is documented in [CONTRACTS.md](CONTRACTS.md). The version source of truth is `client/VERSION`. The release notes come from [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
@@ -877,7 +877,7 @@ Branches separate work in progress. They do not replace modules. The application
 
 It works on macOS 11+ and Windows 10/11 x64. Linux is not a supported install target; the tests run there, but no Linux package is published.
 
-On Windows, use the ZIP release and keep the exe in a writable folder. Windows uses an encrypted session file instead of Keychain. The Windows updater keeps `OrbitAutoPilot.exe.previous` for rollback. Windows users can set their own manifest in **Preferences → Update source** (for example a GitHub Gist).
+On Windows, use the ZIP release and keep the exe in a writable folder. Windows uses an encrypted session file instead of Keychain. The Windows updater keeps `Global Exam Bot.exe.previous` for rollback. Windows users can set their own manifest in **Preferences → Update source** (for example a GitHub Gist).
 
 </details>
 

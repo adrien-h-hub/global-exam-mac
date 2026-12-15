@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/launcher_logo.png" width="112" alt="OrbitAutoPilot launcher logo">
+  <img src="assets/launcher_logo.png" width="112" alt="Global Exam Bot setup logo">
 </p>
 
-<h1 align="center">OrbitAutoPilot Launcher</h1>
+<h1 align="center">Global Exam Bot Setup</h1>
 
 <p align="center">
-  <strong>A small starter that installs and opens the newest OrbitAutoPilot release on Windows and macOS.</strong><br>
+  <strong>A small starter that installs and opens the newest Global Exam Bot release on Windows and macOS.</strong><br>
   If the app is missing, the launcher downloads the official build, checks its SHA-256 and starts it.
 </p>
 
@@ -40,14 +40,14 @@ The launcher is optional. You can always download the app directly from the rele
 
 You double-click the launcher. An installer window opens with the logo, the version and a progress bar. There is no terminal window and no text to read. The window follows the light or dark mode of your system.
 
-1. Looks for `OrbitAutoPilot.exe` next to the launcher and in `%LOCALAPPDATA%\OrbitAutoPilot`.
+1. Looks for `Global Exam Bot.exe` next to the launcher and in `%LOCALAPPDATA%\OrbitAutoPilot`.
 2. If the app is there, it starts the app. Nothing is downloaded.
 3. If the app is missing, it reads the newest release manifest and downloads the current official app from this repository's release page.
 4. It compares the SHA-256 digest of the download with the value in the release manifest.
-5. If the digest matches, it extracts `OrbitAutoPilot.exe` and starts it.
+5. If the digest matches, it extracts `Global Exam Bot.exe` and starts it.
 6. If the digest does not match, it deletes the download and shows an error. It does not start anything.
 
-On macOS the launcher opens `/Applications/OrbitAutoPilot.app`. When that app is missing, it downloads the DMG and opens it so you can install the app.
+On macOS the launcher opens `/Applications/Global Exam Bot.app`. When that app is missing, it downloads the DMG and opens it so you can install the app.
 
 The launcher never asks for a password, a licence key or a GlobalExam account. It does not change the app settings.
 
@@ -63,8 +63,8 @@ https://github.com/adrien-h-hub/global-exam-mac/releases/tag/launcher-mac-window
 
 | File | Platform |
 | --- | --- |
-| `OrbitAutoPilotLauncher.exe` | Windows 10/11 x64 |
-| `OrbitAutoPilotLauncher-macos.zip` | macOS 11 or newer (Apple silicon and Intel) |
+| `Global-Exam-Bot-Setup-3.5.1.exe` | Windows 10/11 x64 |
+| `Global-Exam-Bot-Setup-3.5.1-macOS.zip` | macOS 11 or newer (Apple silicon and Intel) |
 
 Both files are built by GitHub Actions from `launcher.py` at the root of this repository.
 
@@ -72,11 +72,11 @@ Both files are built by GitHub Actions from `launcher.py` at the root of this re
 
 ## Windows
 
-1. Download `OrbitAutoPilotLauncher.exe`.
+1. Download `Global-Exam-Bot-Setup-3.5.1.exe`.
 2. Put it in a folder you can write to, for example `%LOCALAPPDATA%\OrbitAutoPilot`.
 3. Double-click the file.
 4. If Windows SmartScreen appears, click **More info**, then **Run anyway**. The file is not signed with a paid certificate.
-5. The installer window shows a progress bar and a percentage. Keep it open until the bar is full. OrbitAutoPilot then starts on its own.
+5. The installer window shows a progress bar and a percentage. Keep it open until the bar is full. Global Exam Bot then starts on its own.
 
 The first run downloads about 64 MB. Later runs start at once because the app is already on the computer.
 
@@ -86,14 +86,14 @@ The first run downloads about 64 MB. Later runs start at once because the app is
 The window opens by default. Add `--console` to get plain text output instead:
 
 ```bat
-OrbitAutoPilotLauncher.exe --console
+Global-Exam-Bot-Setup-3.5.1.exe --console
 ```
 
 ```text
-[...] Downloading OrbitAutoPilot 3.5.9
+[...] Downloading Global Exam Bot 3.5.9
 [ 42%] 26.9 MB / 64.0 MB
-[ 84%] OrbitAutoPilot-3.5.9.zip
-[...] Starting OrbitAutoPilot 3.5.9
+[ 84%] Global-Exam-Bot-3.5.9.zip
+[...] Starting Global Exam Bot 3.5.9
 ```
 
 An error appears in a message box and in the terminal.
@@ -106,11 +106,11 @@ An error appears in a message box and in the terminal.
 
 The launcher checks the macOS version before it downloads anything. macOS 11 Big Sur or newer is required: the automated Chromium browser cannot run on macOS 10.15 or older. On an older Mac the window explains the requirement and stops.
 
-1. Download `OrbitAutoPilotLauncher-macos.zip`.
-2. Unzip it. You get `OrbitAutoPilotLauncher.app`.
+1. Download `Global-Exam-Bot-Setup-3.5.1-macOS.zip`.
+2. Unzip it. You get `Global Exam Bot Setup.app`.
 3. Right-click the app and choose **Open**, then **Open** again. The build is not notarized.
-4. The launcher opens `/Applications/OrbitAutoPilot.app` when it exists.
-5. When the app is missing, the installer window downloads the DMG, copies `OrbitAutoPilot.app` to **Applications** and starts it. If **Applications** is not writable, it uses `~/Applications`.
+4. The launcher opens `/Applications/Global Exam Bot.app` when it exists.
+5. When the app is missing, the installer window downloads the DMG, copies `Global Exam Bot.app` to **Applications** and starts it. If **Applications** is not writable, it uses `~/Applications`.
 
 If macOS says the app cannot be checked, open **System Settings → Privacy & Security**, find the message for the launcher and click **Open Anyway**.
 
@@ -120,10 +120,10 @@ If macOS says the app cannot be checked, open **System Settings → Privacy & Se
 
 | Step | Windows | macOS |
 | --- | --- | --- |
-| Find the app | `OrbitAutoPilot.exe` next to the launcher or in `%LOCALAPPDATA%\OrbitAutoPilot` | `/Applications/OrbitAutoPilot.app` |
-| Download | `OrbitAutoPilot-3.5.9-windows-x64.zip` | `OrbitAutoPilot-3.5.9-universal2.dmg` |
+| Find the app | `Global Exam Bot.exe` next to the launcher or in `%LOCALAPPDATA%\OrbitAutoPilot` | `/Applications/Global Exam Bot.app` |
+| Download | `Global-Exam-Bot-<version>-windows-x64.zip` | `Global-Exam-Bot-<version>-macOS.dmg` |
 | Check | SHA-256 of the ZIP | SHA-256 of the DMG |
-| Start | `OrbitAutoPilot.exe` | `OrbitAutoPilot.app` copied to **Applications**, then opened |
+| Start | `Global Exam Bot.exe` | `Global Exam Bot.app` copied to **Applications**, then opened |
 
 The launcher checks the digest from the release manifest. Its pinned `ZIP_SHA256` value is only used when the manifest cannot be read.
 
@@ -132,8 +132,8 @@ The launcher checks the digest from the release manifest. Its pinned `ZIP_SHA256
 ## Where the files go
 
 ```text
-Windows: %LOCALAPPDATA%\OrbitAutoPilot\OrbitAutoPilot.exe
-macOS:   /Applications/OrbitAutoPilot.app
+Windows: %LOCALAPPDATA%\OrbitAutoPilot\Global Exam Bot.exe
+macOS:   /Applications/Global Exam Bot.app
 ```
 
 The launcher deletes the ZIP after it extracts the exe. The app keeps its own data in `%APPDATA%\OrbitAutoPilot` on Windows, as described in the main [README.md](README.md).
@@ -180,7 +180,7 @@ To build on your own computer:
 # Windows
 python -m pip install "pyinstaller>=6.10,<7"
 python -m PyInstaller --noconfirm --clean --onefile --windowed `
-  --name "OrbitAutoPilotLauncher" `
+  --name "Global Exam Bot Setup" `
   --icon "assets/launcher.ico" `
   --add-data "assets/launcher_logo.png;assets" `
   launcher.py
@@ -190,11 +190,11 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed `
 # macOS
 python3 -m pip install "pyinstaller>=6.10,<7"
 python3 -m PyInstaller --noconfirm --clean --windowed \
-  --name "OrbitAutoPilotLauncher" \
+  --name "Global Exam Bot Setup" \
   --icon "assets/OrbitAutoPilot.icns" \
   --add-data "assets/launcher_logo.png:assets" \
   launcher.py
-cd dist && zip -r OrbitAutoPilotLauncher-macos.zip OrbitAutoPilotLauncher.app
+cd dist && zip -r Global-Exam-Bot-Setup-3.5.1-macOS.zip "Global Exam Bot Setup.app"
 ```
 
 The window icon and the exe icon come from `assets/launcher_logo.png` and `assets/launcher.ico`. Run `python scripts/build_launcher_assets.py` to draw them again. The script needs Pillow.
@@ -227,7 +227,7 @@ The SHA-256 digest of the ZIP did not match. The launcher deleted the bad file a
 Start the launcher in console mode. The terminal then shows the error text.
 
 ```bat
-OrbitAutoPilotLauncher.exe --console
+Global-Exam-Bot-Setup-3.5.1.exe --console
 ```
 
 Common causes: no internet, a firewall that blocks `github.com`, or an antivirus that blocks a new exe.
@@ -238,7 +238,7 @@ Common causes: no internet, a firewall that blocks `github.com`, or an antivirus
 <summary><strong>The app does not start after the download</strong></summary>
 
 1. Open `%LOCALAPPDATA%\OrbitAutoPilot`.
-2. Check that `OrbitAutoPilot.exe` is there and larger than 1 KB.
+2. Check that `Global Exam Bot.exe` is there and larger than 1 KB.
 3. Double-click it. If SmartScreen appears, click **More info → Run anyway**.
 4. Delete the folder and run the launcher again to get a fresh copy.
 
@@ -247,7 +247,7 @@ Common causes: no internet, a firewall that blocks `github.com`, or an antivirus
 <details>
 <summary><strong>macOS says the launcher cannot be opened</strong></summary>
 
-Right-click `OrbitAutoPilotLauncher.app` and choose **Open**. If the message stays, open **System Settings → Privacy & Security → Open Anyway**.
+Right-click `Global Exam Bot Setup.app` and choose **Open**. If the message stays, open **System Settings → Privacy & Security → Open Anyway**.
 
 </details>
 

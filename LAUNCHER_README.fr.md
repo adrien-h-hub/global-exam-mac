@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/launcher_logo.png" width="112" alt="Logo du lanceur OrbitAutoPilot">
+  <img src="assets/launcher_logo.png" width="112" alt="Logo du programme d’installation Global Exam Bot">
 </p>
 
-<h1 align="center">Lanceur OrbitAutoPilot</h1>
+<h1 align="center">Global Exam Bot Setup</h1>
 
 <p align="center">
-  <strong>Un petit lanceur qui installe et ouvre la dernière version d’OrbitAutoPilot sous Windows et macOS.</strong><br>
+  <strong>Un petit lanceur qui installe et ouvre la dernière version de Global Exam Bot sous Windows et macOS.</strong><br>
   Si l’application manque, le lanceur télécharge la version officielle, vérifie son empreinte SHA-256 puis la démarre.
 </p>
 
@@ -41,14 +41,14 @@ Le lanceur est facultatif. Vous pouvez toujours télécharger l’application di
 
 Vous double-cliquez sur le lanceur. Une fenêtre d’installation s’ouvre avec le logo, la version et une barre de progression. Il n’y a ni fenêtre de terminal ni texte à lire. La fenêtre suit le mode clair ou sombre de votre système.
 
-1. Il cherche `OrbitAutoPilot.exe` à côté du lanceur et dans `%LOCALAPPDATA%\OrbitAutoPilot`.
+1. Il cherche `Global Exam Bot.exe` à côté du lanceur et dans `%LOCALAPPDATA%\OrbitAutoPilot`.
 2. Si l’application est présente, il la démarre. Rien n’est téléchargé.
 3. Si l’application manque, il lit le manifeste de la dernière version et télécharge l’application officielle actuelle depuis la page des versions de ce dépôt.
 4. Il compare l’empreinte SHA-256 du téléchargement avec la valeur du manifeste de version.
-5. Si l’empreinte correspond, il extrait `OrbitAutoPilot.exe` et le démarre.
+5. Si l’empreinte correspond, il extrait `Global Exam Bot.exe` et le démarre.
 6. Si l’empreinte ne correspond pas, il supprime le téléchargement et affiche une erreur. Il ne démarre rien.
 
-Sous macOS, le lanceur ouvre `/Applications/OrbitAutoPilot.app`. Si cette application manque, il télécharge le DMG et l’ouvre pour que vous puissiez installer l’application.
+Sous macOS, le lanceur ouvre `/Applications/Global Exam Bot.app`. Si cette application manque, il télécharge le DMG et l’ouvre pour que vous puissiez installer l’application.
 
 Le lanceur ne demande jamais de mot de passe, de clé de licence ni de compte GlobalExam. Il ne modifie pas les réglages de l’application.
 
@@ -65,8 +65,8 @@ https://github.com/adrien-h-hub/global-exam-mac/releases/tag/launcher-mac-window
 
 | Fichier | Plateforme |
 | --- | --- |
-| `OrbitAutoPilotLauncher.exe` | Windows 10/11 x64 |
-| `OrbitAutoPilotLauncher-macos.zip` | macOS 11 ou plus récent (Apple silicon et Intel) |
+| `Global-Exam-Bot-Setup-3.5.1.exe` | Windows 10/11 x64 |
+| `Global-Exam-Bot-Setup-3.5.1-macOS.zip` | macOS 11 ou plus récent (Apple silicon et Intel) |
 
 Les deux fichiers sont compilés par GitHub Actions à partir de `launcher.py`, à la racine de ce dépôt.
 
@@ -75,11 +75,11 @@ Les deux fichiers sont compilés par GitHub Actions à partir de `launcher.py`, 
 <a id="windows"></a>
 ## Windows
 
-1. Téléchargez `OrbitAutoPilotLauncher.exe`.
+1. Téléchargez `Global-Exam-Bot-Setup-3.5.1.exe`.
 2. Placez-le dans un dossier accessible en écriture, par exemple `%LOCALAPPDATA%\OrbitAutoPilot`.
 3. Double-cliquez sur le fichier.
 4. Si SmartScreen apparaît, cliquez sur **Informations complémentaires**, puis **Exécuter quand même**. Le fichier n’est pas signé avec un certificat payant.
-5. La fenêtre d’installation affiche une barre de progression et un pourcentage. Gardez-la ouverte jusqu’à ce que la barre soit pleine. OrbitAutoPilot démarre ensuite tout seul.
+5. La fenêtre d’installation affiche une barre de progression et un pourcentage. Gardez-la ouverte jusqu’à ce que la barre soit pleine. Global Exam Bot démarre ensuite tout seul.
 
 Le premier lancement télécharge environ 64 Mo. Les lancements suivants démarrent tout de suite, car l’application est déjà sur l’ordinateur.
 
@@ -89,14 +89,14 @@ Le premier lancement télécharge environ 64 Mo. Les lancements suivants démarr
 La fenêtre s’ouvre par défaut. Ajoutez `--console` pour obtenir un affichage texte à la place :
 
 ```bat
-OrbitAutoPilotLauncher.exe --console
+Global-Exam-Bot-Setup-3.5.1.exe --console
 ```
 
 ```text
-[...] Téléchargement d’OrbitAutoPilot 3.5.9
+[...] Téléchargement de Global Exam Bot 3.5.9
 [ 42%] 26.9 MB / 64.0 MB
-[ 84%] OrbitAutoPilot-3.5.9.zip
-[...] Démarrage d’OrbitAutoPilot 3.5.9
+[ 84%] Global-Exam-Bot-3.5.9.zip
+[...] Démarrage de Global Exam Bot 3.5.9
 ```
 
 Une erreur apparaît dans une boîte de dialogue et dans le terminal.
@@ -110,11 +110,11 @@ Une erreur apparaît dans une boîte de dialogue et dans le terminal.
 
 Le lanceur vérifie la version de macOS avant tout téléchargement. macOS 11 Big Sur ou plus récent est requis : le navigateur Chromium automatisé ne peut pas fonctionner sous macOS 10.15 ou plus ancien. Sur un Mac plus ancien, la fenêtre explique la condition et s’arrête.
 
-1. Téléchargez `OrbitAutoPilotLauncher-macos.zip`.
-2. Décompressez-le. Vous obtenez `OrbitAutoPilotLauncher.app`.
+1. Téléchargez `Global-Exam-Bot-Setup-3.5.1-macOS.zip`.
+2. Décompressez-le. Vous obtenez `Global Exam Bot Setup.app`.
 3. Faites un clic droit sur l’application, choisissez **Ouvrir**, puis **Ouvrir** de nouveau. La version n’est pas notariée.
-4. Le lanceur ouvre `/Applications/OrbitAutoPilot.app` quand elle existe.
-5. Si l’application manque, la fenêtre d’installation télécharge le DMG, copie `OrbitAutoPilot.app` dans **Applications** puis la démarre. Si **Applications** n’est pas accessible en écriture, elle utilise `~/Applications`.
+4. Le lanceur ouvre `/Applications/Global Exam Bot.app` quand elle existe.
+5. Si l’application manque, la fenêtre d’installation télécharge le DMG, copie `Global Exam Bot.app` dans **Applications** puis la démarre. Si **Applications** n’est pas accessible en écriture, elle utilise `~/Applications`.
 
 Si macOS indique que l’application ne peut pas être vérifiée, ouvrez **Réglages Système → Confidentialité et sécurité**, trouvez le message concernant le lanceur et cliquez sur **Ouvrir quand même**.
 
@@ -125,10 +125,10 @@ Si macOS indique que l’application ne peut pas être vérifiée, ouvrez **Rég
 
 | Étape | Windows | macOS |
 | --- | --- | --- |
-| Trouver l’application | `OrbitAutoPilot.exe` à côté du lanceur ou dans `%LOCALAPPDATA%\OrbitAutoPilot` | `/Applications/OrbitAutoPilot.app` |
-| Télécharger | `OrbitAutoPilot-3.5.9-windows-x64.zip` | `OrbitAutoPilot-3.5.9-universal2.dmg` |
+| Trouver l’application | `Global Exam Bot.exe` à côté du lanceur ou dans `%LOCALAPPDATA%\OrbitAutoPilot` | `/Applications/Global Exam Bot.app` |
+| Télécharger | `Global-Exam-Bot-<version>-windows-x64.zip` | `Global-Exam-Bot-<version>-macOS.dmg` |
 | Vérifier | Empreinte SHA-256 du ZIP | Empreinte SHA-256 du DMG |
-| Démarrer | `OrbitAutoPilot.exe` | `OrbitAutoPilot.app` copiée dans **Applications**, puis ouverte |
+| Démarrer | `Global Exam Bot.exe` | `Global Exam Bot.app` copiée dans **Applications**, puis ouverte |
 
 Le lanceur vérifie l’empreinte indiquée dans le manifeste de version. Sa valeur de secours `ZIP_SHA256` ne sert que si le manifeste ne peut pas être lu.
 
@@ -138,8 +138,8 @@ Le lanceur vérifie l’empreinte indiquée dans le manifeste de version. Sa val
 ## Où vont les fichiers
 
 ```text
-Windows : %LOCALAPPDATA%\OrbitAutoPilot\OrbitAutoPilot.exe
-macOS   : /Applications/OrbitAutoPilot.app
+Windows : %LOCALAPPDATA%\OrbitAutoPilot\Global Exam Bot.exe
+macOS   : /Applications/Global Exam Bot.app
 ```
 
 Le lanceur supprime le ZIP après avoir extrait l’exe. L’application garde ses propres données dans `%APPDATA%\OrbitAutoPilot` sous Windows, comme décrit dans le [README.fr.md](README.fr.md) principal.
@@ -188,7 +188,7 @@ Pour compiler sur votre ordinateur :
 # Windows
 python -m pip install "pyinstaller>=6.10,<7"
 python -m PyInstaller --noconfirm --clean --onefile --windowed `
-  --name "OrbitAutoPilotLauncher" `
+  --name "Global Exam Bot Setup" `
   --icon "assets/launcher.ico" `
   --add-data "assets/launcher_logo.png;assets" `
   launcher.py
@@ -198,11 +198,11 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed `
 # macOS
 python3 -m pip install "pyinstaller>=6.10,<7"
 python3 -m PyInstaller --noconfirm --clean --windowed \
-  --name "OrbitAutoPilotLauncher" \
+  --name "Global Exam Bot Setup" \
   --icon "assets/OrbitAutoPilot.icns" \
   --add-data "assets/launcher_logo.png:assets" \
   launcher.py
-cd dist && zip -r OrbitAutoPilotLauncher-macos.zip OrbitAutoPilotLauncher.app
+cd dist && zip -r Global-Exam-Bot-Setup-3.5.1-macOS.zip "Global Exam Bot Setup.app"
 ```
 
 L’icône de la fenêtre et celle de l’exe viennent de `assets/launcher_logo.png` et `assets/launcher.ico`. Lancez `python scripts/build_launcher_assets.py` pour les redessiner. Ce script a besoin de Pillow.
@@ -236,7 +236,7 @@ L’empreinte SHA-256 du ZIP ne correspond pas. Le lanceur a supprimé le fichie
 Ouvrez un terminal dans le dossier du lanceur et démarrez-le en mode console. Le terminal affiche alors le message d’erreur.
 
 ```bat
-OrbitAutoPilotLauncher.exe --console
+Global-Exam-Bot-Setup-3.5.1.exe --console
 ```
 
 Causes fréquentes : pas d’internet, un pare-feu qui bloque `github.com`, ou un antivirus qui bloque un nouvel exe.
@@ -247,7 +247,7 @@ Causes fréquentes : pas d’internet, un pare-feu qui bloque `github.com`, ou u
 <summary><strong>L’application ne démarre pas après le téléchargement</strong></summary>
 
 1. Ouvrez `%LOCALAPPDATA%\OrbitAutoPilot`.
-2. Vérifiez que `OrbitAutoPilot.exe` est présent et fait plus de 1 Ko.
+2. Vérifiez que `Global Exam Bot.exe` est présent et fait plus de 1 Ko.
 3. Double-cliquez dessus. Si SmartScreen apparaît, cliquez sur **Informations complémentaires → Exécuter quand même**.
 4. Supprimez le dossier et relancez le lanceur pour obtenir une copie neuve.
 
@@ -256,7 +256,7 @@ Causes fréquentes : pas d’internet, un pare-feu qui bloque `github.com`, ou u
 <details>
 <summary><strong>macOS refuse d’ouvrir le lanceur</strong></summary>
 
-Faites un clic droit sur `OrbitAutoPilotLauncher.app` et choisissez **Ouvrir**. Si le message reste, ouvrez **Réglages Système → Confidentialité et sécurité → Ouvrir quand même**.
+Faites un clic droit sur `Global Exam Bot Setup.app` et choisissez **Ouvrir**. Si le message reste, ouvrez **Réglages Système → Confidentialité et sécurité → Ouvrir quand même**.
 
 </details>
 

@@ -12,11 +12,11 @@ This release adds automatic recovery for changed pages, one-file support reports
 
 **Owner action before using plans and discount codes:** run `supabase/migrations/20261215170000_plans_and_discount_codes.sql` in the Supabase SQL editor after the existing licence-lock migration. Existing sign-in remains usable until then, but the new plan and code features need this SQL.
 
-**Install on macOS:** download `OrbitAutoPilot-3.7.0-universal2.dmg` below, open it, drag `OrbitAutoPilot.app` to Applications, then open the app. **Install on Windows:** download `OrbitAutoPilot-3.7.0-windows-x64.zip` below, extract it to a writable folder, then run `OrbitAutoPilot.exe`.
+**Install on macOS:** download `Global-Exam-Bot-3.7.0-macOS.dmg` below, open it, drag `Global Exam Bot.app` to Applications, then open the app. **Install on Windows:** download `Global-Exam-Bot-3.7.0-windows-x64.zip` below, extract it to a writable folder, then run `Global Exam Bot.exe`.
 
-**Updating from 3.6.0.** Click **Updates** in the app, or restart the app and let it check. On macOS you can also run `/Applications/OrbitAutoPilot.app/Contents/MacOS/OrbitAutoPilot --update` after the release appears. macOS 11 or newer is required.
+**Updating from 3.6.0.** Click **Updates** in the app, or restart the app and let it check. On macOS you can also run `/Applications/Global Exam Bot.app/Contents/MacOS/Global Exam Bot --update` after the release appears. macOS 11 or newer is required.
 
-**macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `OrbitAutoPilot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
+**macOS first launch.** This build is not notarized by Apple. If macOS blocks the app, right-click `Global Exam Bot.app` and choose **Open**, or allow it in **System Settings → Privacy & Security**.
 
 ## 3.6.0
 

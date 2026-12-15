@@ -36,16 +36,22 @@ jobs:
       - name: Build launcher exe
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed
-          --name "OrbitAutoPilotLauncher"
+          --name "Global Exam Bot Setup"
           --icon "assets/launcher.ico"
           --add-data "assets/launcher_logo.png;assets"
           launcher.py
+
+      - name: Name the setup file
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path launcher.py -Pattern '^VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          Move-Item "dist/Global Exam Bot Setup.exe" "dist/Global-Exam-Bot-Setup-$version.exe"
 
       - name: Upload launcher exe
         uses: actions/upload-artifact@v4
         with:
           name: launcher-windows
-          path: dist/OrbitAutoPilotLauncher.exe
+          path: dist/Global-Exam-Bot-Setup-*.exe
           if-no-files-found: error
 
   build-macos:
@@ -80,7 +86,7 @@ jobs:
         run: >
           python -m PyInstaller --noconfirm --clean --windowed
           --osx-bundle-identifier "com.orbitautopilot.launcher"
-          --name "OrbitAutoPilotLauncher"
+          --name "Global Exam Bot Setup"
           --icon "assets/OrbitAutoPilot.icns"
           --add-data "assets/launcher_logo.png:assets"
           launcher.py
@@ -89,13 +95,13 @@ jobs:
         run: |
           set -euo pipefail
           ditto -c -k --sequesterRsrc --keepParent \
-            "dist/OrbitAutoPilotLauncher.app" "OrbitAutoPilotLauncher-${{ matrix.arch }}.zip"
+            "dist/Global Exam Bot Setup.app" "Global-Exam-Bot-Setup-${{ matrix.arch }}.zip"
 
       - name: Upload the single-architecture app
         uses: actions/upload-artifact@v4
         with:
           name: launcher-macos-${{ matrix.arch }}
-          path: OrbitAutoPilotLauncher-${{ matrix.arch }}.zip
+          path: Global-Exam-Bot-Setup-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   package-macos:
@@ -112,29 +118,29 @@ jobs:
           path: artifacts
 
       # upload-artifact strips a lone .app folder down to its contents. Zip the
-      # bundle so the download keeps OrbitAutoPilotLauncher.app intact.
+      # bundle so the download keeps Global Exam Bot Setup.app intact.
       - name: Extract both architectures
         run: |
           set -euo pipefail
-          ditto -x -k "artifacts/launcher-macos-arm64/OrbitAutoPilotLauncher-arm64.zip" work-arm64
-          ditto -x -k "artifacts/launcher-macos-x86_64/OrbitAutoPilotLauncher-x86_64.zip" work-x86_64
-          test -d "work-arm64/OrbitAutoPilotLauncher.app"
-          test -d "work-x86_64/OrbitAutoPilotLauncher.app"
+          ditto -x -k "artifacts/launcher-macos-arm64/Global-Exam-Bot-Setup-arm64.zip" work-arm64
+          ditto -x -k "artifacts/launcher-macos-x86_64/Global-Exam-Bot-Setup-x86_64.zip" work-x86_64
+          test -d "work-arm64/Global Exam Bot Setup.app"
+          test -d "work-x86_64/Global Exam Bot Setup.app"
 
       - name: Merge arm64 and x86_64 into universal2
         run: |
           set -euo pipefail
           scripts/merge_universal2.sh \
-            "work-arm64/OrbitAutoPilotLauncher.app" \
-            "work-x86_64/OrbitAutoPilotLauncher.app" \
-            "dist/OrbitAutoPilotLauncher.app"
+            "work-arm64/Global Exam Bot Setup.app" \
+            "work-x86_64/Global Exam Bot Setup.app" \
+            "dist/Global Exam Bot Setup.app"
 
       - name: Stamp, sign and verify the launcher bundle
         run: |
           set -euo pipefail
-          python scripts/set_bundle_version.py "dist/OrbitAutoPilotLauncher.app" "$(cat client/VERSION)"
-          scripts/sign_app.sh "dist/OrbitAutoPilotLauncher.app" "-" "assets/entitlements.plist"
-          archs="$(lipo -archs "dist/OrbitAutoPilotLauncher.app/Contents/MacOS/OrbitAutoPilotLauncher")"
+          python scripts/set_bundle_version.py "dist/Global Exam Bot Setup.app" "$(cat client/VERSION)"
+          scripts/sign_app.sh "dist/Global Exam Bot Setup.app" "-" "assets/entitlements.plist"
+          archs="$(lipo -archs "dist/Global Exam Bot Setup.app/Contents/MacOS/Global Exam Bot Setup")"
           echo "launcher archs: $archs"
           case " $archs " in
             *" arm64 "*) ;;
@@ -144,20 +150,21 @@ jobs:
             *" x86_64 "*) ;;
             *) echo "::error::the launcher has no x86_64 slice"; exit 1 ;;
           esac
-          lipo -archs "dist/OrbitAutoPilotLauncher.app/Contents/Frameworks/Python.framework/Versions/3.11/Python" || true
+          lipo -archs "dist/Global Exam Bot Setup.app/Contents/Frameworks/Python.framework/Versions/3.11/Python" || true
 
       - name: Zip the app bundle
         run: |
           set -euo pipefail
+          VERSION="$(python3 -c 'import pathlib, re; print(re.search(r"^VERSION = \"([^\"]+)\"", pathlib.Path("launcher.py").read_text(encoding="utf-8"), re.M).group(1))')"
           # zip -r follows the framework symlinks and invalidates the signature.
           ditto -c -k --sequesterRsrc --keepParent \
-            "dist/OrbitAutoPilotLauncher.app" "dist/OrbitAutoPilotLauncher-macos.zip"
+            "dist/Global Exam Bot Setup.app" "dist/Global-Exam-Bot-Setup-$VERSION-macOS.zip"
 
       - name: Upload the universal2 app
         uses: actions/upload-artifact@v4
         with:
           name: launcher-macos
-          path: dist/OrbitAutoPilotLauncher-macos.zip
+          path: dist/Global-Exam-Bot-Setup-*-macOS.zip
           if-no-files-found: error
 
   attach:
@@ -180,12 +187,12 @@ jobs:
           tag="${RELEASE_TAG:-launcher-mac-windows-v3.5}"
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" \
-              --title "Launcher macOS + Windows" \
+              --title "Global Exam Bot Setup (macOS + Windows)" \
               --latest=false \
-              --notes "Download OrbitAutoPilotLauncher.exe (Windows) or OrbitAutoPilotLauncher-macos.zip (macOS, Apple silicon and Intel). Source: launcher.py in this repository."
+              --notes "Download Global-Exam-Bot-Setup-<version>.exe (Windows) or Global-Exam-Bot-Setup-<version>-macOS.zip (macOS, Apple silicon and Intel). Source: launcher.py in this repository."
           fi
           gh release upload "$tag" \
-            artifacts/launcher-windows/OrbitAutoPilotLauncher.exe \
-            artifacts/launcher-macos/OrbitAutoPilotLauncher-macos.zip \
+            artifacts/launcher-windows/Global-Exam-Bot-Setup-*.exe \
+            artifacts/launcher-macos/Global-Exam-Bot-Setup-*-macOS.zip \
             --clobber
           gh release view "$tag" --json assets --jq '.assets[].name'

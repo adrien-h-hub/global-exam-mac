@@ -4,7 +4,7 @@ Run this script on Windows, from any directory:
 
     python scripts/build_windows.py
 
-It writes ``dist/OrbitAutoPilot.exe`` and a matching ``.ico`` generated from the
+It writes ``dist/Global Exam Bot.exe`` and a matching ``.ico`` generated from the
 same PNG that the macOS build uses. The exe is unsigned; Windows SmartScreen can
 show a warning until the release is signed with an Authenticode certificate.
 """
@@ -17,7 +17,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ICON_PNG = ROOT / "assets" / "icon_1024.png"
-ICON_ICO = ROOT / "build" / "OrbitAutoPilot.ico"
+ICON_ICO = ROOT / "build" / "Global-Exam-Bot.ico"
+EXE_NAME = "Global Exam Bot.exe"
 
 
 def make_icon(destination=ICON_ICO):
@@ -54,7 +55,7 @@ def build(clean=True, icon=True, extra_args=None):
         "--onefile",
         "--windowed",
         "--name",
-        "OrbitAutoPilot",
+        "Global Exam Bot",
         "--add-data",
         f"ge_secrets.json{os.pathsep}.",
         "--add-data",
@@ -74,9 +75,9 @@ def build(clean=True, icon=True, extra_args=None):
     command.append("main.py")
     print(" ".join(command))
     subprocess.run(command, cwd=ROOT, check=True)
-    exe = ROOT / "dist" / "OrbitAutoPilot.exe"
+    exe = ROOT / "dist" / EXE_NAME
     if not exe.is_file():
-        raise SystemExit("PyInstaller did not write dist/OrbitAutoPilot.exe")
+        raise SystemExit(f"PyInstaller did not write dist/{EXE_NAME}")
     print(f"built={exe} version={version}")
     return exe
 

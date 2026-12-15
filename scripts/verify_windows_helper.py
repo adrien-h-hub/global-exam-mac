@@ -1,6 +1,6 @@
 """Exercise the real Windows update helper against temporary files.
 
-Windows CI only: hold an exclusive lock on a temp ``OrbitAutoPilot.exe``, start
+Windows CI only: hold an exclusive lock on a temp app exe, start
 the generated PowerShell helper, release the lock, then check the swap and the
 rollback. This covers the one-file bootloader file lock that unit tests cannot.
 """
@@ -74,9 +74,9 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="orbit-helper-") as temporary:
         root = Path(temporary)
-        target = root / "OrbitAutoPilot.exe"
+        target = root / launcher.APP_EXE_NAME
         previous = Path(str(target) + launcher.PREVIOUS_SUFFIX)
-        staged = root / "staged" / "OrbitAutoPilot.exe"
+        staged = root / "staged" / launcher.APP_EXE_NAME
         helper_dir = root / "helper"
         staged.parent.mkdir()
         helper_dir.mkdir()

@@ -25,8 +25,15 @@ import zipfile
 
 from .orbit import config, i18n, net
 
-APP_BUNDLE_NAME = "OrbitAutoPilot"
-APP_EXE_NAME = "OrbitAutoPilot.exe"
+# Public file names come from config; the old names stay accepted so an install
+# made before the rename still updates itself in place.
+APP_BUNDLE_NAME = config.APP_BUNDLE_NAME
+APP_EXE_NAME = config.APP_EXE_NAME
+LEGACY_APP_BUNDLE_NAME = config.LEGACY_APP_BUNDLE_NAME
+LEGACY_APP_EXE_NAME = config.LEGACY_APP_EXE_NAME
+APP_BUNDLE_NAMES = (APP_BUNDLE_NAME, LEGACY_APP_BUNDLE_NAME)
+APP_EXE_NAMES = (APP_EXE_NAME, LEGACY_APP_EXE_NAME)
+_EXE_NAMES_LOWER = tuple(name.lower() for name in APP_EXE_NAMES)
 SYSTEM_APPLICATIONS = "/Applications"
 QUARANTINE_ATTR = "com.apple.quarantine"
 PREVIOUS_SUFFIX = ".previous"
@@ -715,6 +722,11 @@ def installed_app_path(base_dir=None, is_windows=None):
         if running:
             return running
         base_dir = choose_install_dir() or os.path.join(os.path.expanduser("~"), "Applications")
+    # An install that still carries the old bundle name keeps updating in place.
+    for name in APP_BUNDLE_NAMES:
+        candidate = os.path.join(base_dir, f"{name}.app")
+        if os.path.isdir(candidate):
+            return candidate
     return os.path.join(base_dir, f"{APP_BUNDLE_NAME}.app")
 
 
@@ -1064,7 +1076,7 @@ def stage_archive(archive_path, workdir, runner=subprocess.run, is_windows=None)
             fallback = None
             for root, _dirs, names in os.walk(workdir):
                 for name in names:
-                    if name.lower() == APP_EXE_NAME.lower():
+                    if name.lower() in _EXE_NAMES_LOWER:
                         return os.path.join(root, name)
                     if fallback is None and name.lower().endswith(".exe"):
                         fallback = os.path.join(root, name)

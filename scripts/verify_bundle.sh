@@ -2,7 +2,7 @@
 # Verify a built macOS bundle the way an installed copy has to work:
 # executable, architectures, version metadata, icon and (when present) signature.
 #
-#   scripts/verify_bundle.sh <OrbitAutoPilot.app> <expected version> [--require-universal]
+#   scripts/verify_bundle.sh "<app bundle>" <expected version> [--require-universal]
 set -euo pipefail
 
 APP="${1:?usage: verify_bundle.sh <app> <expected version> [--require-universal]}"

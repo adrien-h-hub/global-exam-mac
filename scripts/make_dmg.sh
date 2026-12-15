@@ -6,7 +6,7 @@ set -euo pipefail
 
 APP="${1:?usage: make_dmg.sh <app> <output.dmg> [volume name]}"
 OUTPUT="${2:?usage: make_dmg.sh <app> <output.dmg> [volume name]}"
-VOLUME="${3:-OrbitAutoPilot}"
+VOLUME="${3:-Global Exam Bot}"
 
 if [ ! -d "$APP" ]; then
   echo "error: $APP is not an application bundle" >&2
