@@ -10,7 +10,7 @@ This release hardens licence login, fixes launcher and update bugs, and adds int
 - **Copy log.** A new **Copy log** button copies the activity log for support messages.
 - **Quieter update checks.** A background check no longer opens a dialog. When an update is ready, the update button shows the new version.
 - **Password fix.** Leading and trailing spaces in app passwords are no longer removed.
-- **Safer launcher updates.** The root launcher compares the installed version with the release version and replaces old Windows and Mac installs. A Mac app copy is staged first, so a failed copy keeps the previous app. The pinned fallback is now 3.5.6 instead of 3.5.0.
+- **Safer launcher updates.** The root launcher compares the installed version with the release version and replaces old Windows and Mac installs. A Mac app copy is staged first, so a failed copy keeps the previous app. The pinned fallback is refreshed to 3.5.7.
 - **Safer secrets and updates.** The client rejects `service_role` and `sb_secret_` keys, requires an `https://` Supabase URL, and the updater requires an `https://` manifest URL. Shell helper paths are escaped.
 - **Atomic local state.** Window geometry is written atomically with owner-only permissions. The writable-folder probe no longer uses a fixed filename.
 - **Gist installer for Mac and Windows.** The Gist installer now updates both macOS and Windows builds and falls back to the GitHub release manifest if the Gist manifest fails.
