@@ -38,7 +38,6 @@ SETTINGS_DEFAULTS = {
     "update_snooze_until": 0,
     "update_installed_version": "",
 }
-UPDATE_SNOOZE_SECONDS = 24 * 60 * 60
 _UPDATE_VERSION_RE = re.compile(r"^\d+(\.\d+)*([.-][0-9A-Za-z]+)*$")
 SETTINGS_LIMITS = {
     "activities": (1, 25),
@@ -73,17 +72,6 @@ PRESETS = {
 }
 PRESET_ORDER = ("quick", "focus", "marathon")
 MAX_QUESTION = 999
-
-# Batch progress within the current activity. 0/None means "start at the first
-# slide"; the engine fills these after every captured question.
-DEFAULT_BATCH = {
-    "target": 0,
-    "completed": 0,
-    "url": "",
-    "last_result": "",
-    "question": 0,
-    "part_id": None,
-}
 
 
 def _finite_float(value, default=None):

@@ -69,7 +69,6 @@ ACTIVITY_ROW_SELECTOR = 'div[id^="ge-flow-item-"]'
 ACTIVITY_ROW_ID_TEMPLATE = 'div[id="ge-flow-item-{mode_item_id}-{activity_id}"]'
 ACTIVITY_BOARD_CLICK_SELECTOR = "div.cursor-pointer"
 ACTIVITY_ROW_ACTION_LABELS = ("Lancer", "Continuer")
-ACTIVITY_ROW_DONE_LABELS = ("Voir",)
 ACTIVITY_SELECTABLE_STATES = ("IN_PROGRESS", "TODO", "NOT_STARTED")
 ACTIVITY_LOCKED_STATES = ("LOCKED", "A_DEBLOQUER", "À_DÉBLOQUER")
 MODULE_SELECTOR_BUTTON = 'button[aria-label="Sélectionner un module du parcours"]'
@@ -564,10 +563,6 @@ def is_login_url(url):
     if any(marker in path for marker in LOGIN_PATH_MARKERS):
         return True
     return bool(host and any(host.startswith(prefix) for prefix in AUTH_HOST_PREFIXES))
-
-
-def is_login_page(url):
-    return is_login_url(url)
 
 
 def is_levels_page(url):
@@ -1507,18 +1502,3 @@ async def open_activity(
     if log:
         log("[GLOBALEXAM] The activity page did not open in time.")
     return False
-
-
-async def wait_for_activity_ready(page, timeout=12.0, sleep=asyncio.sleep):
-    """Wait until the activity question controls are visible."""
-    if is_activity_page(getattr(page, "url", "")):
-        await _sleep(sleep, 0.5)
-        return True
-    deadline = time.monotonic() + max(0.0, float(timeout))
-    while True:
-        control, _ = await _first_visible(page, ACTIVITY_READY_SELECTORS)
-        if control is not None:
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        await _sleep(sleep, 0.4)

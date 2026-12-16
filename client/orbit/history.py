@@ -23,23 +23,6 @@ STATUSES = ("completed", "stopped")
 LICENCE_STATES = ("valid", "invalid", "unknown")
 FIELDS = ("finished_at", "target", "completed", "minutes", "accuracy", "status")
 CSV_HEADER = list(FIELDS)
-ENTRY_FIELDS = (
-    "finished_at",
-    "activities",
-    "target",
-    "completed",
-    "answers",
-    "score",
-    "duration",
-    "minutes",
-    "accuracy",
-    "restarts",
-    "licence_state",
-    "status",
-    "batch_id",
-    "activity",
-    "account",
-)
 
 
 def _as_int(value):
@@ -311,11 +294,6 @@ def _read_raw(path):
         if entry is not None:
             entries.append(entry)
     return entries, True
-
-
-def _read_entries(path):
-    entries, _is_jsonl = _read_raw(path)
-    return entries
 
 
 def load_entries(path):

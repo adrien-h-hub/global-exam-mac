@@ -25,9 +25,6 @@ BUNDLE_IDENTIFIER = "com.orbitautopilot.app"
 PLATFORM_SYSTEM = platform.system()
 IS_MAC = PLATFORM_SYSTEM == "Darwin"
 IS_WINDOWS = PLATFORM_SYSTEM == "Windows"
-IS_LINUX = PLATFORM_SYSTEM == "Linux"
-# "Consolas" only ships with Windows: Tk silently substitutes a proportional font on macOS.
-MONOSPACE_FONT_FAMILY = "Menlo" if IS_MAC else "Consolas"
 
 
 _log_sink = None
@@ -206,9 +203,6 @@ LICENCE_CACHE_PATH = os.path.join(DATA_DIR, "licence_cache.json")
 UPDATE_RESULT_PATH = os.path.join(DATA_DIR, "update_result.json")
 # Held while one OrbitAutoPilot copy (or its 24-7 supervisor) runs.
 INSTANCE_LOCK_PATH = os.path.join(DATA_DIR, "instance.lock")
-# Learned selector fallbacks and page-change reports.
-SELECTOR_MAP_PATH = os.path.join(DATA_DIR, "selector_map.json")
-SUPPORT_DIR = os.path.join(DATA_DIR, "support")
 
 
 def log_directory():

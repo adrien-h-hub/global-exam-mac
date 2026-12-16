@@ -101,8 +101,6 @@ from .orbit.session import SessionStore
 
 # Design B layout constants, shared by every screen and by the tests.
 BG = design_b.BG
-RAIL_BG = design_b.STRIP
-CARD_BG = design_b.CARD
 INK = design_b.INK
 MUTED = design_b.MUTED
 SOFT = design_b.SOFT
@@ -243,7 +241,7 @@ def _stable_width_for(keys, minimum=64, padding=28, **kwargs):
     return max(widths)
 
 
-def _eyebrow_row(parent, text, style, font_size=8, pad=0):
+def _eyebrow_row(parent, text, style, font_size=8):
     """Sky overline label used above Night Orbit headings."""
     row = ctk.CTkFrame(parent, fg_color="transparent")
     ctk.CTkLabel(
@@ -286,7 +284,7 @@ def _wordmark(parent, colors, stacked=False, size=14):
     return frame
 
 
-def _window_header(parent, style, meta_key, version, platform_name, padx):
+def _window_header(parent, style, version, platform_name, padx):
     """Night Orbit brand header shared by the loading splash and login sheet."""
     header = ctk.CTkFrame(parent, fg_color=style["bg"], corner_radius=0)
     header.pack(fill="x", padx=padx, pady=(20, 0))
@@ -1058,7 +1056,7 @@ class LoadingWindow(ctk.CTk):
         outer = ctk.CTkFrame(self, fg_color=style["bg"], corner_radius=0)
         outer.pack(fill="both", expand=True)
 
-        _window_header(outer, style, "loading.meta.preflight", self.version, self.platform_name, 34)
+        _window_header(outer, style, self.version, self.platform_name, 34)
 
         main = ctk.CTkFrame(outer, fg_color="transparent")
         main.pack(fill="both", expand=True, padx=34, pady=(6, 0))
@@ -1426,7 +1424,7 @@ class LoginWindow(ctk.CTk):
             self._login_static.append((widget, "text", key, {}))
             return widget
 
-        def field_entry(parent, placeholder_key, **extra):
+        def field_entry(parent, **extra):
             options = {
                 "height": 42,
                 "corner_radius": design_b.INPUT_RADIUS,
@@ -1444,7 +1442,7 @@ class LoginWindow(ctk.CTk):
         saved_key = str(saved.get("license_key") or "")
 
         field_label(form, "login.key_label")
-        self.key_entry = field_entry(form, "login.license_key")
+        self.key_entry = field_entry(form)
         self.key_entry.pack(fill="x", pady=(0, 12))
         ui.describe_widget(
             self.key_entry, i18n.t("login.license_key"), i18n.t("login.a11y_key")
@@ -1481,7 +1479,7 @@ class LoginWindow(ctk.CTk):
         self._login_static.append((pass_label, "text", "login.password", {}))
 
         self.user_entry = field_entry(
-            user_box, "login.username", height=38, placeholder_text=i18n.t("login.username")
+            user_box, height=38, placeholder_text=i18n.t("login.username")
         )
         self.user_entry.pack(fill="x")
         ui.describe_widget(
@@ -1494,7 +1492,6 @@ class LoginWindow(ctk.CTk):
         pass_row.pack(fill="x")
         self.pass_entry = field_entry(
             pass_row,
-            "login.password",
             height=38,
             show="*",
             placeholder_text=i18n.t("login.password"),
@@ -1589,7 +1586,6 @@ class LoginWindow(ctk.CTk):
         code_row.pack(fill="x")
         self.approval_entry = field_entry(
             code_row,
-            "login.approval_placeholder",
             width=190,
             height=34,
             placeholder_text=i18n.t("login.approval_placeholder"),
@@ -8831,12 +8827,6 @@ class GlobalExamDashboard(ctk.CTk):
             tk_messagebox.showinfo(self._tr("setup.open_data"), detail)
 
     # -- native menu, diagnostics and updates -----------------------------
-    def _toggle_zoom(self):
-        try:
-            self.attributes("-zoomed", not bool(self.attributes("-zoomed")))
-        except tk.TclError:
-            pass
-
     def show_about(self):
         detail = self._tr(
             "about.body",
@@ -10388,7 +10378,7 @@ class GlobalExamDashboard(ctk.CTk):
             )
         )
 
-    def _begin_update_install(self, manifest, automatic=False):
+    def _begin_update_install(self, manifest):
         """Start the verified download for an accepted update."""
         self._update_installing = True
         self._updating_version = manifest["version"]

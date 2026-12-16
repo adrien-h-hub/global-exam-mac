@@ -18,7 +18,6 @@ from . import config, proc
 
 KEYCHAIN_SERVICE = "OrbitAutoPilot"
 KEYCHAIN_ACCOUNT = "session"
-KEYCHAIN_ENABLED_DEFAULT = True
 # A locked Keychain or a pending access prompt would otherwise block the Tk thread
 # (and CI) forever; `security` is expected to answer in well under this bound.
 KEYCHAIN_TIMEOUT = 10

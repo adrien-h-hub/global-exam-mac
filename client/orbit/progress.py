@@ -12,14 +12,6 @@ STATE_PAGE_CHANGED = "page_changed"
 STATE_LICENCE_INVALID = "licence_invalid"
 STATE_FINISHED = "finished"
 STATE_IDLE = "idle"
-STATES = (
-    STATE_RUNNING,
-    STATE_PAUSED,
-    STATE_PAGE_CHANGED,
-    STATE_LICENCE_INVALID,
-    STATE_FINISHED,
-    STATE_IDLE,
-)
 STATE_KEYS = {
     STATE_RUNNING: "engine.running",
     STATE_PAUSED: "engine.paused",

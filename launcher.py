@@ -608,13 +608,6 @@ def write_version_sidecar(exe_path, version):
         pass
 
 
-def installed_app(system=None, folder=None):
-    system = system or platform.system()
-    if system == "Darwin":
-        return macos_app_path()
-    return windows_exe(folder)
-
-
 # --------------------------------------------------------------------------
 # Download, check and install.
 # --------------------------------------------------------------------------

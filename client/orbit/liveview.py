@@ -8,8 +8,6 @@ the Tk thread.  No frame is written to disk.
 import io
 
 LIVE_REFRESH_MS = 1000
-LIVE_FRAME_TIMEOUT = 3.0
-LIVE_FRAME_QUALITY = 55
 LIVE_ACTION_LIMIT = 160
 
 

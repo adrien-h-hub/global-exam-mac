@@ -75,13 +75,6 @@ def average_pause(rhythm):
     return short + long_mean / every_mean
 
 
-def estimate_seconds(questions_left, seconds_per_question, rhythm):
-    """Seconds left for a number of questions, pauses included."""
-    left = max(0.0, float(questions_left or 0))
-    base = max(0.0, float(seconds_per_question or 0))
-    return left * (base + average_pause(rhythm))
-
-
 def format_pause(seconds):
     """Short log text: 4,2 s."""
     try:

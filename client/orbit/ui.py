@@ -74,8 +74,6 @@ CARD_COLORS = {
     "dark": {"surface": "#112130", "border": "#273D4F", "muted": "#0E1C29"},
     "light": {"surface": "#FFFFFF", "border": "#C9DAE6", "muted": "#E2EEF6"},
 }
-START_SEQUENCE = "<Command-r>"
-PAUSE_SEQUENCE = "<Command-Shift-p>"
 START_WINDOW = "__start_bot__"
 PAUSE_WINDOW = "__pause_bot__"
 
