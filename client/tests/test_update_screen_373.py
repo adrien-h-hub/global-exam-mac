@@ -475,7 +475,9 @@ def test_update_exit_watchdog_forces_process_exit(monkeypatch):
 
     class FakeTk(tk.Tk):
         def __init__(self):
-            pass
+            # An uninitialised Tk raises RecursionError from __getattr__ when
+            # an attribute is missing; a real root always has its Tcl object.
+            self.tk = types.SimpleNamespace()
 
     dashboard = FakeTk()
     app.GlobalExamDashboard._start_update_exit_watchdog(dashboard)
