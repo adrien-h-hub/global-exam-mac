@@ -59,7 +59,20 @@ jobs:
           PY
 
       - name: Run tests
-        run: python -m pytest client/tests -q
+        run: |
+          set +e
+          python -m pytest client/tests -q > pytest.log 2>&1
+          status=$?
+          tail -100 pytest.log
+          if [ $status -ne 0 ]; then
+            python - <<'PY'
+          import pathlib
+          import urllib.parse
+          lines = pathlib.Path("pytest.log").read_text(errors="replace").splitlines()[-40:]
+          print("::error title=pytest::" + urllib.parse.quote("\n".join(lines)))
+          PY
+          fi
+          exit $status
 
   windows:
     name: Build Windows exe
