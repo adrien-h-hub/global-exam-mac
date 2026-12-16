@@ -1,5 +1,31 @@
 # OrbitAutoPilot release notes
 
+## 3.7.15
+
+### Français
+
+Cette version ajoute le planificateur de semestre, gratuit et sans service payant. Aucun changement de base de données ni de migration, et le correctif de mise à jour Windows 3.7.14 reste en place.
+
+- **Onglet Planning.** Une nouvelle section dans la barre latérale permet de saisir la date de fin du semestre, le temps total nécessaire en heures, les jours libres et les heures de début et de fin de chaque jour libre. L'interface est disponible en français et en anglais.
+- **Calcul automatique du planning.** L'application calcule le temps libre restant entre maintenant et la date de fin, puis répartit le travail nécessaire sur chaque créneau libre : travail par jour, par séance, créneau actuel, prochain créneau et barre de progression. Le calcul tient compte du temps déjà fait et du temps restant dans un créneau en cours.
+- **Avertissements clairs.** Si la date de fin est trop proche, passée, ou s'il manque des heures libres, un message indique les heures disponibles, le travail restant et le temps manquant.
+- **Lancement automatique aux créneaux libres.** Quand le planificateur est activé, le bot démarre seul au début de chaque créneau libre, travaille la durée prévue et s'arrête à la fin du créneau ou quand l'objectif est atteint. Il fonctionne aussi quand l'application est masquée dans la zone de notification ou la barre des menus. Si un lot est déjà en cours, le planificateur compte son travail pour ce créneau sans l'arrêter. Si un lot se termine avant la fin du créneau, un nouveau lot démarre pour le reste du créneau. Si l'utilisateur met le bot en pause pendant un créneau, le planificateur ne le relance pas dans ce créneau et continue au créneau suivant.
+- **Application fermée, ordinateur en veille, créneau manqué.** Si l'application est fermée ou l'ordinateur dort, les créneaux terminés sont marqués comme manqués à la réouverture et leur temps n'est pas compté. Si un créneau est en cours à l'ouverture, le bot démarre immédiatement pour le temps restant. Un créneau terminé pendant que l'ordinateur dormait n'est compté que jusqu'à la fin du créneau. Le réglage existant « Démarrer avec l'ordinateur » est réutilisé (gratuit) pour garder les créneaux après un redémarrage.
+- **Sauvegarde.** Le planning, la progression, les sessions terminées, les créneaux manqués et l'état du lancement automatique sont enregistrés dans `planner.json` dans le dossier de données de l'utilisateur. Ils survivent aux redémarrages, aux mises à jour et aux redémarrages de l'ordinateur.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.15-windows-x64.zip` et `Global-Exam-Bot-3.7.15-macOS.dmg`.
+
+### English
+
+This release adds the semester planner, free and with no paid service. No database or migration change, and the 3.7.14 Windows update fix stays in place.
+
+- **Planning section.** A new sidebar section lets the user enter the semester end date, the total time needed in hours, the free weekdays and the start and end hours for each free day. The interface is available in French and English.
+- **Automatic schedule calculation.** The app calculates the free time left between now and the end date, then splits the needed work across the free slots: work per day, per session, current slot, next slot and a progress bar. The calculation accounts for completed work and the remaining time of a slot already in progress.
+- **Clear warnings.** If the end date is too close, in the past, or there are not enough free hours, a message shows the available hours, the remaining work and the missing time.
+- **Auto-launch at free slots.** When the planner is on, the bot starts by itself at each free slot, works for the planned time and stops at the end of the slot or when the goal is reached. It keeps working when the app is in background or tray mode. If a batch is already running, the planner counts its work for that slot without stopping it. If a batch finishes early in an owned slot, another batch starts for the rest of the slot. If the user pauses the bot during a slot, the planner does not restart it in that slot and continues at the next slot.
+- **App closed, laptop asleep, missed slot.** If the app is closed or the laptop sleeps, finished slots are marked missed when the app opens again and their time is not counted. If a slot is active when the app opens, the bot starts immediately for the remaining time. A slot that ended while the laptop slept is counted only until the end of the slot. The existing free "Start with the computer" setting is reused to keep slots after a reboot.
+- **Saved data.** The schedule, progress, finished sessions, missed slots and auto-launch state are saved in `planner.json` in the user data folder. They survive restarts, updates and computer reboots.
+- **Planned release files.** `Global-Exam-Bot-3.7.15-windows-x64.zip` and `Global-Exam-Bot-3.7.15-macOS.dmg`.
+
 ## 3.7.14
 
 ### Français

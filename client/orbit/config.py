@@ -192,6 +192,7 @@ PROFILE_DIR = os.path.join(DATA_DIR, "bot_browser_profile")
 WINDOW_STATE_PATH = os.path.join(DATA_DIR, "window.json")
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
 BATCH_STATE_PATH = os.path.join(DATA_DIR, "batch.json")
+PLANNER_STATE_PATH = os.path.join(DATA_DIR, "planner.json")
 HISTORY_PATH = os.path.join(DATA_DIR, "history.jsonl")
 LEGACY_HISTORY_PATH = os.path.join(DATA_DIR, "history.json")
 # Written when the engine stops on an unexpected error, so a later support

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import queue
 import platform
@@ -60,6 +61,7 @@ from .orbit import (
     notify,
     owner,
     pacing,
+    planner,
     plans,
     preflight,
     progress,
@@ -2308,6 +2310,19 @@ class GlobalExamDashboard(ctk.CTk):
         self.title(self._tr("app.window_title", version=version))
         self._initialising_settings = True
         self._settings_job = None
+        self._planner_state = planner.load_state(config.PLANNER_STATE_PATH)
+        try:
+            recovered, recovered_changed = planner.recover_after_restart(
+                self._planner_state
+            )
+            if recovered_changed:
+                self._planner_state = recovered
+                planner.save_state(config.PLANNER_STATE_PATH, recovered)
+        except Exception:
+            pass
+        self._planner_batch_completed = False
+        self._planner_waiting_ready = False
+        self._planner_tick_job = None
         self._updating_version = ""
         self._update_checking = False
         self._update_installing = False
@@ -2453,6 +2468,7 @@ class GlobalExamDashboard(ctk.CTk):
         self._initialising_settings = False
         self._paint_status()
         self.on_settings_change()
+        self._refresh_planner_ui()
         if self._saved_engine_error:
             self._start_next_step_setup_check()
         bind_shortcuts(
@@ -2467,6 +2483,10 @@ class GlobalExamDashboard(ctk.CTk):
         self._start_background_thread()
         self._start_heartbeat()
         self._watch_scaling()
+        try:
+            self._planner_tick_job = self.after(1200, self._planner_tick)
+        except tk.TclError:
+            self._planner_tick_job = None
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         # Report the result of a self-update once the window exists, then
         # check for a newer release without blocking startup.
@@ -3125,6 +3145,7 @@ class GlobalExamDashboard(ctk.CTk):
             self.nav_buttons[page_name] = button
             self._appearance_labels.append((button, "nav"))
         self.console_btn = self.nav_buttons["console"]
+        self.planning_btn = self.nav_buttons["planning"]
         self.activities_btn = self.nav_buttons["activities"]
         self.settings_btn = self.nav_buttons["settings"]
         self.history_btn = self.nav_buttons["history"]
@@ -3789,6 +3810,327 @@ class GlobalExamDashboard(ctk.CTk):
             anchor="w",
         )
         self.activities_status_lbl.pack(anchor="w", pady=(8, 0))
+
+        # ==================================================================
+        # 3b -- PLANNING (semester planner)
+        # ==================================================================
+        self.planning_page, planning_inner = page_inner("planning")
+        planner_state = getattr(self, "_planner_state", None)
+        if not isinstance(planner_state, dict):
+            planner_state = planner.default_state()
+
+        def plabel(parent, key, role="muted", size=9, bold=False, wrap=0):
+            font_role = "display" if size >= 18 else "body"
+            label = self._static(
+                ctk.CTkLabel(
+                    parent,
+                    text="",
+                    text_color=colors[role],
+                    font=_font(font_role, size, "bold" if bold else "normal"),
+                    anchor="w",
+                    justify="left",
+                    wraplength=wrap or 0,
+                ),
+                key,
+            )
+            if role in ("text", "muted", "accent", "warn", "danger", "sky"):
+                self._appearance_labels.append((label, role))
+            return label
+
+        self.planner_setup_card = card_frame(
+            planning_inner, width=design_b.SETTINGS_CARD_WIDTH
+        )
+        self.planner_setup_card.pack(anchor="w", pady=(0, 14))
+        planner_body = ctk.CTkFrame(self.planner_setup_card, fg_color="transparent")
+        planner_body.pack(fill="both", expand=True, padx=18, pady=18)
+        kicker(planner_body, "planner.kicker").pack(anchor="w")
+        plabel(planner_body, "planner.heading", "text", 21, True).pack(
+            anchor="w", pady=(4, 2)
+        )
+        plabel(planner_body, "planner.subtitle", "muted", 9, wrap=580).pack(
+            anchor="w", pady=(0, 12)
+        )
+
+        planner_deadline_row = ctk.CTkFrame(planner_body, fg_color="transparent")
+        planner_deadline_row.pack(fill="x", pady=(0, 8))
+        plabel(planner_deadline_row, "planner.deadline.label", "text", 9, True).pack(
+            side="left", padx=(0, 8)
+        )
+        self.planner_deadline_entry = ctk.CTkEntry(
+            planner_deadline_row,
+            width=130,
+            height=34,
+            corner_radius=10,
+            border_width=0,
+            fg_color=colors["soft"],
+            text_color=colors["text"],
+            font=_font("mono", 10),
+            placeholder_text=self._tr("planner.deadline.hint"),
+        )
+        self.planner_deadline_entry.pack(side="left")
+        if planner_state.get("deadline"):
+            self.planner_deadline_entry.insert(0, planner_state["deadline"])
+        plabel(planner_deadline_row, "planner.deadline.hint", "muted", 8).pack(
+            side="left", padx=(8, 0)
+        )
+
+        planner_needed_row = ctk.CTkFrame(planner_body, fg_color="transparent")
+        planner_needed_row.pack(fill="x", pady=(0, 12))
+        plabel(planner_needed_row, "planner.needed.label", "text", 9, True).pack(
+            side="left", padx=(0, 8)
+        )
+        self.planner_needed_entry = ctk.CTkEntry(
+            planner_needed_row,
+            width=100,
+            height=34,
+            corner_radius=10,
+            border_width=0,
+            fg_color=colors["soft"],
+            text_color=colors["text"],
+            font=_font("mono", 10),
+        )
+        self.planner_needed_entry.pack(side="left")
+        if planner_state.get("needed_minutes"):
+            hours_value = "%g" % (float(planner_state["needed_minutes"]) / 60.0)
+            self.planner_needed_entry.insert(0, hours_value)
+        plabel(planner_needed_row, "planner.needed.hint", "muted", 8).pack(
+            side="left", padx=(8, 0)
+        )
+
+        plabel(planner_body, "planner.free.heading", "text", 11, True).pack(
+            anchor="w", pady=(2, 2)
+        )
+        plabel(planner_body, "planner.free.hint", "muted", 8, wrap=580).pack(
+            anchor="w", pady=(0, 8)
+        )
+        self.planner_day_switches = {}
+        self.planner_day_starts = {}
+        self.planner_day_ends = {}
+        for index, weekday in enumerate(planner.WEEKDAYS):
+            day_row = ctk.CTkFrame(planner_body, fg_color="transparent")
+            day_row.pack(fill="x", pady=(0, 5))
+            day_switch = ctk.CTkSwitch(
+                day_row,
+                text="",
+                width=120,
+                height=28,
+                corner_radius=10,
+                fg_color=colors["track"],
+                progress_color=colors["accent"],
+                button_color=colors["surface"],
+                button_hover_color=colors["surface"],
+                text_color=colors["text"],
+                font=_font("body", 9),
+            )
+            self._static(day_switch, "planner.day." + weekday, "text")
+            day_switch.pack(side="left")
+            start_entry = ctk.CTkEntry(
+                day_row,
+                width=78,
+                height=30,
+                corner_radius=8,
+                border_width=0,
+                fg_color=colors["soft"],
+                text_color=colors["text"],
+                font=_font("mono", 9),
+                placeholder_text=self._tr("planner.start_placeholder"),
+            )
+            start_entry.pack(side="left", padx=(6, 0))
+            dash = ctk.CTkLabel(
+                day_row,
+                text="-",
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                width=12,
+            )
+            dash.pack(side="left")
+            end_entry = ctk.CTkEntry(
+                day_row,
+                width=78,
+                height=30,
+                corner_radius=8,
+                border_width=0,
+                fg_color=colors["soft"],
+                text_color=colors["text"],
+                font=_font("mono", 9),
+                placeholder_text=self._tr("planner.end_placeholder"),
+            )
+            end_entry.pack(side="left")
+            self._appearance_switches.append(day_switch)
+            self.planner_day_switches[index] = day_switch
+            self.planner_day_starts[index] = start_entry
+            self.planner_day_ends[index] = end_entry
+            existing = (planner_state.get("slots") or {}).get(str(index)) or []
+            if existing:
+                day_switch.select()
+                start_entry.insert(0, str(existing[0].get("start") or ""))
+                end_entry.insert(0, str(existing[0].get("end") or ""))
+            else:
+                day_switch.deselect()
+
+        planner_switch_row = ctk.CTkFrame(planner_body, fg_color="transparent")
+        planner_switch_row.pack(fill="x", pady=(10, 4))
+        self.planner_enabled_switch = ctk.CTkSwitch(
+            planner_switch_row,
+            text="",
+            width=280,
+            height=28,
+            corner_radius=10,
+            fg_color=colors["track"],
+            progress_color=colors["accent"],
+            button_color=colors["surface"],
+            button_hover_color=colors["surface"],
+            text_color=colors["text"],
+            font=_font("body", 9, "bold"),
+            command=lambda: getattr(
+                self, "on_planner_enabled_toggle", lambda: None
+            )(),
+        )
+        self._static(self.planner_enabled_switch, "planner.enabled", "text")
+        self.planner_enabled_switch.pack(anchor="w")
+        self._appearance_switches.append(self.planner_enabled_switch)
+        if planner_state.get("enabled"):
+            self.planner_enabled_switch.select()
+        else:
+            self.planner_enabled_switch.deselect()
+        self.planner_login_switch = ctk.CTkSwitch(
+            planner_switch_row,
+            text="",
+            width=280,
+            height=28,
+            corner_radius=10,
+            fg_color=colors["track"],
+            progress_color=colors["accent"],
+            button_color=colors["surface"],
+            button_hover_color=colors["surface"],
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            command=lambda: getattr(self, "on_planner_login_toggle", lambda: None)(),
+        )
+        self._static(self.planner_login_switch, "planner.start_with_computer", "text")
+        self.planner_login_switch.pack(anchor="w", pady=(4, 0))
+        self._appearance_switches.append(self.planner_login_switch)
+        if getattr(self, "settings", {}).get("auto_start"):
+            self.planner_login_switch.select()
+        else:
+            self.planner_login_switch.deselect()
+
+        planner_save_row = ctk.CTkFrame(planner_body, fg_color="transparent")
+        planner_save_row.pack(fill="x", pady=(10, 0))
+        self.planner_save_btn = self._static(
+            self._button(
+                planner_save_row,
+                role="primary",
+                text="",
+                width=200,
+                height=40,
+                corner_radius=design_b.BUTTON_RADIUS,
+                font=_font("body", 10, "bold"),
+                command=lambda: getattr(self, "save_planner", lambda: None)(),
+            ),
+            "planner.save",
+        )
+        self.planner_save_btn.pack(side="left")
+        self.planner_form_status_lbl = ctk.CTkLabel(
+            planner_save_row,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=330,
+        )
+        self.planner_form_status_lbl.pack(side="left", padx=(12, 0))
+        self._appearance_labels.append((self.planner_form_status_lbl, "muted"))
+
+        self.planner_progress_card = card_frame(
+            planning_inner, width=design_b.SETTINGS_CARD_WIDTH
+        )
+        self.planner_progress_card.pack(anchor="w", pady=(0, 14))
+        progress_body = ctk.CTkFrame(self.planner_progress_card, fg_color="transparent")
+        progress_body.pack(fill="both", expand=True, padx=18, pady=18)
+        kicker(progress_body, "planner.progress.kicker").pack(anchor="w")
+        plabel(progress_body, "planner.progress.title", "text", 21, True).pack(
+            anchor="w", pady=(4, 8)
+        )
+        self.planner_progress_lbl = ctk.CTkLabel(
+            progress_body,
+            text="",
+            text_color=colors["text"],
+            font=_font("mono", 10, "bold"),
+            anchor="w",
+        )
+        self.planner_progress_lbl.pack(anchor="w")
+        self._appearance_labels.append((self.planner_progress_lbl, "text"))
+        self.planner_progress_bar = SegmentBar(
+            progress_body, height=10, appearance="light"
+        )
+        self.planner_progress_bar.set(0.0)
+        self.planner_progress_bar.pack(fill="x", pady=(6, 10))
+        self._appearance_bars.append(self.planner_progress_bar)
+        self.planner_summary_lbl = ctk.CTkLabel(
+            progress_body,
+            text="",
+            text_color=colors["text"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=580,
+        )
+        self.planner_summary_lbl.pack(anchor="w", pady=(0, 4))
+        self._appearance_labels.append((self.planner_summary_lbl, "text"))
+        self.planner_next_lbl = ctk.CTkLabel(
+            progress_body,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=580,
+        )
+        self.planner_next_lbl.pack(anchor="w", pady=(0, 4))
+        self._appearance_labels.append((self.planner_next_lbl, "muted"))
+        self.planner_status_lbl = ctk.CTkLabel(
+            progress_body,
+            text="",
+            text_color=colors["accent"],
+            font=_font("body", 9, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=580,
+        )
+        self.planner_status_lbl.pack(anchor="w", pady=(0, 4))
+        self._appearance_labels.append((self.planner_status_lbl, "accent"))
+        self.planner_warning_lbl = ctk.CTkLabel(
+            progress_body,
+            text="",
+            text_color=colors["warn"],
+            font=_font("body", 9, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=580,
+        )
+        self.planner_warning_lbl.pack(anchor="w", pady=(0, 8))
+        self._appearance_labels.append((self.planner_warning_lbl, "warn"))
+        plabel(progress_body, "planner.plan.title", "text", 11, True).pack(
+            anchor="w", pady=(2, 4)
+        )
+        self.planner_plan_rows = ctk.CTkFrame(progress_body, fg_color="transparent")
+        self.planner_plan_rows.pack(fill="x")
+        self.planner_last_lbl = ctk.CTkLabel(
+            progress_body,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 8),
+            anchor="w",
+            justify="left",
+            wraplength=580,
+        )
+        self.planner_last_lbl.pack(anchor="w", pady=(8, 0))
+        self._appearance_labels.append((self.planner_last_lbl, "muted"))
+        plabel(progress_body, "planner.note.behavior", "muted", 8, wrap=580).pack(
+            anchor="w", pady=(10, 0)
+        )
 
         # ==================================================================
         # 4 -- RÉGLAGES (640 px cards)
@@ -4864,6 +5206,10 @@ class GlobalExamDashboard(ctk.CTk):
             self._refresh_multi_state()
         elif name == "activities":
             self._refresh_activity_rows()
+        elif name == "planning":
+            refresh = getattr(self, "_refresh_planner_ui", None)
+            if callable(refresh):
+                refresh()
         elif name == "owner":
             self._owner_refresh_tab_counts()
         elif name == "update":
@@ -4982,6 +5328,551 @@ class GlobalExamDashboard(ctk.CTk):
         if callable(getattr(self, "append_log", None)):
             self.append_log(f"[ACTIVITIES] Saved: {', '.join(selected)}")
         self._refresh_activity_rows()
+
+    # -- semester planner -------------------------------------------------
+    def _planner_enabled(self):
+        state = getattr(self, "_planner_state", None)
+        return bool(isinstance(state, dict) and state.get("enabled"))
+
+    def _planner_owned_active(self):
+        state = getattr(self, "_planner_state", None)
+        active = state.get("active_session") if isinstance(state, dict) else None
+        return bool(isinstance(active, dict) and active.get("owned"))
+
+    def _planner_event_text(self, event):
+        kind = event.get("type")
+        if kind == "slot_started":
+            return self._tr(
+                "planner.log.slot_started",
+                minutes=planner.format_duration(event.get("planned_minutes", 0)),
+                until=event.get("until", ""),
+            )
+        if kind == "already_running":
+            return self._tr("planner.log.already_running")
+        if kind == "batch_restarted":
+            return self._tr("planner.log.batch_restarted")
+        if kind == "slot_ended":
+            actual = planner.format_duration(event.get("actual_minutes", 0))
+            status = event.get("status")
+            if status == "manual":
+                return self._tr("planner.log.slot_ended_manual", actual=actual)
+            if status == "incomplete":
+                return self._tr("planner.log.slot_ended_incomplete", actual=actual)
+            if status == "not_started":
+                return self._tr("planner.log.slot_ended_not_started")
+            return self._tr("planner.log.slot_ended", actual=actual)
+        if kind == "session_paused":
+            return self._tr("planner.log.session_paused")
+        if kind == "session_cancelled":
+            return self._tr("planner.log.session_cancelled")
+        if kind == "slot_missed":
+            return self._tr(
+                "planner.log.slot_missed", count=int(event.get("count", 0))
+            )
+        if kind == "goal_reached":
+            return self._tr(
+                "planner.log.goal_reached",
+                done=planner.format_duration(event.get("minutes_done", 0)),
+                needed=planner.format_duration(event.get("needed_minutes", 0)),
+            )
+        return ""
+
+    def _planner_launch_bot(self):
+        if getattr(self, "_closed", False):
+            return False
+        if getattr(self.bot, "running", False):
+            return False
+        setter = getattr(self.bot, "set_rhythm", None)
+        if callable(setter):
+            setter(getattr(self, "rhythm_name", pacing.DEFAULT_RHYTHM))
+        if not getattr(self.bot, "browser_ready", False):
+            self._planner_waiting_ready = True
+            if not getattr(self.bot, "engine_alive", False):
+                restarter = getattr(self, "restart_engine", None)
+                if callable(restarter):
+                    restarter()
+            return False
+        self._planner_waiting_ready = False
+        starter = getattr(self, "_start_batch_now", None)
+        if callable(starter):
+            starter()
+            return True
+        return False
+
+    def _planner_handle_actions(self, actions):
+        for action in actions or []:
+            if not isinstance(action, dict):
+                continue
+            if action.get("type") == "start_bot":
+                self._planner_launch_bot()
+            elif action.get("type") == "stop_bot":
+                stopper = getattr(self, "stop_bot", None)
+                if callable(stopper):
+                    try:
+                        stopper(reason="planner")
+                    except TypeError:
+                        stopper()
+
+    def _planner_tick(self, reschedule=True):
+        if reschedule:
+            self._planner_tick_job = None
+        if getattr(self, "_closed", False):
+            return
+        state = getattr(self, "_planner_state", None)
+        if not isinstance(state, dict):
+            state = planner.default_state()
+            self._planner_state = state
+        batch_completed = bool(getattr(self, "_planner_batch_completed", False))
+        try:
+            new_state, actions, events, changed = planner.tick(
+                state,
+                now=datetime.now(),
+                bot_running=bool(getattr(self.bot, "running", False)),
+                batch_completed=batch_completed,
+            )
+        except Exception as exc:
+            config.emit(f"[PLANNER] tick error: {exc.__class__.__name__}: {exc}")
+            new_state, actions, events, changed = state, [], [], False
+        self._planner_state = new_state
+        if batch_completed:
+            self._planner_batch_completed = False
+        if changed:
+            planner.save_state(config.PLANNER_STATE_PATH, new_state)
+        for event in events:
+            text = self._planner_event_text(event)
+            if text:
+                emitter = getattr(self, "append_log", None)
+                if callable(emitter):
+                    emitter(text)
+        self._planner_handle_actions(actions)
+        self._refresh_planner_ui(new_state)
+        if reschedule and not getattr(self, "_closed", False):
+            try:
+                self._planner_tick_job = self.after(10000, self._planner_tick)
+            except tk.TclError:
+                self._planner_tick_job = None
+
+    def _planner_warning_text(self, plan):
+        parts = []
+        for warning in plan.get("warnings") or []:
+            code = warning.get("code")
+            if code == "too_little_time" and warning.get("deadline_passed"):
+                continue
+            if code == "deadline_missing":
+                parts.append(self._tr("planner.warn.deadline_missing"))
+            elif code == "needed_missing":
+                parts.append(self._tr("planner.warn.needed_missing"))
+            elif code == "deadline_passed":
+                parts.append(self._tr("planner.warn.deadline_passed"))
+            elif code == "too_little_time":
+                if warning.get("no_free_time"):
+                    parts.append(
+                        self._tr(
+                            "planner.warn.no_free_time",
+                            remaining=planner.format_duration(
+                                warning.get("remaining_minutes", 0)
+                            ),
+                        )
+                    )
+                else:
+                    parts.append(
+                        self._tr(
+                            "planner.warn.too_little_time",
+                            shortfall=planner.format_duration(
+                                warning.get("shortfall_minutes", 0)
+                            ),
+                            available=planner.format_duration(
+                                warning.get("available_minutes", 0)
+                            ),
+                            remaining=planner.format_duration(
+                                warning.get("remaining_minutes", 0)
+                            ),
+                        )
+                    )
+        return " ".join(parts)
+
+    def _refresh_planner_ui(self, state=None):
+        if getattr(self, "planner_progress_lbl", None) is None:
+            return
+        colors = getattr(self, "_design_colors", None) or ui.design_b_style()
+        if not isinstance(state, dict):
+            state = getattr(self, "_planner_state", None)
+        if not isinstance(state, dict):
+            state = planner.default_state()
+        plan = planner.calculate_plan(state)
+        try:
+            self.planner_progress_bar.set(plan["progress_ratio"])
+            self.planner_progress_lbl.configure(
+                text=self._tr(
+                    "planner.progress.summary",
+                    done=planner.format_duration(plan["done_minutes"]),
+                    needed=planner.format_duration(plan["needed_minutes"]),
+                    percent=int(round(plan["progress_ratio"] * 100)),
+                )
+            )
+            if plan["deadline"]:
+                deadline_text = self._tr(
+                    "planner.summary.deadline",
+                    date=plan["deadline"],
+                    days=plan["days_left"],
+                )
+            else:
+                deadline_text = self._tr("planner.summary.no_deadline")
+            free_text = self._tr(
+                "planner.summary.free",
+                available=planner.format_duration(plan["available_minutes"]),
+                days=len(plan["per_day"]),
+            )
+            remaining_text = self._tr(
+                "planner.summary.remaining",
+                remaining=planner.format_duration(plan["remaining_minutes"]),
+            )
+            self.planner_summary_lbl.configure(
+                text=f"{deadline_text}\n{free_text}\n{remaining_text}"
+            )
+            next_slot = plan.get("next_slot")
+            if next_slot:
+                if next_slot.get("is_current"):
+                    next_text = self._tr(
+                        "planner.next.now",
+                        end=next_slot["end"],
+                        planned=planner.format_duration(
+                            next_slot["planned_minutes"]
+                        ),
+                    )
+                else:
+                    next_text = self._tr(
+                        "planner.next.slot",
+                        date=next_slot["date"],
+                        start=next_slot["start"],
+                        end=next_slot["end"],
+                        planned=planner.format_duration(
+                            next_slot["planned_minutes"]
+                        ),
+                    )
+            else:
+                next_text = self._tr("planner.next.none")
+            self.planner_next_lbl.configure(text=next_text)
+
+            active = state.get("active_session")
+            if not state.get("enabled"):
+                status_text = self._tr("planner.status.disabled")
+            elif isinstance(active, dict):
+                if active.get("owned"):
+                    if active.get("started"):
+                        try:
+                            until = datetime.fromtimestamp(
+                                float(
+                                    active.get("stop_at_ts")
+                                    or active.get("slot_end_ts")
+                                    or 0
+                                )
+                            ).strftime("%H:%M")
+                        except (TypeError, ValueError, OSError, OverflowError):
+                            until = str(active.get("end") or "")
+                        status_text = self._tr("planner.status.running", until=until)
+                    else:
+                        status_text = self._tr("planner.status.starting")
+                else:
+                    status_text = self._tr("planner.status.manual")
+            elif plan["needed_minutes"] > 0 and plan["remaining_minutes"] <= 0:
+                status_text = self._tr("planner.status.done")
+            elif plan.get("next_slot") is not None:
+                status_text = self._tr("planner.status.waiting")
+            else:
+                status_text = self._tr("planner.status.waiting_none")
+            self.planner_status_lbl.configure(text=status_text)
+
+            warnings = self._planner_warning_text(plan)
+            self.planner_warning_lbl.configure(
+                text=warnings,
+                text_color=colors.get("warn") if warnings else colors.get("muted"),
+            )
+
+            rows = getattr(self, "planner_plan_rows", None)
+            if rows is not None and hasattr(rows, "winfo_children"):
+                for child in list(rows.winfo_children()):
+                    child.destroy()
+                per_day = plan.get("per_day") or []
+                if not per_day:
+                    ctk.CTkLabel(
+                        rows,
+                        text=self._tr("planner.plan.empty"),
+                        text_color=colors["muted"],
+                        font=_font("body", 9),
+                        anchor="w",
+                        justify="left",
+                        wraplength=580,
+                    ).pack(anchor="w")
+                else:
+                    for day in per_day[:8]:
+                        weekday_key = planner.WEEKDAYS[
+                            int(day.get("weekday") or 0) % 7
+                        ]
+                        date_label = (
+                            f"{day.get('date', '')} "
+                            f"{self._tr('planner.day.' + weekday_key)}"
+                        )
+                        slot_parts = [
+                            self._tr(
+                                "planner.plan.slot",
+                                start=slot.get("start", ""),
+                                end=slot.get("end", ""),
+                                planned=planner.format_duration(
+                                    slot.get("planned_minutes", 0)
+                                ),
+                            )
+                            for slot in day.get("slots") or []
+                        ]
+                        ctk.CTkLabel(
+                            rows,
+                            text=self._tr(
+                                "planner.plan.day",
+                                date=date_label,
+                                free=planner.format_duration(
+                                    day.get("free_minutes", 0)
+                                ),
+                                planned=planner.format_duration(
+                                    day.get("planned_minutes", 0)
+                                ),
+                                slots=", ".join(slot_parts),
+                            ),
+                            text_color=colors["text"],
+                            font=_font("body", 9),
+                            anchor="w",
+                            justify="left",
+                            wraplength=580,
+                        ).pack(anchor="w", pady=(0, 2))
+                    if len(per_day) > 8:
+                        ctk.CTkLabel(
+                            rows,
+                            text=self._tr("planner.plan.more", count=len(per_day) - 8),
+                            text_color=colors["muted"],
+                            font=_font("body", 8),
+                            anchor="w",
+                        ).pack(anchor="w")
+
+            sessions = state.get("sessions") or []
+            if sessions:
+                last = sessions[-1]
+                status = self._tr(
+                    "planner.history.status."
+                    + str(last.get("status") or "completed")
+                )
+                self.planner_last_lbl.configure(
+                    text=self._tr(
+                        "planner.history.last",
+                        status=status,
+                        actual=planner.format_duration(last.get("actual_minutes", 0)),
+                    )
+                )
+            else:
+                self.planner_last_lbl.configure(text="")
+
+            switch = getattr(self, "planner_enabled_switch", None)
+            if switch is not None and bool(switch.get()) != bool(state.get("enabled")):
+                if state.get("enabled"):
+                    switch.select()
+                else:
+                    switch.deselect()
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return
+
+    def _planner_set_form_status(self, key="", tone="muted", **kwargs):
+        label = getattr(self, "planner_form_status_lbl", None)
+        if label is None:
+            return
+        colors = getattr(self, "_design_colors", None) or ui.design_b_style()
+        try:
+            label.configure(
+                text=self._tr(key, **kwargs) if key else "",
+                text_color=colors.get(tone, colors["muted"]),
+            )
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _read_planner_form(self):
+        deadline_entry = getattr(self, "planner_deadline_entry", None)
+        needed_entry = getattr(self, "planner_needed_entry", None)
+        if deadline_entry is None or needed_entry is None:
+            return None, ("planner.error.deadline", {})
+        deadline_text = str(deadline_entry.get() or "").strip()
+        if deadline_text and planner.parse_deadline(deadline_text) is None:
+            return None, ("planner.error.deadline", {})
+        needed_text = str(needed_entry.get() or "").strip().replace(",", ".")
+        if needed_text:
+            try:
+                hours = float(needed_text)
+            except (TypeError, ValueError, OverflowError):
+                return None, ("planner.error.needed", {})
+            if not math.isfinite(hours) or hours <= 0 or hours > 8760:
+                return None, ("planner.error.needed", {})
+            needed_minutes = int(round(hours * 60))
+        else:
+            needed_minutes = 0
+        slots = {str(index): [] for index in range(7)}
+        day_switches = getattr(self, "planner_day_switches", {}) or {}
+        day_starts = getattr(self, "planner_day_starts", {}) or {}
+        day_ends = getattr(self, "planner_day_ends", {}) or {}
+        for index in range(7):
+            switch = day_switches.get(index)
+            if switch is None or not bool(switch.get()):
+                continue
+            day_name = self._tr("planner.day." + planner.WEEKDAYS[index])
+            start_entry = day_starts.get(index)
+            end_entry = day_ends.get(index)
+            start_text = str(
+                start_entry.get() if start_entry is not None else ""
+            ).strip()
+            end_text = str(
+                end_entry.get() if end_entry is not None else ""
+            ).strip()
+            start = planner.parse_time(start_text)
+            end = planner.parse_time(end_text)
+            if start is None or end is None:
+                return None, ("planner.error.time", {"day": day_name})
+            if end <= start:
+                return None, (
+                    "planner.error.end_after_start",
+                    {"day": day_name},
+                )
+            slots[str(index)] = [
+                {"start": planner.format_time(start), "end": planner.format_time(end)}
+            ]
+        return {
+            "deadline": deadline_text,
+            "needed_minutes": needed_minutes,
+            "slots": slots,
+        }, None
+
+    def save_planner(self, silent=False):
+        payload, error = self._read_planner_form()
+        if error is not None:
+            key, kwargs = error
+            self._planner_set_form_status(key, "danger", **kwargs)
+            return False
+        state = getattr(self, "_planner_state", None)
+        if not isinstance(state, dict):
+            state = planner.default_state()
+        updated = dict(state)
+        updated["deadline"] = payload["deadline"]
+        updated["needed_minutes"] = payload["needed_minutes"]
+        updated["slots"] = payload["slots"]
+        if payload["needed_minutes"] > float(state.get("minutes_done") or 0) and bool(
+            state.get("goal_announced")
+        ):
+            updated["goal_announced"] = False
+        now_ts = time.time()
+        if float(updated.get("tracking_since") or 0) <= 0:
+            updated["tracking_since"] = now_ts
+        updated["updated_at"] = now_ts
+        normalized = planner.normalise_state(updated)
+        self._planner_state = normalized
+        if not planner.save_state(config.PLANNER_STATE_PATH, normalized):
+            self._planner_set_form_status("planner.save_failed", "danger")
+            return False
+        self._planner_set_form_status("planner.saved", "accent")
+        if not silent:
+            emitter = getattr(self, "append_log", None)
+            if callable(emitter):
+                week_slots = sum(
+                    len(items) for items in normalized["slots"].values()
+                )
+                emitter(
+                    self._tr(
+                        "planner.log.saved",
+                        needed=planner.format_duration(normalized["needed_minutes"]),
+                        date=normalized["deadline"] or "-",
+                        slots=week_slots,
+                    )
+                )
+        self._refresh_planner_ui(normalized)
+        ticker = getattr(self, "_planner_tick", None)
+        if callable(ticker):
+            try:
+                ticker(reschedule=False)
+            except TypeError:
+                ticker()
+        return True
+
+    def on_planner_enabled_toggle(self):
+        switch = getattr(self, "planner_enabled_switch", None)
+        if switch is None:
+            return
+        want = bool(switch.get())
+        if want and not self.save_planner(silent=True):
+            try:
+                switch.deselect()
+            except (tk.TclError, AttributeError):
+                pass
+            return
+        state = getattr(self, "_planner_state", None)
+        if not isinstance(state, dict):
+            state = planner.default_state()
+        updated = planner.set_enabled(state, want, now=datetime.now())
+        self._planner_state = updated
+        if not planner.save_state(config.PLANNER_STATE_PATH, updated):
+            self._planner_set_form_status("planner.save_failed", "danger")
+            try:
+                if state.get("enabled"):
+                    switch.select()
+                else:
+                    switch.deselect()
+            except (tk.TclError, AttributeError):
+                pass
+            return
+        try:
+            if want:
+                switch.select()
+            else:
+                switch.deselect()
+        except (tk.TclError, AttributeError):
+            pass
+        emitter = getattr(self, "append_log", None)
+        if callable(emitter):
+            emitter(
+                self._tr("planner.log.enabled" if want else "planner.log.disabled")
+            )
+        self._planner_set_form_status(
+            "planner.enabled_on" if want else "planner.enabled_off", "accent"
+        )
+        self._refresh_planner_ui(updated)
+        ticker = getattr(self, "_planner_tick", None)
+        if callable(ticker):
+            try:
+                ticker(reschedule=False)
+            except TypeError:
+                ticker()
+
+    def on_planner_login_toggle(self):
+        switch = getattr(self, "planner_login_switch", None)
+        if switch is None:
+            return
+        enabled = bool(switch.get())
+        settings = getattr(self, "settings", None)
+        if isinstance(settings, dict):
+            settings["auto_start"] = enabled
+        saver = getattr(self, "_save_settings_now", None)
+        if callable(saver):
+            saver()
+        existing = getattr(self, "_auto_start_switch", None)
+        if existing is not None:
+            try:
+                if enabled:
+                    existing.select()
+                else:
+                    existing.deselect()
+            except (tk.TclError, AttributeError):
+                pass
+        updater = getattr(self, "_update_auto_start_label", None)
+        if callable(updater):
+            updater()
+        apply_auto = getattr(self, "_apply_auto_start", None)
+        if callable(apply_auto):
+            try:
+                apply_auto(enabled)
+            except Exception:
+                pass
 
     # -- history page and real in-window chart --------------------------
     def _set_history_filter(self, account):
@@ -5864,6 +6755,9 @@ class GlobalExamDashboard(ctk.CTk):
             self._update_auto_start_label()
             self._refresh_activity_rows()
             self._refresh_multi_state()
+            refresh_planner = getattr(self, "_refresh_planner_ui", None)
+            if callable(refresh_planner):
+                refresh_planner()
             self._owner_refresh_tab_counts()
             title = getattr(self, "page_title_lbl", None)
             if title is not None:
@@ -8044,6 +8938,15 @@ class GlobalExamDashboard(ctk.CTk):
             self._apply_auto_start(bool(self.settings.get("auto_start", False)))
 
     def _update_auto_start_label(self):
+        planner_login = getattr(self, "planner_login_switch", None)
+        if planner_login is not None:
+            try:
+                if getattr(self, "settings", {}).get("auto_start"):
+                    planner_login.select()
+                else:
+                    planner_login.deselect()
+            except (tk.TclError, AttributeError):
+                pass
         label = getattr(self, "auto_start_status_lbl", None)
         if label is None:
             return
@@ -8679,6 +9582,17 @@ class GlobalExamDashboard(ctk.CTk):
                     setter(progress.STATE_LICENCE_INVALID)
                 return
             if name == "batch_complete":
+                planner_state = getattr(self, "_planner_state", None)
+                planner_on = bool(
+                    isinstance(planner_state, dict) and planner_state.get("enabled")
+                )
+                active = (
+                    planner_state.get("active_session")
+                    if isinstance(planner_state, dict)
+                    else None
+                )
+                if isinstance(active, dict) and active.get("owned"):
+                    self._planner_batch_completed = True
                 recorder = getattr(self, "_record_batch_history", None)
                 if callable(recorder):
                     recorder("completed", payload)
@@ -8720,9 +9634,10 @@ class GlobalExamDashboard(ctk.CTk):
                 show_summary = getattr(self, "_show_batch_summary", None)
                 if callable(show_summary):
                     show_summary("completed", payload)
-                if self.settings.get("auto_start"):
+                if self.settings.get("auto_start") and not planner_on:
                     # 24-7 mode: a finished batch is a planned stop, so close
-                    # the app and let the supervisor stop retrying.
+                    # the app and let the supervisor stop retrying. The planner
+                    # keeps the app open so the next free slots can still run.
                     self.exit_code = keepalive.EXIT_BATCH_DONE
                     message = self._tr("keepalive.log.batch_done")
                     try:
@@ -11252,6 +12167,16 @@ class GlobalExamDashboard(ctk.CTk):
         if resume:
             self.append_log("[RESUME] Browser reconnected. Continuing the batch...")
             self.update_status(self._tr("engine.reconnected"))
+        if getattr(self, "_planner_waiting_ready", False) and not getattr(
+            self.bot, "running", False
+        ):
+            self._planner_waiting_ready = False
+            ticker = getattr(self, "_planner_tick", None)
+            if callable(ticker):
+                try:
+                    ticker(reschedule=False)
+                except TypeError:
+                    ticker()
         if self._start_when_ready or resume:
             self._start_when_ready = False
             self.start_bot()
@@ -12010,7 +12935,7 @@ class GlobalExamDashboard(ctk.CTk):
         self._sync_action_buttons()
         self._refresh_next_step()
 
-    def stop_bot(self):
+    def stop_bot(self, reason="user"):
         multi_bot = getattr(self, "_multi_bot", None)
         multi_interrupted = bool(
             multi_bot is not None and getattr(multi_bot, "running", False)
@@ -12032,7 +12957,8 @@ class GlobalExamDashboard(ctk.CTk):
         report_idle = getattr(self.bot, "report_live_action", None)
         if callable(report_idle):
             report_idle(self._tr("live.screen.idle"))
-        self.append_log("[PAUSED] Bot paused by user.")
+        if reason != "planner":
+            self.append_log("[PAUSED] Bot paused by user.")
         if interrupted and not self._batch_paused_recorded:
             recorder = getattr(self, "_record_batch_history", None)
             if callable(recorder):
@@ -12050,7 +12976,8 @@ class GlobalExamDashboard(ctk.CTk):
             self._refresh_history_window()
         if multi_interrupted:
             self._record_multi_history(2, "stopped")
-            self.append_log("[ACCOUNT 2 PAUSED] Bot paused by user.")
+            if reason != "planner":
+                self.append_log("[ACCOUNT 2 PAUSED] Bot paused by user.")
             self._refresh_history_window()
         self._sync_action_buttons()
         self._refresh_next_step()
@@ -12858,6 +13785,13 @@ class GlobalExamDashboard(ctk.CTk):
             except (tk.TclError, ValueError):
                 pass
             self._settings_job = None
+        planner_job = getattr(self, "_planner_tick_job", None)
+        if planner_job is not None:
+            try:
+                self.after_cancel(planner_job)
+            except (tk.TclError, ValueError):
+                pass
+            self._planner_tick_job = None
         self._save_settings_now()
         self.bot.running = False
         self.bot.shutdown_requested = True

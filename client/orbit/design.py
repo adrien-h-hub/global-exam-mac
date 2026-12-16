@@ -79,6 +79,7 @@ WINDOW_MIN_HEIGHT = 620
 RAIL_ICONS = {
     "logo": "O",
     "console": "▣",
+    "planning": "▦",
     "activities": "☰",
     "settings": "⚙",
     "history": "◷",
@@ -86,9 +87,18 @@ RAIL_ICONS = {
     "update": "↻",
     "owner": "★",
 }
-RAIL_PAGES = ("console", "activities", "settings", "history", "multi", "update")
+RAIL_PAGES = (
+    "console",
+    "planning",
+    "activities",
+    "settings",
+    "history",
+    "multi",
+    "update",
+)
 RAIL_LABEL_KEYS = {
     "console": "nav.console",
+    "planning": "nav.planning",
     "activities": "nav.activities",
     "settings": "nav.settings",
     "history": "nav.history",
