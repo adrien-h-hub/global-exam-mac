@@ -174,7 +174,7 @@ def test_owner_panel_renders_pending_requests_and_licences(monkeypatch):
         "load_owner_credentials",
         lambda **kwargs: (
             "https://project.supabase.co",
-            "test-owner-key",
+            "sb_secret_test_owner_key",
             "/tmp/orbit/owner_key.json",
         ),
     )
@@ -403,7 +403,7 @@ def test_owner_key_loader_uses_file_or_environment_and_ignores_bundled_key(tmp_p
         json.dumps(
             {
                 "SUPABASE_URL": "https://file.supabase.co",
-                "SUPABASE_SERVICE_ROLE_KEY": "file-key",
+                "SUPABASE_SERVICE_ROLE_KEY": "sb_secret_file_key",
             }
         ),
         encoding="utf-8",
@@ -415,19 +415,19 @@ def test_owner_key_loader_uses_file_or_environment_and_ignores_bundled_key(tmp_p
     )
     assert (url, key, path) == (
         "https://file.supabase.co",
-        "file-key",
+        "sb_secret_file_key",
         str(key_file),
     )
 
     env_url, env_key, _ = owner.load_owner_credentials(
         env={
             "SUPABASE_URL": "https://env.supabase.co",
-            "SUPABASE_SERVICE_ROLE_KEY": "env-key",
+            "SUPABASE_SERVICE_ROLE_KEY": "sb_secret_env_key",
         },
         data_dir=tmp_path / "empty",
         app_secrets={"SUPABASE_URL": "https://bundled.supabase.co"},
     )
-    assert (env_url, env_key) == ("https://env.supabase.co", "env-key")
+    assert (env_url, env_key) == ("https://env.supabase.co", "sb_secret_env_key")
 
     url, key, path = owner.load_owner_credentials(
         env={},

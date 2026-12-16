@@ -9,9 +9,6 @@ on:
       - "v*"
   pull_request:
 
-permissions:
-  contents: write
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -40,7 +37,7 @@ jobs:
           python -m pip install --only-binary=cryptography -r requirements.txt pytest ruff pyyaml
 
       - name: Lint Python
-        run: ruff check client scripts main.py --select E9,F --no-cache
+        run: ruff check client scripts main.py launcher.py --select E9,F --no-cache
 
       - name: Check shell scripts
         run: |
@@ -139,7 +136,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content client/VERSION -Raw).Trim()
-          Compress-Archive -Path "dist/Global Exam Bot.exe" `
+          Compress-Archive -Path "dist/Global Exam Bot.exe", "dist/Global Exam Bot.exe.version" `
             -DestinationPath "dist/Global-Exam-Bot-$version-windows-x64.zip" -Force
 
       - name: Upload the Windows exe
@@ -159,9 +156,9 @@ jobs:
       dmg: ${{ steps.dmg.outputs.path }}
       signed: ${{ steps.signing.outputs.enabled }}
       notarized: ${{ steps.signing.outputs.enabled }}
-    # macos-13 was retired by GitHub on 4 December 2025; macos-15-intel is the
-    # supported Intel runner and avoids waiting for a separate arm64 runner.
-    runs-on: macos-15-intel
+    # Build on macos-26 to avoid the long macos-15-intel queue. The universal2
+    # target still runs on both Apple silicon and Intel Macs.
+    runs-on: macos-26
     timeout-minutes: 30
 
     steps:
@@ -575,6 +572,8 @@ jobs:
       - tests
       - windows
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -691,6 +690,8 @@ jobs:
       needs.publish.result == 'success' &&
       needs.macos.result == 'success' &&
       needs.macos.outputs.dmg != ''
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 30
 

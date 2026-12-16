@@ -115,11 +115,7 @@ def download(url, destination, opener=urllib.request.urlopen):
 
 def _release_digest(manifest, platform_key):
     if platform_key == "windows":
-        return (
-            str(manifest.get("windows_sha256") or manifest.get("sha256") or "")
-            .strip()
-            .lower()
-        )
+        return str(manifest.get("windows_sha256") or "").strip().lower()
     return (
         str(manifest.get("macos_sha256") or manifest.get("sha256") or "")
         .strip()
@@ -132,7 +128,7 @@ def _validate_release(manifest, platform_key):
     url = str(manifest.get(platform_key + "_url") or "").strip()
     expected = _release_digest(manifest, platform_key)
     if not version or not url.lower().startswith("https://") or len(expected) != 64:
-        raise RuntimeError("The " + platform_key + " update manifest is incomplete.")
+        raise RuntimeError("This release is not available for this platform yet.")
     return version, url, expected
 
 
@@ -182,7 +178,7 @@ def _replace_with_retry(source, target, attempts=30):
             last_error = error
             time.sleep(1)
     raise RuntimeError(
-        "Close Global Exam Bot and run the installer again: " + str(last_error)
+        "Close Global Exam Bot and run Setup again: " + str(last_error)
     )
 
 

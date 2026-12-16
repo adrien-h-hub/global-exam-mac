@@ -21,6 +21,20 @@ ICON_ICO = ROOT / "build" / "Global-Exam-Bot.ico"
 EXE_NAME = "Global Exam Bot.exe"
 
 
+def version_sidecar_path(exe):
+    """Path of the version sidecar shipped inside the Windows ZIP."""
+    exe = Path(exe)
+    return exe.with_name(exe.name + ".version")
+
+
+def write_version_sidecar(exe, version):
+    """Write the version sidecar next to the built exe."""
+    sidecar = version_sidecar_path(exe)
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(str(version).strip() + "\n", encoding="ascii")
+    return sidecar
+
+
 def make_icon(destination=ICON_ICO):
     """Create a Windows .ico from the shared 1024 px PNG."""
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -78,7 +92,8 @@ def build(clean=True, icon=True, extra_args=None):
     exe = ROOT / "dist" / EXE_NAME
     if not exe.is_file():
         raise SystemExit(f"PyInstaller did not write dist/{EXE_NAME}")
-    print(f"built={exe} version={version}")
+    sidecar = write_version_sidecar(exe, version)
+    print(f"built={exe} version={version} sidecar={sidecar}")
     return exe
 
 

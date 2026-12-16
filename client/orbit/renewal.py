@@ -14,12 +14,11 @@ MAX_MESSAGE = 500
 
 
 def clean_url(value):
-    """Return a usable http(s) link, or an empty string."""
+    """Return a usable https link, or an empty string."""
     text = str(value or "").strip()
     if not text or len(text) > MAX_URL:
         return ""
-    lower = text.lower()
-    if not (lower.startswith("https://") or lower.startswith("http://")):
+    if not text.lower().startswith("https://"):
         return ""
     return text
 

@@ -10,11 +10,37 @@ import ssl
 import time
 import urllib.error
 
+from . import i18n
+
 TRANSIENT_HTTP_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
+def is_certificate_error(error):
+    """True for TLS certificate failures, which must never be retried."""
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return True
+    if isinstance(error, urllib.error.URLError):
+        reason = getattr(error, "reason", None)
+        if isinstance(reason, BaseException):
+            return is_certificate_error(reason)
+        text = str(reason or "").lower()
+        return "certificate" in text or "cert_verify" in text
+    if isinstance(error, ssl.SSLError):
+        text = " ".join(
+            str(part or "") for part in (getattr(error, "reason", ""), error)
+        ).lower()
+        return (
+            "certificate" in text
+            or "cert_verify" in text
+            or "certificate_verify_failed" in text
+        )
+    return False
 
 
 def is_transient(error):
     """Whether retrying the same request could plausibly succeed."""
+    if is_certificate_error(error):
+        return False
     if isinstance(error, urllib.error.HTTPError):
         return int(getattr(error, "code", 0) or 0) in TRANSIENT_HTTP_STATUS
     if isinstance(error, urllib.error.URLError):
@@ -70,13 +96,13 @@ def retry_call(
 
 
 def describe_error(error):
-    """Short, user-facing explanation for a network failure."""
+    """Short, translated explanation for a network failure."""
     if isinstance(error, urllib.error.HTTPError):
-        return f"serveur indisponible (HTTP {getattr(error, 'code', '?')})"
+        return i18n.t("net.error.http", code=getattr(error, "code", "?"))
     if isinstance(error, urllib.error.URLError):
-        return "hors ligne ou serveur injoignable"
+        return i18n.t("net.error.offline")
     if isinstance(error, ssl.SSLError):
-        return "connexion TLS refusée"
+        return i18n.t("net.error.tls")
     if isinstance(error, TimeoutError):
-        return "délai réseau dépassé"
+        return i18n.t("net.error.timeout")
     return str(error) or error.__class__.__name__

@@ -121,7 +121,7 @@ def test_empty_url_and_message_leave_no_dead_button():
 
 
 @pytest.mark.parametrize(
-    "url", ["javascript:alert(1)", "ftp://example.com/file", "not a url"]
+    "url", ["javascript:alert(1)", "http://example.com/file", "ftp://example.com/file", "not a url"]
 )
 def test_a_non_http_link_is_ignored(url):
     info = renewal.banner({"days_left": 1, "renew_url": url})

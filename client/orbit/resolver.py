@@ -277,9 +277,31 @@ _RESOLVE_SCRIPT = r"""
     const isSkipText = (value) => /^(passer|skip)(\s|$)/.test(norm(value).toLowerCase());
     const skipSafe = (el) => fieldMode || allowsSkip
         || (!isSkipText(visibleText(el)) && !isSkipText(accessibleName(el)));
-    const fields = () => fieldSelector
-        ? Array.from(document.querySelectorAll(fieldSelector))
-        : [];
+    const chromeSelector = 'header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"], [role="dialog"], .cookie, [class*="cookie"], [id*="cookie"], .modal, [class*="modal"], [class*="navbar"]';
+    const inChrome = (el) => !!(el && el.closest && el.closest(chromeSelector));
+    const questionScope = () => {
+        const roots = [
+            '[data-question-id]', '[data-question]', '.question', '.question-container',
+            '.exam-question', '.quiz-question', '[class*="question"]',
+            '[class*="answer"]', 'form', 'main', '[role="main"]'
+        ];
+        for (const selector of roots) {
+            const nodes = Array.from(document.querySelectorAll(selector));
+            for (const node of nodes) {
+                if (!visible(node) || inChrome(node)) continue;
+                return node;
+            }
+        }
+        return document.querySelector('#app') || document.body || document.documentElement;
+    };
+    const fields = () => {
+        if (!fieldSelector) return [];
+        const scope = questionScope();
+        if (!scope) return [];
+        return Array.from(scope.querySelectorAll(fieldSelector)).filter((el) =>
+            !inChrome(el) && !el.closest('[role="dialog"]')
+        );
+    };
     const clickables = () => Array.from(document.querySelectorAll(clickSelector))
         .concat(Array.from(document.querySelectorAll('#app *')).filter((el) => {
             if (el.closest(clickSelector)) return false;
@@ -561,12 +583,37 @@ async def has_visible(page, field_kind):
     }.get(str(field_kind or ""))
     if not selector:
         return False
-    script = """(selector) => Array.from(document.querySelectorAll(selector)).some((el) => {
-        const rect = el.getBoundingClientRect();
-        const style = window.getComputedStyle(el);
-        return rect.width >= 8 && rect.height >= 8
-            && style.display !== 'none' && style.visibility !== 'hidden';
-    })"""
+    script = """(selector) => {
+        const chromeSelector = 'header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"], [role="dialog"], .cookie, [class*="cookie"], [id*="cookie"], .modal, [class*="modal"], [class*="navbar"]';
+        const visible = (el) => {
+            if (!el) return false;
+            const rect = el.getBoundingClientRect();
+            const style = window.getComputedStyle(el);
+            return rect.width >= 8 && rect.height >= 8
+                && style.display !== 'none' && style.visibility !== 'hidden';
+        };
+        const inChrome = (el) => !!(el && el.closest && el.closest(chromeSelector));
+        const roots = [
+            '[data-question-id]', '[data-question]', '.question', '.question-container',
+            '.exam-question', '.quiz-question', '[class*="question"]',
+            '[class*="answer"]', 'form', 'main', '[role="main"]'
+        ];
+        let scope = null;
+        for (const rootSelector of roots) {
+            for (const node of Array.from(document.querySelectorAll(rootSelector))) {
+                if (!visible(node) || inChrome(node)) continue;
+                scope = node;
+                break;
+            }
+            if (scope) break;
+        }
+        if (!scope) scope = document.querySelector('#app');
+        if (!scope) return false;
+        return Array.from(scope.querySelectorAll(selector)).some((el) => {
+            if (inChrome(el) || el.closest('[role="dialog"]')) return false;
+            return visible(el);
+        });
+    }"""
     try:
         return bool(await _maybe_await(page.evaluate(script, selector)))
     except Exception:

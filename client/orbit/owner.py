@@ -18,7 +18,6 @@ OWNER_KEY_NAMES = (
     "SUPABASE_SERVICE_ROLE_KEY",
     "SUPABASE_SERVICE_KEY",
     "SERVICE_ROLE_KEY",
-    "SUPABASE_KEY",
 )
 
 try:  # Imported lazily in tests through the ``_supabase_create_client`` seam.
@@ -65,11 +64,22 @@ def _owner_file(data_dir=None):
     return base / OWNER_FILE_NAMES[0], {}
 
 
+def _privileged_key(key):
+    """True only for a Supabase service-role key (never an anon key)."""
+    try:
+        from .auth import _privileged_key as is_privileged
+
+        return bool(is_privileged(key))
+    except Exception:
+        return False
+
+
 def load_owner_credentials(env=None, data_dir=None, app_secrets=None):
     """Return ``(url, service_key, key_path)`` without ever raising.
 
     Environment values take precedence over the owner file. The URL may also
     come from the bundled publishable secrets, but the privileged key may not.
+    ``SUPABASE_KEY`` is never accepted as an owner key.
     """
     env = os.environ if env is None else env
     env_data = {str(key).upper(): value for key, value in env.items()}
@@ -87,18 +97,21 @@ def load_owner_credentials(env=None, data_dir=None, app_secrets=None):
         return ""
 
     url = (
-        pick(file_data, ("SUPABASE_URL", "SUPABASE_PROJECT_URL"))
-        or pick(env_data, ("SUPABASE_URL", "SUPABASE_PROJECT_URL"))
+        pick(env_data, ("SUPABASE_URL", "SUPABASE_PROJECT_URL"))
+        or pick(file_data, ("SUPABASE_URL", "SUPABASE_PROJECT_URL"))
         or bundled_url
     )
-    key = pick(file_data, OWNER_KEY_NAMES) or pick(env_data, OWNER_KEY_NAMES)
+    candidate = pick(env_data, OWNER_KEY_NAMES) or pick(file_data, OWNER_KEY_NAMES)
+    key = candidate if _privileged_key(candidate) else ""
     return url, key, str(path)
 
 
 def owner_credentials_ready(url, key):
-    """True when a usable https URL and a non-empty owner key exist."""
-    return bool(str(url or "").strip().lower().startswith("https://")) and bool(
-        str(key or "").strip()
+    """True when a usable https URL and a privileged owner key exist."""
+    return (
+        bool(str(url or "").strip().lower().startswith("https://"))
+        and bool(str(key or "").strip())
+        and _privileged_key(key)
     )
 
 
@@ -175,6 +188,7 @@ def decide_account(
     note="",
     license_key=None,
     plan=None,
+    overwrite=False,
 ):
     params = {
         "p_request_id": int(request_id),
@@ -185,6 +199,7 @@ def decide_account(
         "p_end_date": None,
         "p_note": (note or "").strip(),
         "p_decided_by": "owner-panel",
+        "p_overwrite": bool(overwrite),
     }
     return _action(client, "decide_account", params)
 
@@ -220,12 +235,17 @@ def set_plan(client, license_key, plan):
 
 
 def set_renewal(client, license_key, renew_url, renew_message):
+    from . import renewal
+
+    url = str(renew_url or "").strip()
+    if url and not renewal.clean_url(url):
+        return {"ok": False, "error": "invalid_url"}
     return _action(
         client,
         "admin_set_renewal",
         {
             "p_license_key": str(license_key or "").strip(),
-            "p_renew_url": str(renew_url or "").strip(),
+            "p_renew_url": url,
             "p_renew_message": str(renew_message or "").strip(),
         },
     )

@@ -409,7 +409,7 @@ def test_fetch_manifest_reports_exhausted_retries():
         calls.append(True)
         raise urllib.error.URLError(TimeoutError("offline"))
 
-    with pytest.raises(launcher.UpdateError, match="hors ligne"):
+    with pytest.raises(launcher.UpdateError, match="manifest inaccessible"):
         launcher.fetch_manifest(
             "https://x", opener=opener, attempts=2, sleep=lambda _: None
         )
@@ -702,9 +702,123 @@ def test_windows_rollback_waits_for_the_file_lock_and_retries():
     assert "Wait-OrbitFileUnlocked -Path 'C:\\Apps\\OrbitAutoPilot.exe'" in script
     assert "Copy-Item -LiteralPath 'C:\\Apps\\OrbitAutoPilot.exe.previous'" in script
     assert "Start-Process -FilePath 'C:\\Apps\\OrbitAutoPilot.exe'" in script
+    assert "Copy-Item -LiteralPath 'C:\\Apps\\OrbitAutoPilot.exe.previous.version'" in script
+    assert "Destination 'C:\\Apps\\OrbitAutoPilot.exe.version'" in script
     assert "start_new_session" not in script
     headless = launcher.build_windows_rollback_script("a.exe", "b.exe", 1, relaunch=False)
     assert "Start-Process" not in headless
+
+
+def test_helper_trap_writes_failure_and_reopens_when_backup_fails(tmp_path):
+    import plistlib
+    import subprocess
+
+    def make_app(base, version, marker):
+        app = tmp_path / base / "OrbitAutoPilot.app"
+        contents = app / "Contents"
+        contents.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleShortVersionString": version})
+        )
+        (app / "marker.txt").write_text(marker, encoding="utf-8")
+        return app
+
+    shims = tmp_path / "bin"
+    shims.mkdir()
+    ditto = shims / "ditto"
+    ditto.write_text(
+        '#!/bin/sh\ncase "$2" in *.previous) exit 1;; esac\nrm -rf "$2"\ncp -R "$1" "$2"\n',
+        encoding="utf-8",
+    )
+    ditto.chmod(0o755)
+    opened = tmp_path / "opened"
+    open_shim = shims / "open"
+    open_shim.write_text(
+        f'#!/bin/sh\necho "$1" >> "{opened}"\nexit 0\n', encoding="utf-8"
+    )
+    open_shim.chmod(0o755)
+    xattr = shims / "xattr"
+    xattr.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    xattr.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = str(shims) + os.pathsep + env.get("PATH", "")
+
+    dead = subprocess.Popen(["/bin/true"])
+    dead.wait()
+    installed = make_app("installed", "3.4.8", "old")
+    staged = make_app("staged", "3.4.9", "new")
+    result = tmp_path / "result.json"
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    script = launcher.build_helper_script(
+        str(staged),
+        str(installed),
+        dead.pid,
+        workdir=str(workdir),
+        relaunch=True,
+        expected_version="3.4.9",
+        result_path=str(result),
+    )
+    assert "trap orbit_exit_trap EXIT" in script
+    helper = launcher.write_helper(script, workdir=str(workdir))
+    completed = subprocess.run(["/bin/sh", helper], env=env, capture_output=True, text=True)
+    assert completed.returncode != 0
+    assert launcher.read_update_result(str(result))["status"] == "failed"
+    assert (installed / "marker.txt").read_text() == "old"
+    assert str(installed) in opened.read_text()
+
+
+def test_helper_checks_final_open_and_reports_failure(tmp_path):
+    import plistlib
+    import subprocess
+
+    def make_app(base, version, marker):
+        app = tmp_path / base / "OrbitAutoPilot.app"
+        contents = app / "Contents"
+        contents.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleShortVersionString": version})
+        )
+        (app / "marker.txt").write_text(marker, encoding="utf-8")
+        return app
+
+    shims = tmp_path / "bin"
+    shims.mkdir()
+    ditto = shims / "ditto"
+    ditto.write_text('#!/bin/sh\nrm -rf "$2"\ncp -R "$1" "$2"\n', encoding="utf-8")
+    ditto.chmod(0o755)
+    open_shim = shims / "open"
+    open_shim.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    open_shim.chmod(0o755)
+    xattr = shims / "xattr"
+    xattr.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    xattr.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = str(shims) + os.pathsep + env.get("PATH", "")
+
+    dead = subprocess.Popen(["/bin/true"])
+    dead.wait()
+    installed = make_app("installed", "3.4.8", "old")
+    staged = make_app("staged", "3.4.9", "new")
+    result = tmp_path / "result.json"
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    script = launcher.build_helper_script(
+        str(staged),
+        str(installed),
+        dead.pid,
+        workdir=str(workdir),
+        relaunch=True,
+        expected_version="3.4.9",
+        result_path=str(result),
+    )
+    helper = launcher.write_helper(script, workdir=str(workdir))
+    completed = subprocess.run(["/bin/sh", helper], env=env, capture_output=True, text=True)
+    assert completed.returncode == 1
+    assert (installed / "marker.txt").read_text() == "new"
+    loaded = launcher.read_update_result(str(result))
+    assert loaded["status"] == "failed"
+    assert "could not reopen" in loaded["detail"]
 
 
 def test_stage_windows_zip_extracts_the_exe(tmp_path):
@@ -777,13 +891,14 @@ def test_windows_manifest_url_defaults_to_the_release_manifest(monkeypatch):
     )
 
 
-def _windows_zip_bytes(exe=b"new-build"):
+def _windows_zip_bytes(exe=b"new-build", version="3.6.0"):
     import io
     import zipfile
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("OrbitAutoPilot.exe", exe)
+        archive.writestr("OrbitAutoPilot.exe.version", version + "\n")
     return buffer.getvalue()
 
 
@@ -859,12 +974,12 @@ def test_run_windows_exe_artifact_is_staged_for_the_helper(monkeypatch, tmp_path
     )
     monkeypatch.setattr(launcher, "fetch_manifest", lambda *a, **k: parsed)
     monkeypatch.setattr(launcher, "current_version", lambda: "3.5.9")
-    monkeypatch.setattr(
-        launcher,
-        "download",
-        lambda url, destination, **kwargs: open(destination, "wb").write(payload)
-        and destination,
-    )
+    def download_with_sidecar(url, destination, **kwargs):
+        open(destination, "wb").write(payload)
+        open(destination + ".version", "w", encoding="utf-8").write("3.6.0\n")
+        return destination
+
+    monkeypatch.setattr(launcher, "download", download_with_sidecar)
     target = tmp_path / "OrbitAutoPilot.exe"
     target.write_bytes(b"old")
     workdir = tmp_path / "work"
@@ -1060,6 +1175,8 @@ def test_verify_staged_version_reads_the_macos_info_plist(tmp_path):
 def test_verify_staged_version_reads_the_windows_sidecar(tmp_path):
     exe = tmp_path / "OrbitAutoPilot.exe"
     exe.write_bytes(b"new-build")
+    with pytest.raises(launcher.UpdateError, match="fichier de version"):
+        launcher.verify_staged_version(str(exe), "3.6.0", is_windows=True)
     (tmp_path / "OrbitAutoPilot.exe.version").write_text("3.6.0\n", encoding="utf-8")
     assert launcher.verify_staged_version(str(exe), "3.6.0", is_windows=True) is True
     with pytest.raises(launcher.UpdateError, match="version attendue"):
@@ -1212,7 +1329,10 @@ def test_run_writes_a_pending_result_and_reports_the_target(monkeypatch, tmp_pat
         "download",
         lambda url, destination, **kwargs: open(destination, "wb").write(b"payload") and destination,
     )
-    monkeypatch.setattr(launcher, "stage_archive", lambda *a, **k: str(tmp_path / "staged.app"))
+    staged_exe = tmp_path / "staged.exe"
+    staged_exe.write_bytes(b"staged")
+    (tmp_path / "staged.exe.version").write_text("3.5.0\n", encoding="utf-8")
+    monkeypatch.setattr(launcher, "stage_archive", lambda *a, **k: str(staged_exe))
     monkeypatch.setattr(
         launcher,
         "apply_update",

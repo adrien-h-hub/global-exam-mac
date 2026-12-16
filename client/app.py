@@ -18,7 +18,7 @@ import tkinter as tk
 import types
 import webbrowser
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from tkinter import filedialog
 from tkinter import messagebox as tk_messagebox
 
@@ -40,6 +40,7 @@ from .launcher import (
 )
 from .orbit import config
 from .orbit import (
+    analyzer,
     auth,
     health,
     history,
@@ -49,6 +50,7 @@ from .orbit import (
     design as design_b,
     macos as macos_module,
     multi as multi_mode,
+    multi_check,
     notify,
     owner,
     pacing,
@@ -2147,6 +2149,7 @@ class AccountRequestWindow(ctk.CTkToplevel):
         error = str((result or {}).get("error") or "invalid").lower()
         mapping = {
             "rate_limited": "account.error.rate_limited",
+            "pending_full": "account.error.pending_full",
             "pending_exists": "account.error.pending_exists",
             "duplicate": "account.error.pending_exists",
             "invalid_email": "account.error.invalid_email",
@@ -2259,6 +2262,16 @@ class GlobalExamDashboard(ctk.CTk):
         self._support_report_window = None
         self._support_ticket_sending = False
         self._support_ticket_pending = None
+        self._support_ticket_rows = []
+        self._owner_licence_filter = "all"
+        self._owner_licence_filter_cards = []
+        self._multi_startup_reset = False
+        self._multi_restart_pending = False
+        self._multi_check_rows = []
+        self._multi_last_report = ""
+        self._analysis_window = None
+        self._analysis_report_text = ""
+        self._analysis_result = {}
         self._last_status = ""
         self._onboarded = bool(self.settings["onboarded"])
         self._next_step_setup_report = None
@@ -2320,6 +2333,12 @@ class GlobalExamDashboard(ctk.CTk):
 
         apply_scaling(tk, self)
         self._build_ui()
+        if getattr(self, "_multi_startup_reset", False):
+            self.append_log(self._tr("multi.reset_on_start_log"))
+            self._multi_startup_reset = False
+            refresh_multi = getattr(self, "_refresh_multi_state", None)
+            if callable(refresh_multi):
+                refresh_multi()
         try:
             self.after(1000, self._tick_live_progress)
         except tk.TclError:
@@ -2888,8 +2907,16 @@ class GlobalExamDashboard(ctk.CTk):
         self.pages = {}
         self.current_page = "console"
         multi_state = multi_mode.load_state()
-        self._multi_enabled = bool(multi_state.get("enabled"))
-        self._multi_account2_connected = bool(multi_state.get("account_2_connected"))
+        # A stored multi session has no live account 2 engine after a restart.
+        # Reset it to disabled instead of showing a connected account 2.
+        self._multi_startup_reset = bool(multi_state.get("enabled"))
+        self._multi_enabled = False
+        self._multi_account2_connected = False
+        if self._multi_startup_reset:
+            try:
+                multi_mode.set_enabled(False)
+            except Exception:
+                pass
         self._multi_bot = None
         self._multi_thread = None
         self._multi_launch_result = None
@@ -3760,6 +3787,7 @@ class GlobalExamDashboard(ctk.CTk):
             ("prefs.devices", lambda: getattr(self, "open_devices")()),
             ("prefs.restart", lambda: getattr(self, "restart_engine")()),
             ("prefs.click_test", lambda: getattr(self, "test_validation_click")()),
+            ("prefs.analyze_page", lambda: getattr(self, "analyze_current_page")()),
             ("prefs.rollback", lambda: getattr(self, "rollback_app")()),
             ("prefs.about", lambda: getattr(self, "show_about")()),
             ("prefs.support_report", lambda: support_command()),
@@ -4220,6 +4248,46 @@ class GlobalExamDashboard(ctk.CTk):
             ),
             "multi.confirm_login",
         )
+        self.multi_check_row = ctk.CTkFrame(multi_body, fg_color="transparent")
+        self.multi_check_row.pack(anchor="w", pady=(10, 4))
+        self.multi_test_btn = self._static(
+            self._button(
+                self.multi_check_row,
+                role="outline",
+                text="",
+                width=200,
+                height=36,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: getattr(self, "run_multi_self_test")(),
+            ),
+            "multi.check.button",
+        )
+        self.multi_test_btn.pack(side="left", padx=(0, 8))
+        self.multi_copy_report_btn = self._static(
+            self._button(
+                self.multi_check_row,
+                role="ghost",
+                text="",
+                width=170,
+                height=36,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: getattr(self, "copy_multi_report")(),
+            ),
+            "multi.check.copy",
+        )
+        self.multi_copy_report_btn.pack(side="left")
+        self.multi_check_lbl = ctk.CTkLabel(
+            multi_body,
+            text="",
+            text_color=colors["muted"],
+            font=_font("mono", 8),
+            anchor="w",
+            justify="left",
+            wraplength=550,
+        )
+        self.multi_check_lbl.pack(anchor="w", pady=(0, 8))
 
         # ==================================================================
         # 6b -- MISE À JOUR (600 px card + 340 px column)
@@ -5065,6 +5133,15 @@ class GlobalExamDashboard(ctk.CTk):
             results = {}
             self._multi_launch_results = results
         results[account] = result
+        process = getattr(result, "process", None)
+        if account == 2:
+            bot = getattr(self, "_multi_bot", None)
+            if bot is not None:
+                bot.browser_process = process
+        elif account == 1:
+            bot = getattr(self, "bot", None)
+            if bot is not None:
+                bot.browser_process = process
         return result
 
     def _configure_multi_account_bot(self, bot, account, account_config):
@@ -5142,6 +5219,11 @@ class GlobalExamDashboard(ctk.CTk):
             cdp_port=account_config["debug_port"],
         )
         self._multi_bot = bot
+        results = getattr(self, "_multi_launch_results", None)
+        launch = results.get(2) if isinstance(results, dict) else None
+        process = getattr(launch, "process", None) if launch is not None else None
+        if process is not None:
+            bot.browser_process = process
         self._configure_multi_batch(bot)
         self._start_multi_engine(bot)
         return bot
@@ -5363,14 +5445,75 @@ class GlobalExamDashboard(ctk.CTk):
                 bot.running = False
             self.append_log(f"[ACCOUNT {number}] Engine paused.")
         elif name == "engine_stopped":
+            was_running = bool(bot is not None and getattr(bot, "running", False))
             if bot is not None:
                 bot.running = False
             self.append_log(f"[ACCOUNT {number}] Engine stopped.")
+            if (
+                number == 2
+                and getattr(self, "_multi_enabled", False)
+                and getattr(self, "_multi_account2_connected", False)
+            ):
+                self.append_log("[ACCOUNT 2] Restarting the second engine.")
+                restart = getattr(self, "_restart_multi_account_two", None)
+                if callable(restart):
+                    delay = getattr(self, "after", None)
+                    if callable(delay):
+                        try:
+                            delay(400, lambda: restart(resume=was_running))
+                        except Exception:
+                            restart(resume=was_running)
+                    else:
+                        restart(resume=was_running)
         elif name == "licence_invalid":
             self.append_log(f"[ACCOUNT {number}] Licence invalid.")
         sync = getattr(self, "_sync_action_buttons", None)
         if callable(sync):
             sync()
+
+    def _restart_multi_account_two(self, resume=False):
+        """Recreate and restart account 2's engine with the other engines."""
+        if getattr(self, "_closed", False):
+            return False
+        if not getattr(self, "_multi_enabled", False):
+            return False
+        if not getattr(self, "_multi_account2_connected", False):
+            return False
+        if getattr(self, "_multi_restart_pending", False):
+            return False
+        bot = getattr(self, "_multi_bot", None)
+        if bot is not None and callable(getattr(bot, "request_restart", None)):
+            if getattr(bot, "engine_alive", False):
+                bot.running = False
+                bot.request_restart()
+                bot.resume_after_reconnect = bool(resume)
+                return True
+        config2 = getattr(self, "_multi_config_2", None)
+        if not isinstance(config2, dict):
+            try:
+                config2 = multi_mode.account_config(2, detect_installed_browsers())
+            except Exception:
+                return False
+        if not config2.get("browser_candidate"):
+            return False
+        self._multi_config_2 = config2
+        self._multi_restart_pending = True
+        try:
+            launched = self._launch_multi_browser(2, config2["browser_candidate"])
+            if launched is None:
+                try:
+                    ready = multi_mode.debug_endpoint_ready(config2["debug_port"])
+                except Exception:
+                    ready = False
+                if not ready:
+                    return False
+            new_bot = self._start_multi_account_two(config2)
+            if new_bot is not None and resume:
+                self._configure_multi_batch(new_bot)
+                new_bot.running = True
+            return new_bot is not None
+        finally:
+            self._multi_restart_pending = False
 
     # -- presets, language and live retranslation -----------------------
     def _preset_menu_values(self):
@@ -5680,6 +5823,7 @@ class GlobalExamDashboard(ctk.CTk):
             self._owner_request_rows = []
             self._owner_licence_rows = []
             self._owner_ticket_rows = []
+            self._owner_licence_filter = "all"
             try:
                 bundled_secrets, _ = load_secrets()
             except Exception:
@@ -6025,15 +6169,102 @@ class GlobalExamDashboard(ctk.CTk):
             command=command,
         )
 
+    def _owner_is_expiring_soon(self, row, days=7):
+        row = row if isinstance(row, dict) else {}
+        if str(row.get("status") or "").strip().lower() == "blocked":
+            return False
+        end = plans.parse_date(row.get("end_date") or row.get("expires_at"))
+        if end is None:
+            return False
+        delta = (end - plans.today_date()).days
+        return 0 <= delta <= int(days)
+
+    def _owner_set_licence_filter(self, value):
+        self._owner_licence_filter = value if value in ("all", "expiring") else "all"
+        render = getattr(self, "_owner_render_licences", None)
+        if callable(render):
+            render(getattr(self, "_owner_licence_rows", []))
+        return self._owner_licence_filter
+
+    def _owner_extend_licence_days(self, row, days):
+        row = row if isinstance(row, dict) else {}
+        license_key = row.get("license_key")
+        if not license_key:
+            return None
+        base = plans.parse_date(row.get("end_date") or row.get("expires_at"))
+        today = plans.today_date()
+        if base is None or base < today:
+            base = today
+        new_end = base + timedelta(days=int(days))
+        self._owner_run_action(
+            lambda client: owner.extend_licence(
+                client, license_key, new_end.isoformat()
+            ),
+            "owner.success.extended",
+        )
+        return new_end.isoformat()
+
     def _owner_render_licences(self, rows):
         box = getattr(self, "_owner_licences_box", None)
         if box is None:
             return
         self._owner_clear_cards("_owner_licence_cards")
+        self._owner_clear_cards("_owner_licence_filter_cards")
         colors = getattr(self, "_owner_colors", None) or ui.dashboard_style(
             getattr(self, "appearance", "dark")
         )
         rows = [row for row in (rows or []) if isinstance(row, dict)]
+        expiring = []
+        for row in rows:
+            checker = getattr(self, "_owner_is_expiring_soon", None)
+            if callable(checker):
+                if checker(row, 7):
+                    expiring.append(row)
+            else:
+                end = plans.parse_date(row.get("end_date") or row.get("expires_at"))
+                status = str(row.get("status") or "").strip().lower()
+                if end is not None and status != "blocked":
+                    delta = (end - plans.today_date()).days
+                    if 0 <= delta <= 7:
+                        expiring.append(row)
+        current_filter = getattr(self, "_owner_licence_filter", "all")
+        if current_filter not in ("all", "expiring"):
+            current_filter = "all"
+        filter_cards = []
+        filter_row = ctk.CTkFrame(box, fg_color="transparent")
+        filter_row.pack(fill="x", padx=2, pady=(2, 6))
+        filter_cards.append(filter_row)
+        count_label = ctk.CTkLabel(
+            filter_row,
+            text=self._tr("owner.licences.expiring_count", count=len(expiring)),
+            text_color=colors["text"],
+            font=_font("body", 9, "bold"),
+            anchor="w",
+        )
+        count_label.pack(side="left", padx=(0, 8))
+        filter_cards.append(count_label)
+        for value, key in (
+            ("all", "owner.licences.filter_all"),
+            ("expiring", "owner.licences.filter_expiring"),
+        ):
+            text = self._tr(key, count=len(expiring))
+            button = ctk.CTkButton(
+                filter_row,
+                text=text,
+                height=28,
+                corner_radius=8,
+                border_width=0,
+                fg_color=colors["accent"] if current_filter == value else colors["soft"],
+                hover_color=colors["soft"],
+                text_color="#ffffff" if current_filter == value else colors["text"],
+                font=_font("body", 9),
+                command=lambda choice=value: self._owner_set_licence_filter(choice),
+            )
+            button.pack(side="left", padx=(0, 6))
+            filter_cards.append(button)
+        self._owner_licence_filter_cards = filter_cards
+        cards = []
+        display_rows = expiring if current_filter == "expiring" else rows
         if not rows:
             empty = ctk.CTkLabel(
                 box,
@@ -6044,10 +6275,23 @@ class GlobalExamDashboard(ctk.CTk):
                 justify="left",
             )
             empty.pack(fill="x", padx=8, pady=10)
-            self._owner_licence_cards = [empty]
+            cards.append(empty)
+            self._owner_licence_cards = cards
             return
-        cards = []
-        for row in rows:
+        if not display_rows:
+            empty = ctk.CTkLabel(
+                box,
+                text=self._tr("owner.licences.expiring_empty"),
+                text_color=colors["muted"],
+                font=_font("body", 10),
+                anchor="w",
+                justify="left",
+            )
+            empty.pack(fill="x", padx=8, pady=10)
+            cards.append(empty)
+            self._owner_licence_cards = cards
+            return
+        for row in display_rows:
             card = ctk.CTkFrame(
                 box,
                 fg_color=colors["surface_2"],
@@ -6110,15 +6354,19 @@ class GlobalExamDashboard(ctk.CTk):
                     block.pack(side="left", padx=(0, 4))
                 for key, handler in (
                     ("owner.action.extend", self._owner_extend_licence),
+                    ("owner.action.extend_7", None),
+                    ("owner.action.extend_30", None),
                     ("owner.action.change_plan", self._owner_change_plan),
                     ("owner.action.device_slots", self._owner_set_device_slots),
                     ("owner.action.renewal", self._owner_set_renewal),
                 ):
-                    button = self._owner_action_button(
-                        actions,
-                        key,
-                        lambda licence=row, fn=handler: fn(licence),
-                    )
+                    if key == "owner.action.extend_7":
+                        command = lambda licence=row: self._owner_extend_licence_days(licence, 7)
+                    elif key == "owner.action.extend_30":
+                        command = lambda licence=row: self._owner_extend_licence_days(licence, 30)
+                    else:
+                        command = lambda licence=row, fn=handler: fn(licence)
+                    button = self._owner_action_button(actions, key, command)
                     button.pack(side="left", padx=(0, 4))
             cards.append(card)
         self._owner_licence_cards = cards
@@ -7202,12 +7450,14 @@ class GlobalExamDashboard(ctk.CTk):
             or getattr(self, "export_support_bundle", None)
             or (lambda: None)
         )
+        analyzer_command = getattr(self, "analyze_current_page", lambda: None)
         action_rows = (
             ("prefs.history", self.open_history),
             ("prefs.setup", self.open_setup_check),
             ("prefs.devices", self.open_devices),
             ("prefs.restart", self.restart_engine),
             ("prefs.click_test", self.test_validation_click),
+            ("prefs.analyze_page", analyzer_command),
             ("prefs.rollback", self.rollback_app),
             ("prefs.about", self.show_about),
             ("prefs.support_report", support_command),
@@ -8287,6 +8537,299 @@ class GlobalExamDashboard(ctk.CTk):
         except (tk.TclError, RuntimeError):
             pass
 
+    # -- multi self-test and page analyzer --------------------------------
+    def _multi_check_line(self, check):
+        item = check if isinstance(check, dict) else {}
+        params = item.get("params") or {}
+        label_key = item.get("label_key") or "multi.check.port"
+        label = self._tr(label_key, **params)
+        detail_key = item.get("detail_key") or ""
+        detail_params = item.get("detail_params") or {}
+        if detail_key:
+            detail = self._tr(detail_key, **detail_params)
+        else:
+            detail = str(item.get("detail") or "")
+        mark = "PASS" if item.get("ok") else "FAIL"
+        return f"[{mark}] {label}" + (f" — {detail}" if detail else "")
+
+    def _multi_report_from_checks(self, checks):
+        lines = [self._tr("multi.check.button")]
+        lines.extend(self._multi_check_line(check) for check in checks or ())
+        return "\n".join(lines)
+
+    def run_multi_self_test(self, repair=True):
+        """Run the Mode multi checks and repair safe failures."""
+        if getattr(self, "_closed", False):
+            return []
+        self.append_log(self._tr("multi.check.running"))
+        try:
+            result = multi_check.run_multi_checks()
+        except Exception as exc:
+            result = {
+                "ok": False,
+                "checks": [
+                    {
+                        "id": "error",
+                        "ok": False,
+                        "label_key": "multi.check.button",
+                        "params": {},
+                        "detail": type(exc).__name__,
+                        "detail_key": "",
+                        "detail_params": {},
+                    }
+                ],
+            }
+        if repair and not result.get("ok"):
+            try:
+                multi_check.repair_multi()
+                result = multi_check.run_multi_checks()
+            except Exception:
+                pass
+        self._multi_check_done(result)
+        return result.get("checks") or []
+
+    def _multi_check_done(self, result):
+        checks = result.get("checks") if isinstance(result, dict) else []
+        checks = checks if isinstance(checks, list) else []
+        self._multi_check_rows = checks
+        self._multi_last_report = self._multi_report_from_checks(checks)
+        label = getattr(self, "multi_check_lbl", None)
+        if label is not None:
+            try:
+                colors = getattr(self, "_design_colors", None) or ui.design_b_style()
+                label.configure(
+                    text=self._multi_last_report,
+                    text_color=(
+                        colors.get("ok", colors["text"])
+                        if isinstance(result, dict) and result.get("ok")
+                        else colors.get("danger", colors["text"])
+                    ),
+                )
+            except (tk.TclError, AttributeError):
+                pass
+        failed = sum(1 for item in checks if not item.get("ok"))
+        if failed:
+            self.append_log(self._tr("multi.check.problems", count=failed))
+        elif checks:
+            self.append_log(self._tr("multi.check.all_ok"))
+        self._refresh_multi_state()
+
+    def copy_multi_report(self):
+        text = str(getattr(self, "_multi_last_report", "") or "")
+        if not text:
+            text = self._multi_report_from_checks(getattr(self, "_multi_check_rows", []))
+        if not text:
+            return False
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.update_idletasks()
+        except (tk.TclError, AttributeError):
+            return False
+        self.append_log(self._tr("multi.check.copied"))
+        return True
+
+    def _format_analysis_report(self, result):
+        data = result if isinstance(result, dict) else {}
+        url = str(data.get("url") or "-")
+        qtype = str(data.get("question_type") or "-")
+        source_raw = str(data.get("options_source") or "none")
+        source_key = "analyzer.source." + source_raw
+        source = self._tr(source_key)
+        if source == source_key:
+            source = source_raw
+        options = data.get("options") if isinstance(data.get("options"), list) else []
+        lines = [
+            self._tr("analyzer.report_url", url=url),
+            self._tr("analyzer.report_type", qtype=qtype),
+            self._tr("analyzer.report_options", count=len(options), source=source),
+        ]
+        for index, option in enumerate(options, 1):
+            item = option if isinstance(option, dict) else {}
+            right = self._tr("analyzer.report_right") if item.get("is_right") else ""
+            lines.append(
+                self._tr(
+                    "analyzer.report_option",
+                    index=index,
+                    text=str(item.get("text") or ""),
+                    right=right,
+                )
+            )
+        validation = data.get("validation") if isinstance(data.get("validation"), dict) else {}
+        if not validation.get("found"):
+            state = "missing"
+        elif validation.get("disabled"):
+            state = "disabled"
+        elif not validation.get("visible"):
+            state = "hidden"
+        elif validation.get("enabled"):
+            state = "enabled"
+        else:
+            state = "visible"
+        lines.append(
+            self._tr(
+                "analyzer.report_validation",
+                state=self._tr("analyzer.validation." + state),
+            )
+        )
+        selectors = data.get("selectors") if isinstance(data.get("selectors"), dict) else {}
+        matched = selectors.get("matched") if isinstance(selectors.get("matched"), dict) else {}
+        lines.append(self._tr("analyzer.report_selectors"))
+        lines.append(
+            self._tr(
+                "analyzer.report_selector_area",
+                selector=str(matched.get("question_area") or "-"),
+            )
+        )
+        lines.append(
+            self._tr(
+                "analyzer.report_selector_validation",
+                selector=str(matched.get("validation") or "-"),
+            )
+        )
+        option_selectors = matched.get("options")
+        if not isinstance(option_selectors, list):
+            option_selectors = []
+        lines.append(
+            self._tr(
+                "analyzer.report_selector_options",
+                selectors=", ".join(str(value) for value in option_selectors) or "-",
+            )
+        )
+        missing = data.get("missing") if isinstance(data.get("missing"), list) else []
+        translated_missing = []
+        for item in missing:
+            key = "analyzer.missing." + str(item)
+            label = self._tr(key)
+            translated_missing.append(label if label != key else str(item))
+        lines.append(
+            self._tr(
+                "analyzer.report_missing",
+                items=", ".join(translated_missing) or "-",
+            )
+        )
+        return "\n".join(lines)
+
+    def analyze_current_page(self):
+        """Read the current page without clicking, then show the dry-run report."""
+        if getattr(self, "_closed", False):
+            return None
+        self.append_log(self._tr("analyzer.running"))
+        bot = getattr(self, "bot", None)
+
+        def worker():
+            try:
+                result = analyzer.analyze_bot_page(bot)
+            except Exception as exc:
+                result = {
+                    "ok": False,
+                    "url": "",
+                    "question_type": "",
+                    "options": [],
+                    "options_source": "none",
+                    "validation": {"found": False, "visible": False, "enabled": False, "disabled": False},
+                    "selectors": {"matched": {}},
+                    "missing": ["page"],
+                    "error": type(exc).__name__ + ": " + str(exc),
+                }
+            schedule_ui(self, self._analyze_page_done, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def _analyze_page_done(self, result):
+        if getattr(self, "_closed", False):
+            return
+        self._analysis_result = result if isinstance(result, dict) else {}
+        self._analysis_report_text = self._format_analysis_report(self._analysis_result)
+        label = getattr(self, "_analysis_lbl", None)
+        if label is not None:
+            try:
+                label.configure(text=self._analysis_report_text)
+                window = getattr(self, "_analysis_window", None)
+                if window is not None:
+                    window.lift()
+                return
+            except (tk.TclError, AttributeError):
+                pass
+        window, _close, content, footer, colors = self._open_dialog(
+            "_analysis_window", "analyzer", 660, 580, 540, 460
+        )
+        if window is None:
+            return
+        self._analysis_colors = colors
+        self._analysis_lbl = ctk.CTkLabel(
+            content,
+            text=self._analysis_report_text,
+            text_color=colors["text"],
+            font=_font("mono", 8),
+            wraplength=560,
+            justify="left",
+            anchor="w",
+        )
+        self._analysis_lbl.pack(fill="both", expand=True, anchor="w", pady=(0, 8))
+        buttons = ctk.CTkFrame(content, fg_color="transparent")
+        buttons.pack(anchor="w", pady=(4, 0))
+        copy_button = self._dialog_button(
+            buttons, "analyzer.copy", self.copy_analysis_report, width=110, height=30
+        )
+        copy_button.pack(side="left", padx=(0, 6))
+        save_button = self._dialog_button(
+            buttons, "analyzer.save", self.save_analysis_report, width=120, height=30
+        )
+        save_button.pack(side="left")
+
+    def copy_analysis_report(self):
+        text = str(getattr(self, "_analysis_report_text", "") or "")
+        if not text:
+            return False
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.update_idletasks()
+        except (tk.TclError, AttributeError):
+            return False
+        self.append_log(self._tr("analyzer.copied"))
+        return True
+
+    def save_analysis_report(self):
+        text = str(getattr(self, "_analysis_report_text", "") or "")
+        if not text:
+            return None
+        try:
+            path = filedialog.asksaveasfilename(
+                title=self._tr("analyzer.save_title"),
+                defaultextension=".txt",
+                initialfile="page-analysis.txt",
+                filetypes=[("Text", "*.txt"), ("All files", "*")],
+            )
+        except Exception:
+            path = ""
+        if not path:
+            return None
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text + "\n")
+        except OSError as exc:
+            self.append_log(self._tr("analyzer.save_failed", message=str(exc)))
+            try:
+                tk_messagebox.showwarning(
+                    self._tr("analyzer.title"),
+                    self._tr("analyzer.save_failed", message=str(exc)),
+                )
+            except (tk.TclError, RuntimeError):
+                pass
+            return None
+        self.append_log(self._tr("analyzer.saved", path=path))
+        try:
+            tk_messagebox.showinfo(
+                self._tr("analyzer.title"),
+                self._tr("analyzer.saved", path=path),
+            )
+        except (tk.TclError, RuntimeError):
+            pass
+        return path
+
     def export_support_bundle(self):
         """Collect redacted diagnostics and the recent log on a worker thread."""
         self.append_log(self._tr("support.collecting"))
@@ -8363,7 +8906,7 @@ class GlobalExamDashboard(ctk.CTk):
                 self._tr("support.report_open_failed", message=detail)
             )
         window, close, content, footer, colors = self._open_dialog(
-            "_support_report_window", "support.report", 620, 420, 500, 330
+            "_support_report_window", "support.report", 640, 600, 520, 430
         )
         if window is None:
             return
@@ -8429,6 +8972,34 @@ class GlobalExamDashboard(ctk.CTk):
             anchor="w",
         )
         self._support_ticket_status_lbl.pack(fill="x", pady=(0, 4))
+        ctk.CTkLabel(
+            content,
+            text=self._tr("support.tickets.title"),
+            text_color=colors["text"],
+            font=_font("body", 10, "bold"),
+            anchor="w",
+            justify="left",
+        ).pack(fill="x", pady=(8, 2))
+        tickets_head = ctk.CTkFrame(content, fg_color="transparent")
+        tickets_head.pack(fill="x", pady=(0, 4))
+        self._support_tickets_btn = self._dialog_button(
+            tickets_head,
+            "support.tickets.refresh",
+            getattr(self, "refresh_my_tickets", lambda: None),
+            width=170,
+            height=28,
+        )
+        self._support_tickets_btn.pack(side="left")
+        self._support_tickets_lbl = ctk.CTkLabel(
+            content,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            wraplength=540,
+            justify="left",
+            anchor="w",
+        )
+        self._support_tickets_lbl.pack(fill="x", pady=(0, 6))
         actions = ctk.CTkFrame(footer, fg_color="transparent")
         self._support_ticket_send_btn = self._dialog_button(
             actions,
@@ -8454,6 +9025,9 @@ class GlobalExamDashboard(ctk.CTk):
             [self._support_ticket_send_btn, copy_button],
             close_button,
         )
+        refresh_tickets = getattr(self, "refresh_my_tickets", None)
+        if callable(refresh_tickets):
+            refresh_tickets()
 
     def _support_ticket_error_text(self, result):
         result = result if isinstance(result, dict) else {}
@@ -8577,6 +9151,9 @@ class GlobalExamDashboard(ctk.CTk):
                     pass
             self._support_ticket_pending = None
             self.append_log(self._tr("support.ticket.created_log", number=number))
+            refresh = getattr(self, "refresh_my_tickets", None)
+            if callable(refresh):
+                refresh()
             return
         message = self._support_ticket_error_text(result)
         if result_label is not None:
@@ -8599,6 +9176,103 @@ class GlobalExamDashboard(ctk.CTk):
             except (tk.TclError, AttributeError):
                 pass
         self.append_log(f"[SUPPORT] {message}")
+
+    def refresh_my_tickets(self):
+        """Load the signed-in user's own support tickets through the anon RPC."""
+        label = getattr(self, "_support_tickets_lbl", None)
+        if label is not None:
+            try:
+                colors = getattr(self, "_support_report_colors", {}) or {}
+                label.configure(
+                    text=self._tr("support.tickets.loading"),
+                    text_color=colors.get("muted", ""),
+                )
+            except (tk.TclError, AttributeError):
+                pass
+        supabase = getattr(self, "supabase", None)
+        username = str(getattr(self, "username", "") or "").strip()
+        license_key = str(getattr(self, "license_key", "") or "").strip()
+        if supabase is None or not username or not license_key:
+            self._support_tickets_done({"ok": False, "error": "not_ready"})
+            return None
+        try:
+            from .orbit.hwid import candidate_hwids
+
+            hwid = str(candidate_hwids()[0] or "").strip()
+        except Exception:
+            hwid = ""
+        if not hwid:
+            self._support_tickets_done({"ok": False, "error": "not_ready"})
+            return None
+
+        def worker():
+            try:
+                result = support.list_my_tickets(
+                    supabase,
+                    username=username,
+                    license_key=license_key,
+                    hwid=hwid,
+                )
+            except Exception as exc:
+                result = {"ok": False, "error": type(exc).__name__}
+            schedule_ui(self, self._support_tickets_done, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def _support_tickets_text(self, result):
+        data = result if isinstance(result, dict) else {}
+        if data.get("ok") is not True:
+            return self._tr("support.tickets.failed")
+        rows = data.get("rows")
+        if not isinstance(rows, list):
+            rows = data.get("tickets")
+        if not isinstance(rows, list) or not rows:
+            return self._tr("support.tickets.empty")
+        lines = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            number = row.get("ticket_number")
+            status = str(row.get("status") or "open").strip().lower()
+            status_text = self._tr("support.tickets.status." + status)
+            if status_text.startswith("support.tickets.status."):
+                status_text = status
+            date_text = str(
+                row.get("created_at") or row.get("updated_at") or ""
+            ).strip()[:16] or "—"
+            lines.append(
+                self._tr(
+                    "support.tickets.line",
+                    number=number if number is not None else "—",
+                    status=status_text,
+                    date=date_text,
+                )
+            )
+            reply = str(row.get("owner_reply") or "").strip()
+            if reply:
+                lines.append(self._tr("support.tickets.reply", reply=reply))
+            closed = str(row.get("closed_at") or "").strip()
+            if closed:
+                lines.append(self._tr("support.tickets.closed", date=closed[:16]))
+        return "\n".join(lines) if lines else self._tr("support.tickets.empty")
+
+    def _support_tickets_done(self, result):
+        self._support_ticket_rows = (
+            result.get("rows") if isinstance(result, dict) and result.get("ok") else []
+        ) or []
+        label = getattr(self, "_support_tickets_lbl", None)
+        if label is None:
+            return
+        colors = getattr(self, "_support_report_colors", {}) or {}
+        ok = isinstance(result, dict) and result.get("ok") is True
+        try:
+            label.configure(
+                text=self._support_tickets_text(result),
+                text_color=colors.get("text" if ok else "danger", ""),
+            )
+        except (tk.TclError, AttributeError):
+            pass
 
     def copy_support_summary(self):
         """Copy report.txt text from the last support report."""
@@ -11116,8 +11790,18 @@ class GlobalExamDashboard(ctk.CTk):
             return
         self._clear_engine_failure()
         was_running = self.bot.running
+        multi_bot = getattr(self, "_multi_bot", None)
+        multi_was_running = bool(
+            multi_bot is not None and getattr(multi_bot, "running", False)
+        )
         self.bot.running = False
         self.countdown_active = False
+        if multi_was_running and multi_bot is not None:
+            multi_bot.running = False
+        if getattr(self, "_multi_enabled", False) and multi_bot is not None:
+            restart_multi = getattr(self, "_restart_multi_account_two", None)
+            if callable(restart_multi):
+                restart_multi(resume=multi_was_running)
         self._sync_action_buttons()
         self.append_log("[ENGINE] " + self._tr("engine.restarting"))
         self.update_status(self._tr("engine.restarting"))

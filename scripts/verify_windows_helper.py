@@ -82,6 +82,9 @@ def main():
         helper_dir.mkdir()
         target.write_bytes(b"old-build")
         staged.write_bytes(b"new-build")
+        target_sidecar = Path(str(target) + ".version")
+        previous_sidecar = Path(str(previous) + ".version")
+        target_sidecar.write_text("old-version\n", encoding="ascii")
 
         update_script = launcher.build_windows_helper_script(
             str(staged),
@@ -89,6 +92,7 @@ def main():
             999999,
             relaunch=False,
             workdir=str(helper_dir),
+            expected_version="new-version",
         )
         kernel32, handle = _lock_file(target)
         process = None
@@ -111,6 +115,10 @@ def main():
             raise SystemExit("the update helper did not install the staged exe")
         if previous.read_bytes() != b"old-build":
             raise SystemExit("the update helper did not keep the rollback copy")
+        if target_sidecar.read_text(encoding="ascii").strip() != "new-version":
+            raise SystemExit("the update helper did not write the new version sidecar")
+        if previous_sidecar.read_text(encoding="ascii").strip() != "old-version":
+            raise SystemExit("the update helper did not keep the rollback sidecar")
 
         rollback_script = launcher.build_windows_rollback_script(
             str(previous), str(target), 999999, relaunch=False
@@ -131,6 +139,8 @@ def main():
             )
         if target.read_bytes() != b"old-build":
             raise SystemExit("the rollback helper did not restore the previous exe")
+        if target_sidecar.read_text(encoding="ascii").strip() != "old-version":
+            raise SystemExit("the rollback helper did not restore the version sidecar")
 
     print("Windows update helper: locked-exe swap and rollback OK.")
     return 0

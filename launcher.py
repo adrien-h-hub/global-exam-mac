@@ -46,8 +46,28 @@ def _hidden_kwargs(detached=False):
 
 
 VERSION = "3.5.1"
-APP_VERSION = "3.7.5"
 FALLBACK_VERSION = "3.5.9"
+
+
+def _read_app_version():
+    """Read the app version from client/VERSION, with a safe fallback."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "client", "VERSION")]
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        candidates.append(os.path.join(bundle, "client", "VERSION"))
+    for path in candidates:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                value = handle.readline().strip()
+        except OSError:
+            continue
+        if re.fullmatch(r"\d+(?:\.\d+)*(?:[-.][0-9A-Za-z]+)*", value):
+            return value
+    return FALLBACK_VERSION
+
+
+APP_VERSION = _read_app_version()
 # The install folder and the app identity stay OrbitAutoPilot; the files the
 # owner downloads and runs say "Global Exam Bot".
 APP_NAME = "OrbitAutoPilot"
@@ -143,6 +163,8 @@ STRINGS = {
         "footnote": "Official build · SHA-256 checked",
         "network": "The download failed. Check your connection, then try again.",
         "damaged": "The download is damaged. Try again.",
+        "not_available": "This release is not available for this platform yet.",
+        "close_app": "Close Global Exam Bot, then run Setup again.",
         "no_exe": "The download has no Global Exam Bot.exe.",
         "mount": "macOS could not open the disk image.",
         "no_app": "The disk image has no Global Exam Bot.app.",
@@ -174,6 +196,8 @@ STRINGS = {
         "footnote": "Version officielle · SHA-256 vérifiée",
         "network": "Le téléchargement a échoué. Vérifiez la connexion, puis réessayez.",
         "damaged": "Le téléchargement est abîmé. Réessayez.",
+        "not_available": "Cette version n’est pas encore disponible pour cette plateforme.",
+        "close_app": "Fermez Global Exam Bot, puis relancez Setup.",
         "no_exe": "Le téléchargement ne contient pas Global Exam Bot.exe.",
         "mount": "macOS n’a pas pu ouvrir l’image disque.",
         "no_app": "L’image disque ne contient pas Global Exam Bot.app.",
@@ -459,12 +483,23 @@ def parse_release_manifest(raw):
         if value and not value.lower().startswith("https://"):
             raise InstallError(T["network"])
         release[key] = value
-    for key, fallback in (("sha256", ""), ("windows_sha256", data.get("sha256"))):
-        value = str(data.get(key) or fallback or "").strip().lower()
-        release[key] = value
+    release["sha256"] = str(data.get("sha256") or "").strip().lower()
+    release["windows_sha256"] = str(data.get("windows_sha256") or "").strip().lower()
     if not release["macos_url"] and not release["windows_url"]:
         raise InstallError(T["network"])
     return release
+
+
+NETWORK_TIMEOUT = 30
+DOWNLOAD_TIMEOUT = 180
+
+
+def _open_url(open_url, request, timeout):
+    """Open a request with a timeout; tolerate tiny test stubs without one."""
+    try:
+        return open_url(request, timeout=timeout)
+    except TypeError:
+        return open_url(request)
 
 
 def resolve_release(opener=None):
@@ -479,7 +514,11 @@ def resolve_release(opener=None):
         "Accept": "application/vnd.github+json",
         "User-Agent": "OrbitAutoPilotLauncher/" + VERSION,
     }
-    with open_url(urllib.request.Request(RELEASES_API, headers=headers)) as response:
+    with _open_url(
+        open_url,
+        urllib.request.Request(RELEASES_API, headers=headers),
+        NETWORK_TIMEOUT,
+    ) as response:
         releases = json.loads(response.read().decode("utf-8"))
     if not isinstance(releases, list):
         raise InstallError(T["network"])
@@ -494,8 +533,10 @@ def resolve_release(opener=None):
         manifest_url = assets.get("manifest.json") or ""
         if not manifest_url.lower().startswith("https://"):
             continue
-        with open_url(
-            urllib.request.Request(manifest_url, headers={"User-Agent": headers["User-Agent"]})
+        with _open_url(
+            open_url,
+            urllib.request.Request(manifest_url, headers={"User-Agent": headers["User-Agent"]}),
+            NETWORK_TIMEOUT,
         ) as response:
             return parse_release_manifest(response.read())
     raise InstallError(T["network"])
@@ -510,7 +551,7 @@ def download(url, destination, on_progress=None, opener=None):
     folder = os.path.dirname(destination)
     if folder:
         os.makedirs(folder, exist_ok=True)
-    with open_url(request) as response:
+    with _open_url(open_url, request, DOWNLOAD_TIMEOUT) as response:
         headers = getattr(response, "headers", None)
         total = 0
         if headers is not None:
@@ -555,17 +596,27 @@ def extract_exe(archive, folder, on_progress=None, exe_name=EXE_NAME):
 
 
 def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, release=None):
-    """Return ``(exe_path, installed_now)``; old installs are upgraded."""
+    """Return ``(exe_path, installed_now)``; old installs are upgraded.
+
+    Pinned URLs are used only when no release object exists (manifest couldn't
+    be read). A published release without a Windows artifact is refused clearly.
+    """
     has_release = bool(release)
-    release = release or {}
-    version = str(release.get("version") or FALLBACK_VERSION)
+    if has_release:
+        version = str(release.get("version") or "").strip()
+        url = str(release.get("windows_url") or "").strip()
+        expected = str(release.get("windows_sha256") or "").strip().lower()
+        if not version or not url or not expected:
+            raise InstallError(T["not_available"])
+    else:
+        version = FALLBACK_VERSION
+        url = ZIP_URL
+        expected = ZIP_SHA256
     exe = windows_exe(folder)
     if exe:
         current = windows_installed_version(exe)
         if not has_release or not version_is_newer(version, current):
             return exe, False
-    url = str(release.get("windows_url") or ZIP_URL)
-    expected = str(release.get("windows_sha256") or ZIP_SHA256)
     target = folder or windows_install_dir()
     os.makedirs(target, exist_ok=True)
     archive = os.path.join(target, DOWNLOAD_PREFIX + "-" + version + ".zip")
@@ -590,7 +641,28 @@ def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, r
         on_stage("install")
     # An install that still runs the old name keeps its own file name.
     exe_name = os.path.basename(exe) if exe else EXE_NAME
-    exe = extract_exe(archive, target, report_range(on_progress, 86, 99), exe_name=exe_name)
+    temp_exe = os.path.join(target, exe_name + ".new")
+    try:
+        try:
+            extract_exe(
+                archive,
+                target,
+                report_range(on_progress, 86, 99),
+                exe_name=os.path.basename(temp_exe),
+            )
+            os.replace(temp_exe, os.path.join(target, exe_name))
+        except PermissionError as error:
+            raise InstallError(T["close_app"]) from error
+        except OSError as error:
+            if isinstance(error, PermissionError):
+                raise InstallError(T["close_app"]) from error
+            raise
+    finally:
+        try:
+            os.remove(temp_exe)
+        except OSError:
+            pass
+    exe = os.path.join(target, exe_name)
     write_version_sidecar(exe, version)
     try:
         os.remove(archive)
@@ -641,15 +713,21 @@ def copy_app(mount, destination, on_progress=None, on_stage=None, popen=subproce
 def install_macos(on_progress=None, on_stage=None, opener=None, target_dir=None, release=None):
     """Return ``(app_path, installed_now)``; old installs are upgraded."""
     has_release = bool(release)
-    release = release or {}
-    version = str(release.get("version") or FALLBACK_VERSION)
+    if has_release:
+        version = str(release.get("version") or "").strip()
+        url = str(release.get("macos_url") or "").strip()
+        expected = str(release.get("sha256") or "").strip().lower()
+        if not version or not url or not expected:
+            raise InstallError(T["not_available"])
+    else:
+        version = FALLBACK_VERSION
+        url = MAC_URL
+        expected = MAC_SHA256
     app = macos_app_path()
     if app:
         current = macos_installed_version(app)
         if not has_release or not version_is_newer(version, current):
             return app, False
-    url = str(release.get("macos_url") or MAC_URL)
-    expected = str(release.get("sha256") or MAC_SHA256)
     workroom = tempfile.mkdtemp(prefix="orbit-launcher-")
     image = os.path.join(workroom, DOWNLOAD_PREFIX + "-" + version + ".dmg")
     mount = os.path.join(workroom, "dmg")
@@ -1062,8 +1140,8 @@ def run_gui():
                 release = resolve_release()
             except Exception:
                 # A rate-limited API or a missing manifest must not block the
-                # installer: the pinned build still works.
-                release = {"version": FALLBACK_VERSION, "notes": ""}
+                # installer: the pinned build still works when no release exists.
+                release = None
             try:
                 if platform.system() == "Darwin":
                     path, _ = install_macos(progress, stage, release=release)
@@ -1192,7 +1270,7 @@ def run_console():
         try:
             release = resolve_release()
         except Exception:
-            release = {"version": FALLBACK_VERSION, "notes": ""}
+            release = None
         if platform.system() == "Darwin":
             path, _ = install_macos(progress, stage, release=release)
         else:

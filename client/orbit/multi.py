@@ -8,13 +8,15 @@ the same code.
 
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
+import time
+import urllib.request
 from types import SimpleNamespace
 
 from . import config
-from . import proc
 
 ACCOUNT_1 = 1
 ACCOUNT_2 = 2
@@ -208,6 +210,78 @@ def browser_command(account, browser, url=None, base=None, is_mac=None):
     return _browser_command(account, browser, url=url, base=base, is_mac=is_mac)
 
 
+def port_available(port, host="127.0.0.1"):
+    """True when the local debugging port is free for a new browser."""
+    try:
+        number = int(port)
+    except (TypeError, ValueError):
+        return False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.4)
+            if probe.connect_ex((host, number)) == 0:
+                return False
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind((host, number))
+        return True
+    except OSError:
+        return False
+
+
+def check_debug_ports():
+    """Availability of both fixed multi-mode ports, for the self-test."""
+    return {int(port): port_available(port) for port in DEBUG_PORTS.values()}
+
+
+def visible_browser_kwargs(is_windows=None):
+    """Launch a visible browser without hidden-window flags or inherited stdio."""
+    if is_windows is None:
+        is_windows = sys.platform.startswith("win")
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if is_windows:
+        kwargs["creationflags"] = getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+        )
+    else:
+        kwargs["start_new_session"] = True
+    return kwargs
+
+
+def debug_endpoint_ready(port, opener=urllib.request.urlopen, timeout=0.5):
+    """True once the browser's CDP debugging endpoint answers HTTP."""
+    url = f"http://127.0.0.1:{int(port)}/json/version"
+    try:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "OrbitAutoPilot/2"}
+        )
+        with opener(request, timeout=timeout) as response:
+            status = int(getattr(response, "status", 200) or 200)
+            return 200 <= status < 300
+    except Exception:
+        return False
+
+
+def _stop_process(process):
+    for method in ("terminate", "kill"):
+        action = getattr(process, method, None)
+        if not callable(action):
+            continue
+        try:
+            action()
+        except Exception:
+            pass
+        break
+
+
 def launch_login_browser(
     account,
     browser,
@@ -216,16 +290,28 @@ def launch_login_browser(
     popen=None,
     is_windows=None,
     is_mac=None,
+    ready_timeout=10.0,
+    poll_interval=0.2,
+    sleep=time.sleep,
+    clock=time.monotonic,
+    endpoint_ready=None,
+    port_checker=port_available,
 ):
-    """Open one account's own browser on the GlobalExam login page.
+    """Open one account's own visible browser on the GlobalExam login page.
 
     The browser uses the account's persistent profile folder and debugging
-    port.  It is a detached, hidden helper on Windows and never opens a
-    terminal on macOS.
+    port. It is detached and gets DEVNULL stdio. The function waits until the
+    process is alive and its debugging endpoint answers before reporting it as
+    ready.
     """
     number = _account_number(account)
     name = browser_name(browser)
     profile = profile_dir(number, base=base)
+    port = DEBUG_PORTS[number]
+    if not port_checker(port):
+        raise RuntimeError(
+            f"Debug port {port} is already in use; close the browser using it and try again."
+        )
     try:
         os.makedirs(profile, mode=0o700, exist_ok=True)
         if os.name == "posix":
@@ -238,26 +324,35 @@ def launch_login_browser(
     command = _browser_command(
         number, browser, url=url, base=base, is_mac=is_mac
     )
-    kwargs = proc.detached_kwargs(is_windows=is_windows)
-    if not (sys.platform.startswith("win") if is_windows is None else is_windows):
-        kwargs.update(
-            {
-                "start_new_session": True,
-                "stdin": subprocess.DEVNULL,
-                "stdout": subprocess.DEVNULL,
-                "stderr": subprocess.DEVNULL,
-            }
-        )
+    kwargs = visible_browser_kwargs(is_windows=is_windows)
     spawn = popen or subprocess.Popen
     process = spawn(command, **kwargs)
+    checker = endpoint_ready or debug_endpoint_ready
+    deadline = clock() + max(0.0, float(ready_timeout))
+    while True:
+        poll = getattr(process, "poll", None)
+        code = poll() if callable(poll) else None
+        if code is not None:
+            raise RuntimeError(
+                f"Browser exited before opening debug port {port} (code {code})."
+            )
+        if checker(port):
+            break
+        if clock() >= deadline:
+            _stop_process(process)
+            raise RuntimeError(
+                f"Browser did not open debug port {port} in time."
+            )
+        sleep(poll_interval)
     return SimpleNamespace(
         account=number,
         browser=name,
         profile_dir=profile,
-        port=DEBUG_PORTS[number],
+        port=port,
         url=url or LOGIN_URL,
         command=command,
         process=process,
+        endpoint=f"http://127.0.0.1:{port}",
     )
 
 
@@ -277,8 +372,8 @@ def load_state(base=None):
     if not isinstance(raw, dict):
         raw = {}
     return {
-        "enabled": bool(raw.get("enabled")),
-        "account_2_connected": bool(raw.get("account_2_connected")),
+        "enabled": raw.get("enabled") is True,
+        "account_2_connected": raw.get("account_2_connected") is True,
     }
 
 

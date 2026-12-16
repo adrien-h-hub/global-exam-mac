@@ -257,17 +257,23 @@ def run_repair(name, log=None):
         return ready, "Chromium installed" if ready else "Chromium install did not complete"
 
     if name == "clear_locks":
-        from . import config, engine
+        from . import config, engine, multi
 
-        profile_dir = engine.profile_directory(config.PROFILE_DIR)
-        try:
-            os.makedirs(profile_dir, mode=0o700, exist_ok=True)
-        except OSError as exc:
-            return False, "cannot create profile: {}".format(exc)
-        try:
-            removed = engine.clear_singleton_locks(profile_dir)
-        except Exception as exc:
-            return False, type(exc).__name__
+        profile_dirs = [engine.profile_directory(config.PROFILE_DIR)]
+        for number in multi.ACCOUNTS:
+            profile_dirs.append(multi.profile_dir(number))
+        removed = []
+        for profile_dir in dict.fromkeys(profile_dirs):
+            try:
+                os.makedirs(profile_dir, mode=0o700, exist_ok=True)
+            except OSError as exc:
+                return False, "cannot create profile: {}".format(exc)
+            try:
+                for name in engine.clear_singleton_locks(profile_dir):
+                    if name not in removed:
+                        removed.append(name)
+            except Exception as exc:
+                return False, type(exc).__name__
         return True, "removed={}".format(",".join(removed) or "none")
 
     if name == "open_data_dir":

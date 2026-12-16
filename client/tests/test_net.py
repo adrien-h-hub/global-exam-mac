@@ -3,7 +3,7 @@ import urllib.error
 
 import pytest
 
-from client.orbit import net
+from client.orbit import i18n, net
 
 
 def http_error(code):
@@ -109,4 +109,9 @@ def test_retry_call_with_a_single_attempt_never_sleeps():
     ],
 )
 def test_describe_error_is_human_readable(error, fragment):
-    assert fragment in net.describe_error(error)
+    previous = i18n.get_language()
+    try:
+        i18n.set_language("fr")
+        assert fragment in net.describe_error(error)
+    finally:
+        i18n.set_language(previous)

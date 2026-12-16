@@ -220,12 +220,21 @@ def test_install_chromium_repair_reports_an_exception(monkeypatch):
 
 
 def test_clear_locks_repair_creates_and_cleans_the_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(config, "PROFILE_DIR", str(tmp_path / "profile"))
-    monkeypatch.setattr(engine, "clear_singleton_locks", lambda path: ["SingletonLock"])
+    seen = []
+    monkeypatch.setattr(
+        engine,
+        "clear_singleton_locks",
+        lambda path: seen.append(path) or ["SingletonLock"],
+    )
     ok, detail = health.run_repair("clear_locks")
     assert ok is True
     assert detail == "removed=SingletonLock"
     assert os.path.isdir(engine.profile_directory(str(tmp_path / "profile")))
+    assert len(seen) == 3
+    assert os.path.isdir(tmp_path / "profiles" / "compte-1")
+    assert os.path.isdir(tmp_path / "profiles" / "compte-2")
 
     monkeypatch.setattr(engine, "clear_singleton_locks", lambda path: [])
     assert health.run_repair("clear_locks") == (True, "removed=none")

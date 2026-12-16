@@ -891,6 +891,34 @@ def browser_status_message(installed, chromium_ready):
     return i18n.t("engine.no_browser")
 
 
+def select_browser_page(pages, start_url):
+    """Pick the page matching the start URL instead of always pages[0]."""
+    items = [page for page in (pages or []) if page is not None]
+    if not items:
+        return None
+    wanted = str(start_url or "").strip().rstrip("/")
+    if wanted:
+        wanted_base = wanted.split("?", 1)[0].rstrip("/")
+        for page in items:
+            url = str(getattr(page, "url", "") or "").strip()
+            if not url:
+                continue
+            clean = url.rstrip("/")
+            if clean == wanted or clean.startswith(wanted + "/") or clean.split("?", 1)[0].rstrip("/") == wanted_base:
+                return page
+        wanted_origin = wanted.split("://", 1)[0] + "://" + wanted.split("://", 1)[1].split("/", 1)[0] if "://" in wanted else ""
+        if wanted_origin:
+            for page in items:
+                url = str(getattr(page, "url", "") or "").strip()
+                if url.startswith(wanted_origin):
+                    return page
+    for page in items:
+        url = str(getattr(page, "url", "") or "").strip().lower()
+        if url and not url.startswith(("about:", "chrome:", "chrome-error:", "devtools:")):
+            return page
+    return items[0]
+
+
 def build_launch_plan(profile_dir, browser_args, installed, chromium_ready):
     """Ordered launch attempts: installed browsers first, then Playwright Chromium."""
     viewport = {"width": 1280, "height": 800}
@@ -1179,6 +1207,9 @@ ENGINE_RESTART_BASE_DELAY = 2.0
 ENGINE_RESTART_MAX_DELAY = 10.0
 # A browser that stayed usable for this long earns a fresh retry budget.
 ENGINE_STABLE_SECONDS = 60.0
+CDP_ATTACH_TIMEOUT = 12.0
+CDP_ATTACH_POLL = 0.5
+CDP_CONNECT_TIMEOUT_MS = 2500
 
 # Playwright raises these when its Node driver process disappears (a temporary
 # launch race, a killed helper, a sleeping Mac, a dropped pipe). They are safe to
@@ -1196,6 +1227,8 @@ TRANSIENT_ENGINE_MARKERS = (
     "econnreset",
     "epipe",
     "protocol error",
+    "cdp endpoint",
+    "debugging endpoint",
 )
 
 
@@ -1260,6 +1293,7 @@ class BotController:
         self.batch_state_path = batch_state_path or BATCH_STATE_PATH
         self.start_url = start_url or "https://auth.global-exam.com/login"
         self.cdp_port = cdp_port
+        self.browser_process = None
 
         self.current_props = None
         self.current_url = ""
@@ -2467,6 +2501,35 @@ class BotController:
         return re.sub(r"\s+", " ", text).strip()
 
     @staticmethod
+    def is_choice_question_type(q_type):
+        """True for choice questions where header fields are not answer fields."""
+        text = str(q_type or "").upper()
+        return any(
+            marker in text
+            for marker in (
+                "SINGLE",
+                "MULTIPLE",
+                "CHECKBOX",
+                "RADIO",
+                "QCM",
+                "MCQ",
+                "TRUE_FALSE",
+                "TRUE/FALSE",
+                "VRAI_FAUX",
+                "VRAI/FAUX",
+            )
+        )
+
+    @staticmethod
+    def is_checkbox_question_type(q_type):
+        """True for checkbox/multi-select questions that must not be word-split."""
+        text = str(q_type or "").upper()
+        return any(
+            marker in text
+            for marker in ("CHECKBOX", "MULTIPLE", "MULTI_SELECT", "MULTI-SELECT")
+        )
+
+    @staticmethod
     def is_right_flag(a):
         if not isinstance(a, dict):
             return False
@@ -2568,20 +2631,40 @@ class BotController:
                     const norm = s => (s || '').replace(/[’‘]/g, "'").replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
                     const target = norm(word);
                     const targetLower = target.toLowerCase();
-                    const all = Array.from(document.querySelectorAll('#app *'));
+                    const chromeSelector = 'header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"], [role="dialog"], .cookie, [class*="cookie"], [id*="cookie"], .modal, [class*="modal"], [class*="navbar"]';
+                    const excluded = /^(valider|validate|soumettre|submit|suivant|next|passer|skip|continuer|continue|terminer|finish|précédent|precedent|previous)$/i;
+                    const roots = ['[data-question-id]', '[data-question]', '.question', '.question-container', '.exam-question', '.quiz-question', '[class*="question"]', '[class*="answer"]', 'form', 'main', '[role="main"]'];
+                    let scope = null;
+                    for (const selector of roots) {
+                        for (const node of Array.from(document.querySelectorAll(selector))) {
+                            const nodeRect = node.getBoundingClientRect();
+                            const nodeStyle = window.getComputedStyle(node);
+                            if (node.closest(chromeSelector) || nodeRect.width < 5 || nodeRect.height < 5 || nodeStyle.display === 'none' || nodeStyle.visibility === 'hidden') continue;
+                            scope = node;
+                            break;
+                        }
+                        if (scope) break;
+                    }
+                    if (!scope) scope = document.querySelector('#app');
+                    if (!scope) return null;
+                    const optionCandidates = Array.from(scope.querySelectorAll('label, [role="radio"], [role="checkbox"], [data-answer-id], [data-id], .answer, .answer-item, .option, [class*="answer"] li, li, button'));
+                    const containers = [];
+                    const seen = new Set();
+                    for (const raw of optionCandidates) {
+                        const container = raw.closest('label, [role="radio"], [role="checkbox"], [data-answer-id], [data-id], .answer, .answer-item, .option, [class*="answer"] li, li, button') || raw;
+                        if (seen.has(container)) continue;
+                        seen.add(container);
+                        containers.push(container);
+                    }
                     const matches = [];
 
-                    for (const el of all) {
+                    for (const el of containers) {
                         if (el.dataset.botUsed === 'true') continue;
                         if (['SCRIPT', 'STYLE', 'SVG', 'PATH'].includes(el.tagName)) continue;
-
-                        const btnParent = el.closest('button, [role="button"], label');
-                        if (btnParent) {
-                            if (btnParent.dataset.botUsed === 'true') continue;
-                            if (btnParent.disabled || btnParent.getAttribute('aria-disabled') === 'true') continue;
-                            const cls = btnParent.className || '';
-                            if (typeof cls === 'string' && (cls.includes('disabled') || cls.includes('opacity-50') || cls.includes('pointer-events-none'))) continue;
-                        }
+                        if (el.closest(chromeSelector)) continue;
+                        if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+                        const cls = el.className || '';
+                        if (typeof cls === 'string' && (cls.includes('disabled') || cls.includes('opacity-50') || cls.includes('pointer-events-none'))) continue;
 
                         const rect = el.getBoundingClientRect();
                         if (rect.width < 5 || rect.height < 5) continue;
@@ -2589,8 +2672,9 @@ class BotController:
                         if (style.visibility === 'hidden' || style.display === 'none' || parseFloat(style.opacity) < 0.2) continue;
 
                         const text = norm(el.innerText || el.textContent || '');
+                        if (!text || excluded.test(text)) continue;
                         if (text === target || text.toLowerCase() === targetLower) {
-                            matches.push({ el, btnParent, area: rect.width * rect.height, y: rect.top, exactCase: text === target });
+                            matches.push({ el, area: rect.width * rect.height, y: rect.top, exactCase: text === target });
                         }
                     }
 
@@ -2602,13 +2686,12 @@ class BotController:
                     });
 
                     const best = matches[0];
-                    const clickTarget = best.btnParent || best.el;
-                    best.el.dataset.botUsed = 'true';
-                    if (best.btnParent) best.btnParent.dataset.botUsed = 'true';
+                    const clickTarget = best.el;
+                    clickTarget.dataset.botUsed = 'true';
 
                     clickTarget.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
-                    const finalRect = best.el.getBoundingClientRect();
-                    return { x: finalRect.left + finalRect.width / 2, y: finalRect.top + finalRect.height / 2 };
+                    const finalRect = clickTarget.getBoundingClientRect();
+                    return { x: finalRect.left + finalRect.width / 2, y: finalRect.top + finalRect.height / 2, container: true };
                 }""",
                 target_text
             )
@@ -2904,6 +2987,8 @@ class BotController:
         await self.dismiss_cookie_popup()
         self._answer_registered = False
         q_type = (q.get("exam_question_type_code") or "").upper()
+        checkbox_question = self.is_checkbox_question_type(q_type)
+        field_detection = not self.is_choice_question_type(q_type)
         raw_answers = q.get("exam_answers", [])
         if (
             not sabotage
@@ -2928,7 +3013,7 @@ class BotController:
         if not await self.wait_for_answer_options(ans_objects):
             self.log("   [ANSWER] The answer choices did not appear; stopping this question.")
             return False
-        if await resolver.has_visible(self.page, "select"):
+        if field_detection and await resolver.has_visible(self.page, "select"):
             selected = False
             for ans in ans_objects:
                 if ans["text"]:
@@ -2940,7 +3025,7 @@ class BotController:
             self._answer_registered = True
             return True
 
-        if await resolver.has_visible(self.page, "text"):
+        if field_detection and await resolver.has_visible(self.page, "text"):
             typed = False
             for ans in ans_objects:
                 if ans["text"]:
@@ -2964,7 +3049,7 @@ class BotController:
                 if not ok and len(ans_objects) == 1:
                     if await self.try_open_blank_slot(q_idx):
                         ok = await self.real_click_word_on_screen(ans_text)
-                if not ok and " " in ans_text:
+                if not ok and " " in ans_text and not checkbox_question:
                     words = ans_text.split()
                     if sabotage and len(words) >= 2:
                         words = list(reversed(words))
@@ -3035,28 +3120,68 @@ class BotController:
             self.log(i18n.t("engine.stale_locks", names=", ".join(removed_locks)))
         return active_profile_dir
 
+    def _cdp_browser_alive(self):
+        """True while the launched multi-mode browser process is still alive."""
+        process = getattr(self, "browser_process", None) or getattr(
+            self, "_browser_process", None
+        )
+        if process is None:
+            return True
+        poll = getattr(process, "poll", None)
+        if not callable(poll):
+            return True
+        try:
+            return poll() is None
+        except Exception:
+            return False
+
     async def _launch_browser_context(self, playwright, browser_args, allow_install=True):
         cdp_port = getattr(self, "cdp_port", None)
         if cdp_port:
             # A multi-mode browser was already opened with its own profile and
-            # debugging port.  Attach to that window instead of launching a
-            # second copy on the same profile.
-            try:
-                self.log(f"[SYSTEM] Connecting to browser on port {cdp_port}...")
-                browser = await playwright.chromium.connect_over_cdp(
-                    f"http://127.0.0.1:{cdp_port}", timeout=10000
+            # debugging port. Attach to that window, retrying while the browser
+            # process is still starting, instead of launching a second copy.
+            endpoint = f"http://127.0.0.1:{cdp_port}"
+            deadline = time.monotonic() + CDP_ATTACH_TIMEOUT
+            last_error = ""
+            self.log(f"[SYSTEM] Connecting to browser on port {cdp_port}...")
+            while True:
+                remaining = max(0.1, deadline - time.monotonic())
+                timeout_ms = min(
+                    CDP_CONNECT_TIMEOUT_MS, max(1000, int(remaining * 1000))
                 )
-                if browser.contexts:
-                    context = browser.contexts[0]
-                else:
-                    context = await browser.new_context(
-                        viewport={"width": 1280, "height": 800}
+                try:
+                    browser = await playwright.chromium.connect_over_cdp(
+                        endpoint, timeout=timeout_ms
                     )
-                return context, browser
-            except Exception as err:
-                message = str(err).strip().splitlines()[0] if str(err).strip() else err.__class__.__name__
-                self.log(f"[WARNING] Browser on port {cdp_port} unavailable: {message[:160]}")
-                return None, None
+                    if browser.contexts:
+                        context = browser.contexts[0]
+                    else:
+                        context = await browser.new_context(
+                            viewport={"width": 1280, "height": 800}
+                        )
+                    return context, browser
+                except Exception as err:
+                    last_error = (
+                        str(err).strip().splitlines()[0]
+                        if str(err).strip()
+                        else err.__class__.__name__
+                    )
+                    if not self._cdp_browser_alive():
+                        self.log(
+                            f"[WARNING] Browser on port {cdp_port} unavailable: {last_error[:160]}"
+                        )
+                        return None, None
+                    if time.monotonic() >= deadline:
+                        break
+                    await self._sleep(
+                        min(CDP_ATTACH_POLL, max(0.05, deadline - time.monotonic()))
+                    )
+            message = (
+                f"CDP endpoint on port {cdp_port} not ready: {last_error[:140]}"
+            )
+            self.log(f"[WARNING] {message}")
+            raise RuntimeError(message)
         active_profile_dir = self._prepare_profile()
         installed, chromium_ready = ensure_browser(self.log, self.set_status)
         forced_browser = getattr(self, "browser_name", None)
@@ -3240,7 +3365,12 @@ class BotController:
 
             self.update_telemetry("ENG", True)
 
-            self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+            desired_page_url = self.resume_url or getattr(
+                self, "start_url", "https://auth.global-exam.com/login"
+            )
+            self.page = select_browser_page(self.context.pages, desired_page_url)
+            if self.page is None:
+                self.page = await self.context.new_page()
             self.page.on("response", self.handle_response)
 
             # A restart can reopen the exact activity saved by the previous

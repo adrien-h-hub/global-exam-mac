@@ -523,8 +523,15 @@ def installed_version_at(path, is_windows=None):
 
 def verify_staged_version(staged, expected, is_windows=None):
     """Refuse an artifact whose own version is not the manifest version."""
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
     actual = installed_version_at(staged, is_windows=is_windows)
     if actual is None:
+        if is_windows:
+            raise UpdateError(
+                "le fichier téléchargé n'a pas de fichier de version "
+                f"(version attendue : {expected}).",
+                kind="install",
+            )
         return True
     if str(actual).strip() != str(expected or "").strip():
         raise UpdateError(
@@ -786,23 +793,46 @@ def build_helper_script(
     headless verification (a runner has no GUI session to open the replaced
     bundle in); production always relaunches.
     """
+    target = _shell_quote(target_app)
+    source = _shell_quote(source_app)
+    backup_path = previous_app_path(target_app)
     lines = [
         "#!/bin/sh",
         "set -eu",
+        "orbit_finished=0",
+        "orbit_exit_trap() {",
+        "  orbit_status=$?",
+        "  if [ \"$orbit_finished\" -eq 0 ]; then",
+    ]
+    if result_path:
+        payload = _result_json(
+            "failed",
+            expected_version,
+            target_app,
+            detail="the helper stopped before finishing",
+        )
+        lines.append(
+            f"    printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
+        )
+    if relaunch:
+        lines.append(f"    open {target} >/dev/null 2>&1 || true")
+    lines += [
+        "  fi",
+        "  trap - EXIT",
+        "  exit \"$orbit_status\"",
+        "}",
+        "trap orbit_exit_trap EXIT",
         f"while kill -0 {int(parent_pid)} 2>/dev/null; do sleep 1; done",
         "sleep 1",
     ]
-    target = _shell_quote(target_app)
-    source = _shell_quote(source_app)
     if backup:
-        backup = _shell_quote(previous_app_path(target_app))
+        backup = _shell_quote(backup_path)
         lines += [
             f"if [ -d {target} ]; then",
             f"  rm -rf {backup}",
             f"  ditto {target} {backup}",
             "fi",
         ]
-    backup_path = previous_app_path(target_app)
     lines += [
         "installed_ok=1",
         f"if rm -rf {target} && ditto {source} {target}; then",
@@ -844,20 +874,41 @@ def build_helper_script(
         lines.append(
             f"  printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
         )
+    lines.append("  orbit_finished=1")
     if relaunch:
-        lines.append(f"  open {target} || true")
+        lines.append(f"  open {target} >/dev/null 2>&1 || true")
     lines += ["  exit 1", "fi"]
     if quarantine:
         lines.append(f"xattr -dr {QUARANTINE_ATTR} {target} || true")
-    if result_path:
+    if relaunch:
+        lines.append(f"if open {target} >/dev/null 2>&1; then")
+        if result_path:
+            payload = _result_json("success", expected_version, target_app)
+            lines.append(
+                f"  printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
+            )
+        else:
+            lines.append("  :")
+        lines += ["else"]
+        if result_path:
+            payload = _result_json(
+                "failed",
+                expected_version,
+                target_app,
+                detail="the new version is installed but could not reopen",
+            )
+            lines.append(
+                f"  printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
+            )
+        lines += ["  orbit_finished=1", "  exit 1", "fi"]
+    elif result_path:
         payload = _result_json("success", expected_version, target_app)
         lines.append(
             f"printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
         )
-    if relaunch:
-        lines.append(f"open {target}")
+    lines.append("orbit_finished=1")
     if workdir:
-        lines.append(f"rm -rf {_shell_quote(workdir)}")
+        lines.append(f"rm -rf {_shell_quote(workdir)} || true")
     return "\n".join(lines) + "\n"
 
 
@@ -929,6 +980,8 @@ def build_windows_helper_script(
     source = _powershell_quote(source_exe)
     target = _powershell_quote(target_exe)
     previous = _powershell_quote(previous_app_path(target_exe))
+    sidecar = _powershell_quote(str(target_exe) + ".version")
+    previous_sidecar = _powershell_quote(previous_app_path(target_exe) + ".version")
     target_dir = _powershell_quote(ntpath.dirname(str(target_exe)) or ".")
     lines = ["$ErrorActionPreference = 'Stop'"]
     lines += _powershell_unlock_function()
@@ -977,10 +1030,16 @@ def build_windows_helper_script(
         f"Wait-OrbitFileUnlocked -Path {target} -Seconds 60",
     ]
     if backup:
-        lines.append(
-            f"if (Test-Path -LiteralPath {target}) {{ try {{ Copy-Item -LiteralPath "
-            f"{target} -Destination {previous} -Force -ErrorAction Stop }} catch {{ }} }}"
-        )
+        lines += [
+            f"if (Test-Path -LiteralPath {target}) {{",
+            f"  try {{ Copy-Item -LiteralPath {target} -Destination {previous} "
+            "-Force -ErrorAction Stop } catch { }",
+            f"  if (Test-Path -LiteralPath {sidecar}) {{ try {{ Copy-Item -LiteralPath "
+            f"{sidecar} -Destination {previous_sidecar} -Force -ErrorAction Stop }} catch {{ }} }}",
+            f"  else {{ try {{ Remove-Item -LiteralPath {previous_sidecar} "
+            "-Force -ErrorAction SilentlyContinue } catch { } }",
+            "}",
+        ]
     lines += [
         "$copied = $false",
         "$copyError = ''",
@@ -993,10 +1052,16 @@ def build_windows_helper_script(
     ]
     lines += ["if (-not $copied) {"]
     if backup:
-        lines.append(
-            f"  if (Test-Path -LiteralPath {previous}) {{ try {{ Copy-Item -LiteralPath "
-            f"{previous} -Destination {target} -Force -ErrorAction Stop }} catch {{ }} }}"
-        )
+        lines += [
+            f"  if (Test-Path -LiteralPath {previous}) {{",
+            f"    try {{ Copy-Item -LiteralPath {previous} -Destination {target} "
+            "-Force -ErrorAction Stop } catch { }",
+            f"    if (Test-Path -LiteralPath {previous_sidecar}) {{ try {{ Copy-Item -LiteralPath "
+            f"{previous_sidecar} -Destination {sidecar} -Force -ErrorAction Stop }} catch {{ }} }}",
+            f"    else {{ try {{ Remove-Item -LiteralPath {sidecar} "
+            "-Force -ErrorAction SilentlyContinue } catch { } }",
+            "  }",
+        ]
     if result_path:
         lines.append(
             "  Write-OrbitUpdateResult 'failed' ('could not replace the installed file: ' + $copyError)"
@@ -1046,10 +1111,16 @@ def build_windows_helper_script(
         ]
     lines += ["if (-not $verified) {"]
     if backup:
-        lines.append(
-            f"  if (Test-Path -LiteralPath {previous}) {{ try {{ Copy-Item -LiteralPath "
-            f"{previous} -Destination {target} -Force -ErrorAction Stop }} catch {{ }} }}"
-        )
+        lines += [
+            f"  if (Test-Path -LiteralPath {previous}) {{",
+            f"    try {{ Copy-Item -LiteralPath {previous} -Destination {target} "
+            "-Force -ErrorAction Stop } catch { }",
+            f"    if (Test-Path -LiteralPath {previous_sidecar}) {{ try {{ Copy-Item -LiteralPath "
+            f"{previous_sidecar} -Destination {sidecar} -Force -ErrorAction Stop }} catch {{ }} }}",
+            f"    else {{ try {{ Remove-Item -LiteralPath {sidecar} "
+            "-Force -ErrorAction SilentlyContinue } catch { } }",
+            "  }",
+        ]
     if result_path:
         lines.append("  Write-OrbitUpdateResult 'failed' $verifyError")
     if relaunch:
@@ -1067,10 +1138,16 @@ def build_windows_helper_script(
             "} catch {",
         ]
         if backup:
-            lines.append(
-                f"  if (Test-Path -LiteralPath {previous}) {{ try {{ Copy-Item -LiteralPath "
-                f"{previous} -Destination {target} -Force -ErrorAction Stop }} catch {{ }} }}"
-            )
+            lines += [
+                f"  if (Test-Path -LiteralPath {previous}) {{",
+                f"    try {{ Copy-Item -LiteralPath {previous} -Destination {target} "
+                "-Force -ErrorAction Stop } catch { }",
+                f"    if (Test-Path -LiteralPath {previous_sidecar}) {{ try {{ Copy-Item -LiteralPath "
+                f"{previous_sidecar} -Destination {sidecar} -Force -ErrorAction Stop }} catch {{ }} }}",
+                f"    else {{ try {{ Remove-Item -LiteralPath {sidecar} "
+                "-Force -ErrorAction SilentlyContinue } catch { } }",
+                "  }",
+            ]
         if result_path:
             lines.append(
                 "  Write-OrbitUpdateResult 'failed' ('could not start the new version: ' + $_.Exception.Message)"
@@ -1099,9 +1176,11 @@ def write_windows_helper(script, workdir=None):
 
 
 def build_windows_rollback_script(backup_exe, target_exe, parent_pid, relaunch=True):
-    """PowerShell script that restores the saved previous exe."""
+    """PowerShell script that restores the saved previous exe and version sidecar."""
     backup = _powershell_quote(backup_exe)
     target = _powershell_quote(target_exe)
+    backup_sidecar = _powershell_quote(str(backup_exe) + ".version")
+    target_sidecar = _powershell_quote(str(target_exe) + ".version")
     lines = ["$ErrorActionPreference = 'Stop'"]
     lines += _powershell_unlock_function()
     lines += [
@@ -1114,6 +1193,14 @@ def build_windows_rollback_script(backup_exe, target_exe, parent_pid, relaunch=T
     if relaunch:
         lines.append(f"  Start-Process -FilePath {target}")
     lines += ["  exit 1", "}"]
+    lines += [
+        f"if (Test-Path -LiteralPath {backup_sidecar}) {{",
+        f"  try {{ Copy-Item -LiteralPath {backup_sidecar} -Destination {target_sidecar} "
+        "-Force -ErrorAction Stop } catch { }",
+        "} else {",
+        f"  try {{ Remove-Item -LiteralPath {target_sidecar} -Force -ErrorAction SilentlyContinue }} catch {{ }}",
+        "}",
+    ]
     if relaunch:
         lines.append(f"Start-Process -FilePath {target}")
     return "\r\n".join(lines) + "\r\n"
@@ -1303,12 +1390,21 @@ def build_rollback_script(backup_app, target_app, parent_pid, relaunch=True):
         "set -eu",
         f"while kill -0 {int(parent_pid)} 2>/dev/null; do sleep 1; done",
         "sleep 1",
-        f"rm -rf {target}",
-        f"ditto {backup} {target}",
+        f"if ! rm -rf {target} || ! ditto {backup} {target}; then",
+    ]
+    if relaunch:
+        lines.append(f"  open {target} >/dev/null 2>&1 || true")
+    lines += [
+        "  exit 1",
+        "fi",
         f"xattr -dr {QUARANTINE_ATTR} {target} || true",
     ]
     if relaunch:
-        lines.append(f"open {target}")
+        lines += [
+            f"if ! open {target}; then",
+            "  exit 1",
+            "fi",
+        ]
     return "\n".join(lines) + "\n"
 
 

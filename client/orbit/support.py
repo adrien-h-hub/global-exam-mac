@@ -318,8 +318,18 @@ def redact_log_line(line):
         return re.sub(r"->\s*'.*'", "-> '***'", text)
     if "[Q#" in text and "->" in text:
         return text.split("->", 1)[0] + "-> ***"
-    if "[CLICK WORD]" in text or "[ANSWER]" in text:
-        return re.sub(r"'[^']*'", "'***'", text)
+    if any(
+        tag in text
+        for tag in (
+            "[CLICK WORD]",
+            "[CLICK TEXT]",
+            "[CLICK]",
+            "[VALIDATE]",
+            "[ANSWER]",
+        )
+    ):
+        text = re.sub(r"'[^']*'", "'***'", text)
+        return re.sub(r'"[^"]*"', '"***"', text)
     if "[RESOLVE]" in text and "labels:" in text:
         return re.sub(r"\(labels:.*?\)", "(labels: ***)", text)
     return text
@@ -652,6 +662,62 @@ def create_ticket(
     if number is None or isinstance(number, bool):
         return {"ok": False, "error": "server_error"}
     return {"ok": True, "ticket_number": number}
+
+
+def list_my_tickets(client, *, username, license_key, hwid):
+    """List the signed-in user's own support tickets through an anon RPC.
+
+    Returns ``{"ok": True, "rows": [...]}`` or an error dictionary. Only the
+    ticket number, status, owner reply and dates are kept for the UI.
+    """
+    params = {
+        "p_username": str(username or "").strip(),
+        "p_license_key": str(license_key or "").strip(),
+        "p_hwid": str(hwid or "").strip(),
+    }
+    if client is None:
+        return {
+            "ok": False,
+            "error": "request_failed",
+            "detail": "Supabase client is not available",
+        }
+    try:
+        response = client.rpc("list_my_support_tickets", params).execute()
+        data = getattr(response, "data", response)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": "request_failed",
+            "detail": (str(exc).strip() or exc.__class__.__name__)[:300],
+        }
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+        data = data[0]
+    if isinstance(data, list):
+        rows = data
+        data = {"ok": True, "rows": rows}
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "server_error"}
+    if data.get("ok") is False:
+        return data
+    rows = data.get("rows")
+    if not isinstance(rows, list):
+        rows = data.get("tickets")
+    if not isinstance(rows, list):
+        rows = []
+    allowed = (
+        "ticket_number",
+        "status",
+        "owner_reply",
+        "created_at",
+        "updated_at",
+        "closed_at",
+    )
+    clean_rows = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        clean_rows.append({key: row.get(key) for key in allowed if key in row})
+    return {"ok": True, "rows": clean_rows}
 
 
 def default_bundle_dir(home=None):

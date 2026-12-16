@@ -1,5 +1,57 @@
 # OrbitAutoPilot release notes
 
+## 3.7.6
+
+### Français
+
+Cette version termine la revue de code de la 3.7.3 et ajoute trois outils gratuits.
+
+- **Lanceur et mise à jour plus sûrs.** Le script d’aide macOS protège la sauvegarde et la relance finale : un piège `EXIT` écrit un marqueur d’échec et rouvre l’application, et la commande `open` finale est vérifiée.
+- **Retour arrière complet.** Le fichier `.version` est restauré avec l’exécutable. Il est écrit dans le ZIP Windows pendant la compilation et le contrôle de version échoue s’il manque.
+- **Installation sur une plateforme sans fichier.** Un manifeste sans URL macOS n’installe plus l’ancien DMG 3.5.9 et un manifeste Windows sans empreinte ne compare plus le mauvais fichier : un message clair « pas encore disponible pour cette plateforme » s’affiche. Téléchargements temporisés, écriture atomique `os.replace` et message « fermez l’application et relancez Setup » si le fichier est verrouillé.
+- **Version du lanceur.** `APP_VERSION` vient de `client/VERSION`. `launcher.py` est vérifié par `ruff` en CI et l’écriture dans la release est limitée aux tâches de publication.
+- **Journaux plus sûrs.** Les libellés entre guillemets des lignes `[CLICK]`, `[CLICK TEXT]` et `[VALIDATE]` sont masqués. Le dossier des journaux est en 0700 et les fichiers en 0600.
+- **Verrous nettoyés partout.** L’action « effacer les verrous » vide aussi ceux de `profiles/compte-1` et `profiles/compte-2`.
+- **`multi.json` strict.** Seuls les vrais booléens sont acceptés.
+- **Renouvellement en HTTPS.** L’URL de renouvellement doit commencer par `https://`, côté client et côté SQL.
+- **Réseau plus juste.** Les erreurs de certificat TLS ne sont plus réessayées et les messages passent en i18n.
+- **Clé propriétaire.** La variable d’environnement gagne sur le fichier, `SUPABASE_KEY` n’est plus accepté et la clé doit être une clé service role.
+- **SQL plus sûr.** L’identifiant matériel principal est utilisé pour la connexion et les codes ; `register_device` est limité contre les essais répétés ; `request_account` a un plafond horaire global et un plafond de demandes en attente ; les compteurs de postes verrouillent la licence `for update` ; `decide_account` refuse d’écraser une licence d’un autre nom sauf demande explicite ; `redeem_discount_code` est révoqué pour `anon`.
+- **Détection de champs et clics de texte.** La détection des champs reste dans la zone de question et dépend du type de question. Les clics texte visent uniquement les options de réponse, cliquent le conteneur une fois et ne coupent pas les mots des questions à cases à cocher.
+- **Mode multi plus fiable.** L’attachement CDP est réessayé 12 s, une erreur est temporaire tant que le navigateur vit, et la bonne page est choisie par son URL. Le navigateur visible n’utilise plus les options de fenêtre cachée, avec `DEVNULL`, `close_fds`, contrôle des ports 9222 et 9223 et attente du processus et du point de débogage. Au démarrage, un mode multi resté actif est remis à désactivé avec un message clair ; l’arrêt du moteur du compte 2 est géré et le redémarrage relance les deux comptes.
+- **Auto-test du mode multi.** Bouton sur la page Mode multi : navigateurs, profils, ports 9222 et 9223, verrous anciens et point de débogage par compte, une ligne pass/fail par contrôle, et « Copier le rapport ».
+- **Analyseur de page à sec.** Dans Réglages, « Analyser cette page » lit la question sans cliquer : type, options trouvées, état de Valider, sélecteurs et éléments manquants, avec copie et enregistrement.
+- **Suivi des tickets.** Nouvelle fonction SQL `list_my_support_tickets`, vérifiée par l’appareil enregistré, et affichage du numéro, du statut, de la réponse et des dates sur la page Support.
+- **Propriétaire : licences qui expirent.** Compteur « Expire dans 7 jours », filtre dédié et boutons « Prolonger de 7 jours » et « Prolonger de 30 jours ».
+- **Fichiers de version.** `Global-Exam-Bot-3.7.6-windows-x64.zip` et `Global-Exam-Bot-3.7.6-macOS.dmg` quand elle est publiée.
+
+**Mise à jour depuis la 3.7.5.** Cliquez sur **Mettre à jour maintenant** dans l’onglet **Mise à jour**. Le propriétaire doit appliquer la migration SQL `20261216120000_review_376.sql` après les migrations existantes.
+
+### English
+
+This release finishes the v3.7.3 code review and adds three free tools.
+
+- **Safer launcher and updater.** The macOS helper script guards the backup and final relaunch: an `EXIT` trap writes a failure marker and reopens the app, and the final `open` is checked.
+- **Complete rollback.** The `.version` sidecar is restored with the executable. It is written into the Windows ZIP during the build and staged version verification fails when it is missing.
+- **Setup on an unsupported platform.** A manifest without a macOS URL no longer installs the old 3.5.9 DMG, and a Windows manifest without a digest no longer compares the wrong file: a clear "not available for this platform yet" message is shown. Downloads have timeouts, writes use `os.replace`, and a locked file shows "close the app and run Setup again".
+- **Launcher version.** `APP_VERSION` comes from `client/VERSION`. CI lints `launcher.py`, and `contents: write` is limited to publish jobs.
+- **Safer logs.** Quoted labels in `[CLICK]`, `[CLICK TEXT]` and `[VALIDATE]` lines are redacted. The log directory is 0700 and files are 0600.
+- **All locks cleared.** Clear locks also removes locks in `profiles/compte-1` and `profiles/compte-2`.
+- **Strict `multi.json`.** Only real booleans are accepted.
+- **HTTPS renewal.** The renewal URL must start with `https://`, in the client and in SQL.
+- **Fairer network retries.** TLS certificate errors are not retried, and strings use i18n.
+- **Owner key.** The environment variable wins over the file, `SUPABASE_KEY` is dropped, and the key must be a service-role key.
+- **Hardened SQL.** The primary hardware id is used for login and approval codes; `register_device` shares the password-attempt lockout; `request_account` has a global hourly cap and a pending-row cap; slot counting locks the licence `for update`; `decide_account` rejects overwriting another username's licence unless explicitly asked; `redeem_discount_code` is revoked from `anon`.
+- **Field detection and text clicks.** Field detection stays inside the question area and follows the question type. Text clicks target answer options only, click the option container once, and do not word-split checkbox questions.
+- **More reliable multi mode.** CDP attach retries for 12 s, a failure stays transient while the browser process is alive, and the page matching the start URL is chosen. The visible browser no longer uses hidden-window flags, uses `DEVNULL` and `close_fds`, checks ports 9222 and 9223, and polls the process and debugging endpoint. On startup, a leftover multi session resets to disabled with a clear message; account 2 `engine_stopped` restarts it, and manual restart restarts both accounts.
+- **Multi-mode self-test.** Button on the Mode multi page: browsers, profiles, ports 9222 and 9223, stale locks and per-account debug endpoint, one pass/fail line per check, and "Copy report".
+- **Dry-run page analyzer.** In Settings, "Analyze this page" reads the current page without clicking: question type, found options, Valider state, matched selectors and missing pieces, with copy and save.
+- **Ticket follow-up.** New SQL function `list_my_support_tickets`, checked against the registered device, shown on the Support page with ticket number, status, reply and dates.
+- **Owner expiring licences.** "Expiring in 7 days" count, filter, and "Extend 7 days" and "Extend 30 days" buttons.
+- **Release files.** `Global-Exam-Bot-3.7.6-windows-x64.zip` and `Global-Exam-Bot-3.7.6-macOS.dmg` when published.
+
+**Update from 3.7.5.** Click **Update now** in the **Update** tab. The owner must apply SQL migration `20261216120000_review_376.sql` after the existing migrations.
+
 ## 3.7.5
 
 ### Français
