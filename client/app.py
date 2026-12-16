@@ -3871,6 +3871,8 @@ class GlobalExamDashboard(ctk.CTk):
 
         # Actions moved from the old left column.
         actions_body = settings_card("settings.actions")
+        actions_grid = ctk.CTkFrame(actions_body, fg_color="transparent")
+        actions_grid.pack(fill="x", expand=True)
         self.settings_action_buttons = {}
         support_command = (
             getattr(self, "create_support_report", None)
@@ -3895,7 +3897,7 @@ class GlobalExamDashboard(ctk.CTk):
             width = max(270, self._stable_button_width(key, minimum=270, padding=24))
             button = self._static(
                 self._button(
-                    actions_body,
+                    actions_grid,
                     role="outline",
                     text="",
                     width=width,

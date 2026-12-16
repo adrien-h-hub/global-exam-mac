@@ -24,6 +24,22 @@ class FakeWidget:
         self.geometry_value = ""
         self.manager = ""
         self.pending = []
+        self.children = []
+        parent = args[0] if args else kwargs.get("master")
+        if isinstance(parent, FakeWidget):
+            parent.children.append(self)
+
+    def _claim_manager(self, manager):
+        parent = self.args[0] if self.args else self.kwargs.get("master")
+        if isinstance(parent, FakeWidget):
+            for child in parent.children:
+                if child is self or not child.manager or child.manager == manager:
+                    continue
+                raise app.tk.TclError(
+                    f"cannot use geometry manager {manager} inside a frame "
+                    f"which already has slaves managed by {child.manager}"
+                )
+        self.manager = manager
 
     def configure(self, **kwargs):
         self.kwargs.update(kwargs)
@@ -31,11 +47,11 @@ class FakeWidget:
     config = configure
 
     def pack(self, *args, **kwargs):
-        self.manager = "pack"
+        self._claim_manager("pack")
         return None
 
     def grid(self, *args, **kwargs):
-        self.manager = "grid"
+        self._claim_manager("grid")
         return None
 
     def pack_forget(self):
@@ -280,6 +296,16 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
     assert dashboard.summary_card.winfo_manager() == ""
     assert dashboard._stop_guard_switch is not None
     assert dashboard.history_filter_buttons.keys() == {"all", "1", "2"}
+    # The settings actions stay a two-column grid inside their own packed frame.
+    action_parents = {
+        button.args[0] for button in dashboard.settings_action_buttons.values()
+    }
+    assert len(action_parents) == 1
+    action_parent = action_parents.pop()
+    assert action_parent.manager == "pack"
+    assert action_parent.args[0] is not dashboard.rail_frame
+    for button in dashboard.settings_action_buttons.values():
+        assert button.manager == "grid"
 
     dashboard.license_data = {"is_owner": True}
     dashboard.open_owner_panel = lambda: None

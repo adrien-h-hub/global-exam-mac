@@ -1,5 +1,21 @@
 # OrbitAutoPilot release notes
 
+## 3.7.11
+
+### Français
+
+Cette version corrige le plantage au démarrage de la version 3.7.10. Aucun autre comportement n’est modifié.
+
+- **Démarrage Windows et macOS.** La carte « Actions » des réglages mélangeait deux gestionnaires de disposition Tk (`pack` et `grid`) dans le même cadre. Le tableau de bord ne pouvait pas se construire et l’application s’arrêtait à l’ouverture. Les boutons sont maintenant placés dans un cadre enfant dédié, avec la même grille à deux colonnes, les mêmes largeurs, espacements et libellés.
+- **Fichiers de version.** `Global-Exam-Bot-3.7.11-windows-x64.zip` et `Global-Exam-Bot-3.7.11-macOS.dmg`.
+
+### English
+
+This release fixes the startup crash in version 3.7.10. No other behaviour changes.
+
+- **Windows and macOS startup.** The settings Actions card mixed two Tk layout managers (`pack` and `grid`) in the same frame. The dashboard could not build and the app stopped during startup. The buttons now sit in a dedicated child frame, with the same two-column grid, widths, spacing and labels.
+- **Release files.** `Global-Exam-Bot-3.7.11-windows-x64.zip` and `Global-Exam-Bot-3.7.11-macOS.dmg`.
+
 ## 3.7.10
 
 ### Français
