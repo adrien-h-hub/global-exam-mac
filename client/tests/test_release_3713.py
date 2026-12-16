@@ -25,6 +25,7 @@ from client.orbit import (
     tray,
 )
 
+from client.orbit.session import SessionStore
 from client.tests.test_dashboard_build import FakeCtk, FakeWidget
 
 
@@ -751,7 +752,7 @@ def test_dashboard_has_live_and_quit_buttons_and_globalexam_fields(monkeypatch):
     assert dashboard.globalexam_password_entry.kwargs["show"] == "*"
 
 
-def test_save_globalexam_account_validates_and_restarts_hidden_signin():
+def test_save_globalexam_account_validates_and_restarts_hidden_signin(tmp_path):
     configured = []
     restarted = []
     label = SimpleNamespace(kwargs={})
@@ -772,6 +773,12 @@ def test_save_globalexam_account_validates_and_restarts_hidden_signin():
         _tr=lambda key, **kwargs: i18n.t(key, **kwargs),
         append_log=logs.append,
         restart_engine=lambda: restarted.append(True),
+        _globalexam_store=SessionStore(
+            hwid="test-hwid",
+            path=str(tmp_path / "globalexam.bin"),
+            is_mac=False,
+            keychain=False,
+        ),
     )
     assert app.GlobalExamDashboard.save_globalexam_account(dashboard) is True
     assert configured == [("user@example.com", " secret ")]

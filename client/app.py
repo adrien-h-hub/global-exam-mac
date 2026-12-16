@@ -2298,6 +2298,11 @@ class GlobalExamDashboard(ctk.CTk):
             self.settings.get("questions", orbit_state.DEFAULT_QUESTIONS)
         )
         i18n.set_language(i18n.resolve_language(self.settings["language"]))
+        if IS_WINDOWS and self.settings.get("auto_start"):
+            try:
+                keepalive.refresh_windows_login_command()
+            except Exception:
+                pass
         self.exit_code = keepalive.EXIT_OK
         self._auto_resume_pending = False
         if self.settings.get("auto_start"):
@@ -2386,23 +2391,7 @@ class GlobalExamDashboard(ctk.CTk):
         self._globalexam_show_password = False
         self._globalexam_password_saved = False
         self._globalexam_store = None
-        try:
-            self._globalexam_store = SessionStore(
-                hwid=candidate_hwids()[0],
-                path=config.GLOBALEXAM_SESSION_PATH,
-                service="OrbitAutoPilotGlobalExam",
-                account="globalexam",
-            )
-            stored = self._globalexam_store.load()
-            if isinstance(stored, dict):
-                stored_email = str(stored.get("email") or "").strip()
-                stored_password = str(stored.get("password") or "")
-                if stored_email and stored_password:
-                    self._globalexam_email = stored_email
-                    self._globalexam_password = stored_password
-                    self._globalexam_password_saved = True
-        except Exception:
-            self._globalexam_store = None
+        self._load_globalexam_credentials()
         self._support_ticket_pending = None
         self._support_ticket_rows = []
         self._owner_licence_filter = "all"
@@ -3504,12 +3493,28 @@ class GlobalExamDashboard(ctk.CTk):
             "start",
         )
         self.start_btn.pack(side="left")
+        self.stop_btn = self._static(
+            self._button(
+                start_row,
+                role="outline",
+                text="",
+                width=design_b.STOP_BUTTON_WIDTH,
+                height=44,
+                corner_radius=design_b.BUTTON_RADIUS,
+                font=_font("body", 10, "bold"),
+                command=lambda: self.stop_bot(),
+            ),
+            "pause",
+        )
+        self.stop_btn.pack(side="left", padx=(10, 0))
+        ui.describe_widget(self.start_btn, self._tr("a11y.start"), self._tr("a11y.start"))
+        ui.describe_widget(self.stop_btn, self._tr("a11y.pause"), self._tr("a11y.pause"))
         self.live_screen_btn = self._static(
             self._button(
                 start_row,
                 role="outline",
                 text="",
-                width=168,
+                width=150,
                 height=44,
                 corner_radius=design_b.BUTTON_RADIUS,
                 font=_font("body", 9, "bold"),
@@ -3724,22 +3729,6 @@ class GlobalExamDashboard(ctk.CTk):
             live_bottom, text="", text_color=colors["muted"], font=_font("mono", 8), anchor="e", height=14
         )
         self.live_answers_lbl.pack(side="right", padx=(0, 12))
-        self.stop_btn = self._static(
-            self._button(
-                prog_inner,
-                role="outline",
-                text="",
-                width=design_b.STOP_BUTTON_WIDTH,
-                height=34,
-                corner_radius=10,
-                font=_font("body", 9, "bold"),
-                command=lambda: self.stop_bot(),
-            ),
-            "pause",
-        )
-        self.stop_btn.pack(anchor="w", pady=(10, 0))
-        ui.describe_widget(self.stop_btn, self._tr("a11y.pause"), self._tr("a11y.pause"))
-
         self.bottom_frame = ctk.CTkFrame(
             self.hero_frame, fg_color="transparent", width=design_b.CONSOLE_LEFT_WIDTH
         )
@@ -13930,8 +13919,47 @@ class GlobalExamDashboard(ctk.CTk):
             creator()
         return None
 
+    def _create_globalexam_store(self):
+        hwids = [str(hwid) for hwid in (candidate_hwids() or []) if hwid]
+        if not hwids:
+            return None
+        return SessionStore(
+            hwid=hwids[0],
+            alternate_hwids=hwids[1:],
+            path=config.GLOBALEXAM_SESSION_PATH,
+            service="OrbitAutoPilotGlobalExam",
+            account="globalexam",
+        )
+
+    def _load_globalexam_credentials(self):
+        """Reload the encrypted GlobalExam account from the user data folder."""
+        self._globalexam_email = ""
+        self._globalexam_password = ""
+        self._globalexam_password_saved = False
+        try:
+            store = self._create_globalexam_store()
+            if store is None:
+                self._globalexam_store = None
+                return False
+            self._globalexam_store = store
+            stored = store.load()
+        except Exception as exc:
+            self._globalexam_store = None
+            config.emit(f"[GLOBALEXAM] Could not load saved account: {exc}")
+            return False
+        if not isinstance(stored, dict):
+            return False
+        stored_email = str(stored.get("email") or "").strip()
+        stored_password = str(stored.get("password") or "")
+        if not (stored_email and stored_password):
+            return False
+        self._globalexam_email = stored_email
+        self._globalexam_password = stored_password
+        self._globalexam_password_saved = True
+        return True
+
     def save_globalexam_account(self):
-        """Keep the GlobalExam account in memory and restart hidden sign-in."""
+        """Persist the GlobalExam account and restart hidden sign-in."""
         email_entry = getattr(self, "globalexam_email_entry", None)
         password_entry = getattr(self, "globalexam_password_entry", None)
         try:
@@ -13957,15 +13985,34 @@ class GlobalExamDashboard(ctk.CTk):
                 except (tk.TclError, AttributeError):
                     pass
             return False
-        self._globalexam_email = email
-        self._globalexam_password = password
         store = getattr(self, "_globalexam_store", None)
-        stored_ok = True
+        if store is None:
+            try:
+                creator = getattr(self, "_create_globalexam_store", None)
+                store = creator() if callable(creator) else None
+            except Exception as exc:
+                config.emit(f"[GLOBALEXAM] Could not open account storage: {exc}")
+                store = None
+            self._globalexam_store = store
+        stored_ok = False
         if store is not None:
             try:
                 stored_ok = bool(store.save({"email": email, "password": password}))
-            except Exception:
+                if stored_ok:
+                    reloaded = store.load()
+                    stored_ok = (
+                        isinstance(reloaded, dict)
+                        and str(reloaded.get("email") or "").strip() == email
+                        and str(reloaded.get("password") or "") == password
+                    )
+            except Exception as exc:
+                config.emit(f"[GLOBALEXAM] Could not save account: {exc}")
                 stored_ok = False
+        if not stored_ok:
+            config.emit(
+                "[GLOBALEXAM] Account was not persisted to "
+                + str(config.GLOBALEXAM_SESSION_PATH)
+            )
         self._globalexam_password_saved = bool(stored_ok)
         if not stored_ok:
             if tick is not None:
@@ -13982,6 +14029,8 @@ class GlobalExamDashboard(ctk.CTk):
                 except (tk.TclError, AttributeError):
                     pass
             return False
+        self._globalexam_email = email
+        self._globalexam_password = password
         setter = getattr(self.bot, "set_globalexam_credentials", None)
         if callable(setter):
             setter(email, password)

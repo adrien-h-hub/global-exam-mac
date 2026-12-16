@@ -1526,6 +1526,75 @@ def _windows_cleanup_function_lines(target_exe, old_exe="", roots=None):
     ]
 
 
+def _windows_launch_link_function_lines(target_exe):
+    """PowerShell helper that repoints old shortcuts and the Run key to target."""
+    target = _powershell_quote(target_exe)
+    target_dir = _powershell_quote(ntpath.dirname(str(target_exe)) or ".")
+    return [
+        "function Repair-OrbitLaunchLinks {",
+        f"  $orbitTarget = {target}",
+        f"  $orbitTargetDir = {target_dir}",
+        "  try {",
+        "    $orbitQuoted = '\"' + $orbitTarget + '\"'",
+        "    $orbitRunKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'",
+        "    $orbitRunName = 'OrbitAutoPilot'",
+        "    $orbitRun = (Get-ItemProperty -Path $orbitRunKey -Name $orbitRunName -ErrorAction SilentlyContinue).$orbitRunName",
+        "    if ($orbitRun -and ($orbitRun -match '(?i)(Global Exam Bot|OrbitAutoPilot)\\.exe')) {",
+        "      try { Set-ItemProperty -Path $orbitRunKey -Name $orbitRunName -Value ($orbitQuoted + ' --supervise') -ErrorAction Stop } catch { }",
+        "    }",
+        "  } catch { }",
+        "  $orbitDirs = @()",
+        "  foreach ($orbitFolder in @('Desktop', 'CommonDesktopDirectory', 'StartMenu', 'CommonStartMenu')) {",
+        "    try {",
+        "      $orbitDir = [Environment]::GetFolderPath($orbitFolder)",
+        "      if ($orbitDir -and (Test-Path -LiteralPath $orbitDir)) { $orbitDirs += $orbitDir }",
+        "    } catch { }",
+        "  }",
+        "  if ($env:APPDATA) {",
+        "    $orbitPinned = Join-Path $env:APPDATA 'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar'",
+        "    if (Test-Path -LiteralPath $orbitPinned) { $orbitDirs += $orbitPinned }",
+        "    $orbitPrograms = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'",
+        "    if (Test-Path -LiteralPath $orbitPrograms) { $orbitDirs += $orbitPrograms }",
+        "  }",
+        "  if ($env:ProgramData) {",
+        "    $orbitCommonPrograms = Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs'",
+        "    if (Test-Path -LiteralPath $orbitCommonPrograms) { $orbitDirs += $orbitCommonPrograms }",
+        "  }",
+        "  $orbitDirs = @($orbitDirs | Where-Object { $_ } | Select-Object -Unique)",
+        "  if ($orbitDirs.Count -eq 0) { return }",
+        "  try { $orbitShell = New-Object -ComObject WScript.Shell } catch { return }",
+        "  foreach ($orbitDir in $orbitDirs) {",
+        "    try { $orbitLinks = Get-ChildItem -LiteralPath $orbitDir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue } catch { $orbitLinks = @() }",
+        "    foreach ($orbitLink in $orbitLinks) {",
+        "      try {",
+        "        $orbitShortcut = $orbitShell.CreateShortcut($orbitLink.FullName)",
+        "        $orbitOldTarget = [string]$orbitShortcut.TargetPath",
+        "        if (-not $orbitOldTarget) { continue }",
+        "        $orbitOldName = [IO.Path]::GetFileName($orbitOldTarget)",
+        "        if ($orbitOldName -ine 'Global Exam Bot.exe' -and $orbitOldName -ine 'OrbitAutoPilot.exe') { continue }",
+        "        if ($orbitOldTarget -ieq $orbitTarget) { continue }",
+        "        try {",
+        "          $orbitShortcut.TargetPath = $orbitTarget",
+        "          $orbitShortcut.WorkingDirectory = $orbitTargetDir",
+        "          $orbitShortcut.Save()",
+        "        } catch { }",
+        "        if (Test-Path -LiteralPath $orbitOldTarget) {",
+        "          try { Remove-Item -LiteralPath $orbitOldTarget -Force -ErrorAction SilentlyContinue } catch { }",
+        "          try { Remove-Item -LiteralPath ($orbitOldTarget + '.version') -Force -ErrorAction SilentlyContinue } catch { }",
+        "          try {",
+        "            $orbitOldDir = Split-Path -Path $orbitOldTarget -Parent",
+        "            if ($orbitOldDir -and ($orbitOldDir -ne $orbitTargetDir) -and (Test-Path -LiteralPath $orbitOldDir)) {",
+        "              if (@(Get-ChildItem -LiteralPath $orbitOldDir -Force -ErrorAction SilentlyContinue).Count -eq 0) { Remove-Item -LiteralPath $orbitOldDir -Force -ErrorAction SilentlyContinue }",
+        "            }",
+        "          } catch { }",
+        "        }",
+        "      } catch { }",
+        "    }",
+        "  }",
+        "}",
+    ]
+
+
 def build_windows_helper_script(
     source_exe,
     target_exe,
@@ -1604,6 +1673,7 @@ def build_windows_helper_script(
     lines += _windows_cleanup_function_lines(
         target_exe, old_exe=old_exe, roots=deduped_roots
     )
+    lines += _windows_launch_link_function_lines(target_exe)
     lines += [
         f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
         "{ Start-Sleep -Milliseconds 250 }",
@@ -1723,6 +1793,7 @@ def build_windows_helper_script(
     if result_path:
         lines.append("Write-OrbitUpdateResult 'success'")
     if relaunch:
+        lines.append("Repair-OrbitLaunchLinks")
         lines += [
             "$newProcess = $null",
             "try {",
@@ -1817,11 +1888,13 @@ def build_windows_relocation_script(
     lines += _windows_cleanup_function_lines(
         target_exe, old_exe=source_exe, roots=roots
     )
+    lines += _windows_launch_link_function_lines(target_exe)
     lines += [
         f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
         "{ Start-Sleep -Milliseconds 250 }",
         f"Wait-OrbitFileUnlocked -Path {_powershell_quote(source_exe)} -Seconds 60",
         "Remove-OrbitObsolete",
+        "Repair-OrbitLaunchLinks",
         f"Start-Process -FilePath {target} -WorkingDirectory {target_dir} -ErrorAction SilentlyContinue",
     ]
     if workdir:

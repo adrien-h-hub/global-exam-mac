@@ -94,8 +94,14 @@ class SessionStore:
         is_mac=None,
         runner=subprocess.run,
         keychain=True,
+        alternate_hwids=None,
     ):
         self.hwid = hwid
+        self.alternate_hwids = [
+            str(candidate)
+            for candidate in (alternate_hwids or ())
+            if candidate and str(candidate) != str(hwid)
+        ]
         self.path = path or config.SESSION_PATH
         self.service = service
         self.account = account
@@ -206,17 +212,27 @@ class SessionStore:
                 except OSError:
                     pass
 
+    def _decode_with_candidates(self, token):
+        for candidate in (self.hwid, *self.alternate_hwids):
+            payload = decode_session(token, candidate)
+            if payload:
+                # Keep using the key that decrypted the existing payload so a
+                # changed primary HWID does not lose saved credentials later.
+                self.hwid = candidate
+                return payload
+        return None
+
     # -- public API -------------------------------------------------------
     def load(self):
         token = self._keychain_read()
         if token:
-            payload = decode_session(token, self.hwid)
+            payload = self._decode_with_candidates(token)
             if payload:
                 self.backend = "keychain"
                 return payload
         token = self._file_read()
         if token:
-            payload = decode_session(token, self.hwid)
+            payload = self._decode_with_candidates(token)
             if payload:
                 self.backend = "file"
                 return payload

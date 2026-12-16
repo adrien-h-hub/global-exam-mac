@@ -191,6 +191,42 @@ def install_windows_run_key(command, key_path=WINDOWS_RUN_KEY, value_name=WINDOW
     return True
 
 
+def refresh_windows_login_command(
+    command=None,
+    key_path=WINDOWS_RUN_KEY,
+    value_name=WINDOWS_RUN_VALUE,
+    winreg_module=None,
+):
+    """Point an existing Windows login hook at this app executable."""
+    if winreg_module is None:
+        try:
+            import winreg as winreg_module
+        except ImportError:
+            return False
+    command = (
+        list(command) if command is not None else default_supervisor_command()
+    )
+    try:
+        with winreg_module.OpenKey(
+            winreg_module.HKEY_CURRENT_USER,
+            key_path,
+            0,
+            winreg_module.KEY_READ | winreg_module.KEY_SET_VALUE,
+        ) as key:
+            try:
+                existing, _kind = winreg_module.QueryValueEx(key, value_name)
+            except FileNotFoundError:
+                return False
+            if not str(existing or "").strip():
+                return False
+            winreg_module.SetValueEx(
+                key, value_name, 0, winreg_module.REG_SZ, windows_run_value(command)
+            )
+            return True
+    except OSError:
+        return False
+
+
 def remove_windows_run_key(key_path=WINDOWS_RUN_KEY, value_name=WINDOWS_RUN_VALUE, winreg_module=None):
     if winreg_module is None:
         import winreg as winreg_module

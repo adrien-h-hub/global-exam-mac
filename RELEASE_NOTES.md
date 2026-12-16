@@ -1,5 +1,25 @@
 # OrbitAutoPilot release notes
 
+## 3.7.17
+
+### Français
+
+Cette version corrige les trois problèmes signalés après la 3.7.16. Tout reste gratuit, sans migration de base de données. Les correctifs 3.7.14 (mise à jour Windows), 3.7.15 (planificateur) et 3.7.16 (activité, mot de passe + coche, Assistance, calendrier horaire, objectifs) restent en place.
+
+- **Bouton Pause de retour.** Le bouton Pause était relégué sous la carte de progression, hors de la zone visible sur Windows. Il est de nouveau dans la rangée d'actions principale, juste à côté de Démarrer, avec le même libellé Pause en français et en anglais et la même commande d'arrêt du bot.
+- **Identifiants GlobalExam enregistrés.** L'ancienne version relancée après la mise à jour ne contenait pas l'enregistrement permanent, et la 3.7.16 pouvait afficher la coche ✓ même si le stockage était absent. L'enregistrement chiffré `globalexam.bin` est maintenant relu pour vérifier l'écriture ; un échec enlève la coche et affiche l'erreur. Au démarrage, le compte est rechargé depuis le dossier de données utilisateur (Windows `%APPDATA%\OrbitAutoPilot\globalexam.bin`, macOS Trousseau + `globalexam.bin`), avec repli sur les empreintes matérielles candidates si l'empreinte principale change.
+- **Relance la nouvelle version sous Windows.** Le programme d'installation Windows remplaçait l'exe canonique mais ne mettait pas à jour les raccourcis du Bureau, du menu Démarrer, de la barre des tâches ni la clé de démarrage `OrbitAutoPilot`, qui pouvaient encore pointer vers une ancienne copie. Le helper repointe maintenant ces raccourcis et la clé vers le nouvel exe installé, supprime l'ancienne copie ciblée, nettoie les fichiers obsolètes et conserve la réinitialisation de l'environnement PyInstaller 3.7.14 ainsi que le retour arrière en cas d'échec.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.17-windows-x64.zip` et `Global-Exam-Bot-3.7.17-macOS.dmg`.
+
+### English
+
+This release fixes the three problems reported after 3.7.16. Everything stays free, with no database migration. The 3.7.14 Windows update fix, the 3.7.15 planner and the 3.7.16 features (activity, password + tick, Support, hourly calendar, goals) remain in place.
+
+- **Pause button restored.** The Pause button had been pushed below the progress card, out of the visible area on Windows. It is back in the main action row, right beside Start, with the same Pause label in French and English and the same bot stop command.
+- **GlobalExam credentials saved.** The old version relaunched after the update did not contain persistent storage, and 3.7.16 could show the ✓ tick even when the store was missing. The encrypted `globalexam.bin` file is now read back to verify the write; a failure clears the tick and shows an error. On restart, the account is reloaded from the user data folder (Windows `%APPDATA%\OrbitAutoPilot\globalexam.bin`, macOS Keychain + `globalexam.bin`), with fallback to candidate hardware fingerprints if the primary one changes.
+- **Windows relaunch starts the new version.** The Windows update helper replaced the canonical exe but did not update Desktop, Start Menu or taskbar shortcuts or the `OrbitAutoPilot` Run key, which could still point to an old copy. The helper now repoints those shortcuts and the Run key to the newly installed exe, removes the old targeted copy, cleans obsolete files and keeps the 3.7.14 PyInstaller environment reset and startup rollback.
+- **Planned release files.** `Global-Exam-Bot-3.7.17-windows-x64.zip` and `Global-Exam-Bot-3.7.17-macOS.dmg`.
+
 ## 3.7.16
 
 ### Français
