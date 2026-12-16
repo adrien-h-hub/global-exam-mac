@@ -20,6 +20,7 @@ WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MAX_SESSIONS = 80
 MAX_PROCESSED = 500
 MAX_DEADLINE_DAYS = 3660
+DEFAULT_ACTIVITY_MINUTES = 15
 
 _TIME_RE = re.compile(r"^(\d{1,2})[:hH](\d{2})$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -64,10 +65,34 @@ def parse_time(value):
     return hours * 60 + minutes
 
 
+def parse_end_time(value):
+    """Parse a slot end time; ``24:00`` is the midnight at the end of the day."""
+    text = str(value or "").strip()
+    if text in ("24:00", "24h00", "24h", "24"):
+        return 24 * 60
+    return parse_time(value)
+
+
 def format_time(minutes):
     """Format minutes after midnight as ``HH:MM``."""
     total = _clamped_int(minutes, 0, 0, 24 * 60 - 1)
     return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def format_end_time(minutes):
+    """Format a slot end time; 1440 minutes is shown as ``24:00``."""
+    number = _clamped_int(minutes, 0, 0, 24 * 60)
+    if number >= 24 * 60:
+        return "24:00"
+    return format_time(number)
+
+
+def _combine_day_minutes(day, minutes):
+    """Local datetime for ``minutes`` after midnight; 1440 is next midnight."""
+    total = _clamped_int(minutes, 0, 0, 24 * 60)
+    if total >= 24 * 60:
+        return datetime.combine(day + timedelta(days=1), time(0, 0))
+    return datetime.combine(day, time(total // 60, total % 60))
 
 
 def format_duration(minutes):
@@ -130,7 +155,7 @@ def normalise_slots(raw):
             if not isinstance(entry, dict):
                 continue
             start = parse_time(entry.get("start"))
-            end = parse_time(entry.get("end"))
+            end = parse_end_time(entry.get("end"))
             if start is None or end is None or end <= start:
                 continue
             collected[index].append((start, end))
@@ -144,7 +169,7 @@ def normalise_slots(raw):
             else:
                 merged.append((start, end))
         result[str(index)] = [
-            {"start": format_time(start), "end": format_time(end)}
+            {"start": format_time(start), "end": format_end_time(end)}
             for start, end in merged
         ]
     return result
@@ -241,11 +266,28 @@ def normalise_state(raw):
             sessions.append(session)
     if len(sessions) > MAX_SESSIONS:
         sessions = sessions[-MAX_SESSIONS:]
+    target_score = _finite(raw.get("target_score_percent"), 0.0)
+    target_score = round(max(0.0, min(100.0, target_score)), 1)
     return {
         "format": STATE_FORMAT,
         "enabled": bool(raw.get("enabled", False)),
         "deadline": deadline_text,
         "needed_minutes": needed_minutes,
+        "goal_activities": _clamped_int(raw.get("goal_activities"), 0, 0, 100000),
+        "target_score_percent": target_score,
+        "activities_done": _clamped_int(raw.get("activities_done"), 0, 0, 1000000),
+        "score_correct": _clamped_int(raw.get("score_correct"), 0, 0, 10**9),
+        "score_total": _clamped_int(raw.get("score_total"), 0, 0, 10**9),
+        "progress_batch_id": str(raw.get("progress_batch_id") or "")[:120],
+        "progress_batch_completed": _clamped_int(
+            raw.get("progress_batch_completed"), 0, 0, 1000000
+        ),
+        "progress_batch_correct": _clamped_int(
+            raw.get("progress_batch_correct"), 0, 0, 10**9
+        ),
+        "progress_batch_score_total": _clamped_int(
+            raw.get("progress_batch_score_total"), 0, 0, 10**9
+        ),
         "slots": normalise_slots(raw.get("slots")),
         "minutes_done": round(max(0.0, _finite(raw.get("minutes_done"), 0.0)), 2),
         "processed_slots": processed,
@@ -321,6 +363,61 @@ def set_enabled(state, enabled, now=None):
     return values
 
 
+def record_progress(state, payload, now=None):
+    """Add one engine progress snapshot to the planner goal counters.
+
+    The engine sends batched counters (``completed``, ``correct``,
+    ``score_total``) that reset for each new ``batch_id``.  The planner keeps
+    cumulative totals and only adds positive deltas, so a restarted app or
+    batch does not count the same activity or answer twice.
+    """
+    values = copy.deepcopy(normalise_state(state))
+    if not isinstance(payload, dict):
+        return values, False
+    moment = now or datetime.now()
+    batch_id = str(payload.get("batch_id") or "").strip()[:120]
+    completed = _clamped_int(payload.get("completed"), 0, 0, 1000000)
+    correct = _clamped_int(payload.get("correct"), 0, 0, 10**9)
+    score_total = _clamped_int(
+        payload.get("score_total", payload.get("total")), 0, 0, 10**9
+    )
+    if score_total < correct:
+        score_total = correct
+    changed = False
+    if batch_id != values["progress_batch_id"]:
+        values["progress_batch_id"] = batch_id
+        values["progress_batch_completed"] = 0
+        values["progress_batch_correct"] = 0
+        values["progress_batch_score_total"] = 0
+        changed = True
+    stored_completed = int(values["progress_batch_completed"])
+    if completed > stored_completed:
+        values["activities_done"] = int(values["activities_done"]) + (
+            completed - stored_completed
+        )
+        values["progress_batch_completed"] = completed
+        changed = True
+    stored_correct = int(values["progress_batch_correct"])
+    stored_total = int(values["progress_batch_score_total"])
+    if correct >= stored_correct and score_total >= stored_total:
+        delta_correct = correct - stored_correct
+        delta_total = score_total - stored_total
+        if delta_correct > 0 or delta_total > 0:
+            values["score_correct"] = int(values["score_correct"]) + delta_correct
+            values["score_total"] = int(values["score_total"]) + delta_total
+            values["progress_batch_correct"] = correct
+            values["progress_batch_score_total"] = score_total
+            changed = True
+    else:
+        # The engine rebuilt its batch score counters after a reconnect.
+        values["progress_batch_correct"] = correct
+        values["progress_batch_score_total"] = score_total
+        changed = True
+    if changed:
+        values["updated_at"] = moment.timestamp()
+    return values, changed
+
+
 def _local_day_start(day):
     return datetime.combine(day, time(0, 0))
 
@@ -334,19 +431,17 @@ def _occurrences(state, first_day, last_day):
         day = first_day + timedelta(days=offset)
         for slot in slot_map.get(str(day.weekday()), []) or []:
             start_minutes = parse_time(slot.get("start"))
-            end_minutes = parse_time(slot.get("end"))
+            end_minutes = parse_end_time(slot.get("end"))
             if start_minutes is None or end_minutes is None or end_minutes <= start_minutes:
                 continue
-            start_dt = datetime.combine(
-                day, time(start_minutes // 60, start_minutes % 60)
-            )
-            end_dt = datetime.combine(day, time(end_minutes // 60, end_minutes % 60))
+            start_dt = _combine_day_minutes(day, start_minutes)
+            end_dt = _combine_day_minutes(day, end_minutes)
             yield {
-                "id": f"{day.isoformat()}T{format_time(start_minutes)}-{format_time(end_minutes)}",
+                "id": f"{day.isoformat()}T{format_time(start_minutes)}-{format_end_time(end_minutes)}",
                 "date": day.isoformat(),
                 "weekday": day.weekday(),
                 "start": format_time(start_minutes),
-                "end": format_time(end_minutes),
+                "end": format_end_time(end_minutes),
                 "start_dt": start_dt,
                 "end_dt": end_dt,
                 "start_ts": start_dt.timestamp(),
@@ -389,19 +484,63 @@ def _allocate(remaining_minutes, available_minutes):
     return planned
 
 
+def _goal_metrics(values):
+    """Work remaining from the time goal and the activity goal."""
+    needed = int(values.get("needed_minutes") or 0)
+    done = float(values.get("minutes_done") or 0.0)
+    time_remaining_exact = max(0.0, needed - done)
+    time_remaining = (
+        int(math.ceil(time_remaining_exact - 1e-9))
+        if time_remaining_exact > 1e-9
+        else 0
+    )
+    goal_activities = int(values.get("goal_activities") or 0)
+    activities_done = int(values.get("activities_done") or 0)
+    remaining_activities = max(0, goal_activities - activities_done)
+    if needed > 0 and goal_activities > 0:
+        minutes_per_activity = float(needed) / float(goal_activities)
+    else:
+        minutes_per_activity = float(DEFAULT_ACTIVITY_MINUTES)
+    activity_minutes = int(
+        math.ceil(remaining_activities * minutes_per_activity - 1e-9)
+    ) if remaining_activities > 0 else 0
+    remaining = max(time_remaining, activity_minutes)
+    has_goal = needed > 0 or goal_activities > 0
+    work_complete = bool(
+        has_goal
+        and time_remaining <= 0
+        and remaining_activities <= 0
+    )
+    return {
+        "needed": needed,
+        "done": done,
+        "time_remaining": time_remaining,
+        "goal_activities": goal_activities,
+        "activities_done": activities_done,
+        "remaining_activities": remaining_activities,
+        "minutes_per_activity": minutes_per_activity,
+        "activity_minutes": activity_minutes,
+        "remaining": remaining,
+        "has_goal": has_goal,
+        "work_complete": work_complete,
+    }
+
+
+def _work_complete(values):
+    return _goal_metrics(values)["work_complete"]
+
+
 def calculate_plan(state, now=None):
     """Calculate free time, per-day/per-slot work and feasibility warnings."""
     values = normalise_state(state)
     moment = (now or datetime.now()).replace(second=0, microsecond=0)
     today = moment.date()
     deadline = parse_deadline(values["deadline"])
-    needed = int(values["needed_minutes"])
-    done = float(values["minutes_done"])
-    remaining_exact = max(0.0, needed - done)
-    remaining = (
-        int(math.ceil(remaining_exact - 1e-9)) if remaining_exact > 1e-9 else 0
-    )
-    configured = deadline is not None and needed > 0
+    metrics = _goal_metrics(values)
+    needed = metrics["needed"]
+    done = metrics["done"]
+    remaining = metrics["remaining"]
+    configured = deadline is not None and metrics["has_goal"]
     deadline_passed = bool(deadline is not None and deadline < today)
     deadline_end = (
         datetime.combine(deadline + timedelta(days=1), time(0, 0))
@@ -474,15 +613,38 @@ def calculate_plan(state, now=None):
         None,
     )
 
+    score_correct = int(values["score_correct"])
+    score_total = int(values["score_total"])
+    score_percent = (
+        round(100.0 * score_correct / score_total, 1) if score_total > 0 else None
+    )
+    target_score = float(values["target_score_percent"])
+    score_target_met = bool(
+        target_score > 0
+        and score_percent is not None
+        and score_percent >= target_score - 1e-9
+    )
+
     warnings = []
     if deadline is None:
         warnings.append({"code": "deadline_missing"})
     elif deadline_passed:
         warnings.append({"code": "deadline_passed"})
-    if needed <= 0:
+    if not metrics["has_goal"]:
         warnings.append({"code": "needed_missing"})
+    if target_score > 0 and score_percent is not None and not score_target_met:
+        warnings.append(
+            {
+                "code": "score_below_target",
+                "current_percent": score_percent,
+                "target_percent": target_score,
+                "gap_percent": round(target_score - score_percent, 1),
+                "correct": score_correct,
+                "total": score_total,
+            }
+        )
     shortfall = max(0, remaining - available_total) if remaining > 0 else 0
-    if deadline is not None and needed > 0 and remaining > 0 and deadline_passed:
+    if deadline is not None and metrics["has_goal"] and remaining > 0 and deadline_passed:
         warnings.append(
             {
                 "code": "too_little_time",
@@ -495,7 +657,7 @@ def calculate_plan(state, now=None):
         )
     elif (
         deadline is not None
-        and needed > 0
+        and metrics["has_goal"]
         and remaining > 0
         and available_total < remaining
     ):
@@ -523,6 +685,25 @@ def calculate_plan(state, now=None):
         "needed_minutes": needed,
         "done_minutes": round(done, 2),
         "remaining_minutes": remaining,
+        "time_remaining_minutes": metrics["time_remaining"],
+        "goal_activities": metrics["goal_activities"],
+        "activities_done": metrics["activities_done"],
+        "remaining_activities": metrics["remaining_activities"],
+        "activity_minutes_estimate": int(
+            round(metrics["activity_minutes"])
+        ),
+        "activities_progress_ratio": min(
+            1.0,
+            metrics["activities_done"] / metrics["goal_activities"],
+        )
+        if metrics["goal_activities"] > 0
+        else 0.0,
+        "target_score_percent": target_score,
+        "score_correct": score_correct,
+        "score_total": score_total,
+        "score_percent": score_percent,
+        "score_target_met": score_target_met,
+        "work_complete": metrics["work_complete"],
         "available_minutes": available_total,
         "planned_minutes": sum(planned_values),
         "shortfall_minutes": shortfall,
@@ -568,10 +749,10 @@ def recover_after_restart(state, now=None):
     still_in_slot = False
     day = parse_deadline(active.get("date"))
     start_minutes = parse_time(active.get("start"))
-    end_minutes = parse_time(active.get("end"))
+    end_minutes = parse_end_time(active.get("end"))
     if day is not None and start_minutes is not None and end_minutes is not None:
-        start_dt = datetime.combine(day, time(start_minutes // 60, start_minutes % 60))
-        end_dt = datetime.combine(day, time(end_minutes // 60, end_minutes % 60))
+        start_dt = _combine_day_minutes(day, start_minutes)
+        end_dt = _combine_day_minutes(day, end_minutes)
         still_in_slot = start_dt <= moment < end_dt
     if still_in_slot and slot_id in values["processed_slots"]:
         values["processed_slots"] = [
@@ -706,10 +887,7 @@ def tick(state, now=None, bot_running=False, batch_completed=False):
                 finish_active("cancelled", stop_owned=owned)
                 events.append({"type": "session_cancelled", "reason": cancelled_status})
             else:
-                goal = (
-                    values["needed_minutes"] > 0
-                    and values["minutes_done"] >= values["needed_minutes"] - 1e-6
-                )
+                goal = _work_complete(values)
                 if goal:
                     finish_active("goal_reached")
                     if not values["goal_announced"]:
@@ -822,10 +1000,7 @@ def tick(state, now=None, bot_running=False, batch_completed=False):
                 planned = int(current.get("planned_minutes") or 0)
                 add_processed(slot_id)
                 if planned <= 0:
-                    goal = (
-                        values["needed_minutes"] > 0
-                        and values["minutes_done"] >= values["needed_minutes"] - 1e-6
-                    )
+                    goal = _work_complete(values)
                     if goal and not values["goal_announced"]:
                         values["goal_announced"] = True
                         changed = True

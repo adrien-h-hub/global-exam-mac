@@ -1,6 +1,6 @@
 # OrbitAutoPilot security and data note
 
-Last updated: 2026-12-16 · Current release: 3.7.15
+Last updated: 2026-12-16 · Current release: 3.7.16
 
 OrbitAutoPilot (published as **Global Exam Bot**) is a desktop application for
 macOS 11 or newer (Universal2) and Windows 10 or newer (x64). This document
@@ -22,6 +22,16 @@ system supports it. Sensitive files use `0600`.
   the machine fingerprint before it is written. On macOS it is kept in the
   Keychain (service `OrbitAutoPilot`, account `session`) and mirrored to
   `session.bin`; on Windows it is kept in `session.bin`. The file is `0600`.
+- **`globalexam.bin` and its macOS Keychain entry.** When the user saves the
+  GlobalExam account, the email and password are encrypted with a key derived
+  from the machine fingerprint before writing. On macOS the encrypted payload is
+  kept in the Keychain (service `OrbitAutoPilotGlobalExam`, account
+  `globalexam`) and mirrored to `globalexam.bin`; on Windows it is kept in
+  `globalexam.bin`. The file is `0600`.
+- **`planner.json`.** The semester planner stores the end date, time and
+  activity goals, target score, weekly auto-launch hours, progress counters,
+  session history and enabled state. It is written atomically with mode `0600`
+  and holds no password or licence key.
 - **`licence_cache.json`.** The last valid licence response is cached for the
   12-hour offline grace period. It contains the username, licence key, plan,
   start and end dates, account email, hardware id, owner flag and renewal
@@ -159,7 +169,7 @@ confirmation.
 - The distributed macOS and Windows builds are unsigned unless the signing
   secrets are configured. The updater relies on HTTPS and the manifest SHA-256
   digest, and reports `signed` and `notarized` from the manifest.
-- Supported installs are 3.6.0 and newer. The current release is 3.7.15, which
+- Supported installs are 3.6.0 and newer. The current release is 3.7.16, which
   adds the support ticket Discord alert (webhook in `ge_secrets.json`), the live
   Bot screen, background tray mode, hidden GlobalExam sign-in and automatic
   activity navigation. Versions 3.5.6 and older cannot sign in and should not

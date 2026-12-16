@@ -101,6 +101,19 @@ POPUP_SELECTORS = (
     'button[aria-label="Fermer la pop-in"]',
 )
 POPUP_DIALOG_SELECTOR = '[role="dialog"]'
+# These generic close controls also match the activity page's own X button.
+# They are only safe inside a real pop-up/dialog container on activity pages.
+POPUP_GENERIC_CLOSE_SELECTORS = (
+    ".pt-close",
+    '[data-testid="close-button-desktop"]',
+    '[data-testid="close-button-mobile"]',
+)
+ACTIVITY_POPUP_SELECTORS = tuple(
+    selector
+    for selector in POPUP_SELECTORS
+    if selector
+    not in ('[data-testid="close-button-desktop"]', '[data-testid="close-button-mobile"]')
+)
 GUIDE_CLOSE_SELECTORS = (
     'button[aria-label="Fermer le guide"]',
     ".pt-close",
@@ -222,7 +235,7 @@ _ERROR_TEXT_SCRIPT = r"""
 """
 
 _POPUP_CLOSE_SCRIPT = r"""
-({ selectors }) => {
+({ selectors, protectActivity, genericSelectors }) => {
     const norm = (value) => String(value || '')
         .replace(/[\u2019\u2018]/g, "'")
         .replace(/\u00a0/g, ' ')
@@ -237,11 +250,31 @@ _POPUP_CLOSE_SCRIPT = r"""
             && style.visibility !== 'hidden'
             && parseFloat(style.opacity || '1') >= 0.2;
     };
+    const popupRoot = (el) => el.closest(
+        '[role="dialog"], [aria-modal="true"], [class*="modal" i], '
+        + '[class*="popin" i], [class*="popup" i], [class*="overlay" i], '
+        + '[data-testid*="modal" i], [data-testid*="popin" i]'
+    );
+    const generic = new Set((genericSelectors || []).map((item) => String(item || '').toLowerCase()));
+    const activityChrome = (el) => el.closest(
+        '[data-testid="activity-header"], [data-testid="activity-footer"], '
+        + '[class*="activity-header" i], [class*="activityHeader" i], header, nav'
+    );
+    const isActivityClose = (el, selector) => {
+        const testid = String(el.getAttribute('data-testid') || '');
+        return testid === 'close-button-desktop'
+            || testid === 'close-button-mobile'
+            || generic.has(String(selector || '').toLowerCase())
+            || generic.has(String(el.getAttribute('data-testid') || '').toLowerCase());
+    };
     for (const selector of selectors || []) {
         let nodes = [];
         try { nodes = Array.from(document.querySelectorAll(selector)); } catch (e) {}
         for (const el of nodes) {
             if (!visible(el) || el.disabled) continue;
+            if (protectActivity && isActivityClose(el, selector)) {
+                if (!popupRoot(el) || activityChrome(el)) continue;
+            }
             const label = norm(el.innerText || el.textContent
                 || el.getAttribute('aria-label') || selector).slice(0, 60);
             el.scrollIntoView({ block: 'center', inline: 'center' });
@@ -250,12 +283,23 @@ _POPUP_CLOSE_SCRIPT = r"""
         }
     }
     const closePattern = /^(fermer|close|skip|passer|plus tard|later|non merci|\u00d7|\u2715|\u2716)$/i;
+    const dialogLooksLikePopup = (dialog) => {
+        const marker = norm(
+            dialog.getAttribute('data-testid') || ''
+        ) + ' ' + norm(
+            typeof dialog.className === 'string' ? dialog.className : ''
+        ).toLowerCase();
+        if (dialog.getAttribute('aria-modal') === 'true') return true;
+        return /(modal|popin|popup|overlay|tuto|guide|cookie|consent)/.test(marker);
+    };
     const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(visible);
     for (const dialog of dialogs) {
+        if (protectActivity && !dialogLooksLikePopup(dialog)) continue;
         const controls = Array.from(dialog.querySelectorAll('button, [role="button"], a'));
         for (const el of controls) {
             if (!visible(el) || el.disabled) continue;
             const testid = String(el.getAttribute('data-testid') || '').toLowerCase();
+            if (protectActivity && (testid === 'close-button-desktop' || testid === 'close-button-mobile')) continue;
             const aria = norm(el.getAttribute('aria-label') || '');
             const text = norm(el.innerText || el.textContent || '');
             const closeTestId = /(close|skip|fermer|passer)/.test(testid);
@@ -772,17 +816,34 @@ async def _page_error_text(page):
 
 
 async def close_popups(page, *, log=None, sleep=asyncio.sleep, max_rounds=12):
-    """Close all known GlobalExam pop-ups, repeatedly, until none is visible."""
+    """Close all known GlobalExam pop-ups, repeatedly, until none is visible.
+
+    On an activity (or result) page the generic X/close selectors are guarded:
+    the activity's own close button must never be clicked, or the bot leaves the
+    activity immediately.  Only explicit pop-up controls, or generic controls
+    inside a real dialog/pop-up container, are allowed there.
+    """
     if page is None:
         return 0
+    try:
+        url = str(getattr(page, "url", "") or "")
+    except Exception:
+        url = ""
+    on_activity = bool(url and (is_activity_page(url) or is_result_page(url)))
     closed_count = 0
     last_key = None
     repeated = 0
     for _ in range(max(1, int(max_rounds))):
-        try:
-            result = await _maybe_await(
-                page.evaluate(_POPUP_CLOSE_SCRIPT, {"selectors": list(POPUP_SELECTORS)})
+        payload = {
+            "selectors": list(
+                ACTIVITY_POPUP_SELECTORS if on_activity else POPUP_SELECTORS
             )
+        }
+        if on_activity:
+            payload["protectActivity"] = True
+            payload["genericSelectors"] = list(POPUP_GENERIC_CLOSE_SELECTORS)
+        try:
+            result = await _maybe_await(page.evaluate(_POPUP_CLOSE_SCRIPT, payload))
         except Exception:
             break
         if not isinstance(result, dict) or not result.get("closed"):

@@ -1,5 +1,29 @@
 # OrbitAutoPilot release notes
 
+## 3.7.16
+
+### Français
+
+Cette version corrige la fermeture immédiate de l'activité et ajoute les réglages demandés par le propriétaire. Tout reste gratuit ; aucune migration de base de données, et le correctif de mise à jour Windows 3.7.14 comme le planificateur 3.7.15 restent en place.
+
+- **Activité qui se fermait seule.** Les sélecteurs génériques de fermeture de pop-up (dont le X de la page d'activité) ne sont plus cliqués sur une page d'activité ou de résultat. Seuls les vrais pop-ups sont fermés. L'activité reste ouverte, le bouton « Continuer » démarre toujours l'activité et la fermeture des pop-ups reste active.
+- **Mot de passe GlobalExam.** Le champ mot de passe a un bouton Afficher/Masquer. Après l'enregistrement, une coche ✓ confirme que le mot de passe est enregistré. Le compte GlobalExam est stocké de façon chiffrée sur cet ordinateur (fichier local `globalexam.bin`) pour être réutilisé après un redémarrage.
+- **Bouton Assistance.** Un bouton Assistance visible dans l'en-tête ouvre le formulaire de ticket existant, en français et en anglais.
+- **Calendrier de lancement auto.** Le Planning affiche une grille de 24 heures pour chaque jour de la semaine. L'utilisateur clique les heures où le bot peut démarrer en mode auto ; les heures sélectionnées deviennent des créneaux libres, enregistrés dans `planner.json` et utilisés par le lancement automatique.
+- **Objectif du semestre.** Le Planning permet d'indiquer le nombre d'activités, le temps en heures et un score cible global (par exemple 80 %). La progression affiche les activités faites, le temps fait et le score obtenu par rapport au total. Le calcul du planning utilise le temps restant et le nombre d'activités restantes, et un avertissement s'affiche si le score est sous la cible.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.16-windows-x64.zip` et `Global-Exam-Bot-3.7.16-macOS.dmg`.
+
+### English
+
+This release fixes the activity closing immediately and adds the settings requested by the owner. Everything stays free; there is no database migration, and the 3.7.14 Windows update fix and 3.7.15 planner remain in place.
+
+- **Activity closing by itself.** Generic pop-up close selectors (including the activity page X) are no longer clicked on an activity or result page. Only real pop-ups are closed. The activity stays open, the “Continuer” start still works, and pop-up closing remains active.
+- **GlobalExam password.** The password field has a Show/Hide button. After saving, a ✓ tick confirms the password is saved. The GlobalExam account is stored encrypted on this computer (local `globalexam.bin` file) so it can be reused after a restart.
+- **Support button.** A visible Support button in the header opens the existing ticket form, in French and English.
+- **Auto-launch calendar.** Planning shows a 24-hour grid for each weekday. The user clicks the hours when the bot may start in auto mode; selected hours become free slots, saved in `planner.json` and used by auto-launch.
+- **Semester goal.** Planning lets the user enter the number of activities, the time in hours and an overall target score (for example 80%). Progress shows activities done, time done and the score against the total. The planning calculation uses remaining time and remaining activities, and a warning appears when the score is below the target.
+- **Planned release files.** `Global-Exam-Bot-3.7.16-windows-x64.zip` and `Global-Exam-Bot-3.7.16-macOS.dmg`.
+
 ## 3.7.15
 
 ### Français

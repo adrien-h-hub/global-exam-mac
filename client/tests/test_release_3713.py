@@ -775,7 +775,7 @@ def test_save_globalexam_account_validates_and_restarts_hidden_signin():
     )
     assert app.GlobalExamDashboard.save_globalexam_account(dashboard) is True
     assert configured == [("user@example.com", " secret ")]
-    assert label.kwargs["text"] == "GlobalExam account saved for this session."
+    assert label.kwargs["text"] == "GlobalExam account saved."
     assert logs == ["[GLOBALEXAM] Account saved for this session."]
     assert restarted == [True]
 

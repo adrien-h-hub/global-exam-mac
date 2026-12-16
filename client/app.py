@@ -2383,6 +2383,26 @@ class GlobalExamDashboard(ctk.CTk):
         self._force_quit = False
         self._globalexam_email = ""
         self._globalexam_password = ""
+        self._globalexam_show_password = False
+        self._globalexam_password_saved = False
+        self._globalexam_store = None
+        try:
+            self._globalexam_store = SessionStore(
+                hwid=candidate_hwids()[0],
+                path=config.GLOBALEXAM_SESSION_PATH,
+                service="OrbitAutoPilotGlobalExam",
+                account="globalexam",
+            )
+            stored = self._globalexam_store.load()
+            if isinstance(stored, dict):
+                stored_email = str(stored.get("email") or "").strip()
+                stored_password = str(stored.get("password") or "")
+                if stored_email and stored_password:
+                    self._globalexam_email = stored_email
+                    self._globalexam_password = stored_password
+                    self._globalexam_password_saved = True
+        except Exception:
+            self._globalexam_store = None
         self._support_ticket_pending = None
         self._support_ticket_rows = []
         self._owner_licence_filter = "all"
@@ -2414,6 +2434,10 @@ class GlobalExamDashboard(ctk.CTk):
             event_callback=self.on_engine_event,
         )
         self.bot.authorized_email = authorized_email
+        if self._globalexam_email and self._globalexam_password:
+            self.bot.set_globalexam_credentials(
+                self._globalexam_email, self._globalexam_password
+            )
         self.bot.set_rhythm(self.rhythm_name)
         self.bot.stop_on_missing_answer = bool(
             self.settings.get("stop_on_missing_answer", True)
@@ -3225,6 +3249,22 @@ class GlobalExamDashboard(ctk.CTk):
             "common.quit",
         )
         self.quit_btn.pack(side="right", padx=(8, 0))
+        self.support_btn = self._static(
+            self._button(
+                self.tools_row,
+                role="outline",
+                text="",
+                width=self._stable_button_width(
+                    "support.button", minimum=82, padding=24
+                ),
+                height=34,
+                corner_radius=8,
+                font=_font("body", 9),
+                command=lambda: getattr(self, "open_support_form", lambda: None)(),
+            ),
+            "support.button",
+        )
+        self.support_btn.pack(side="right", padx=(8, 0))
         self.update_pill = ctk.CTkFrame(
             self.tools_row,
             fg_color=colors["surface"],
@@ -3897,76 +3937,114 @@ class GlobalExamDashboard(ctk.CTk):
             side="left", padx=(8, 0)
         )
 
+        planner_goal_row = ctk.CTkFrame(planner_body, fg_color="transparent")
+        planner_goal_row.pack(fill="x", pady=(0, 12))
+        plabel(planner_goal_row, "planner.goal.activities.label", "text", 9, True).pack(
+            side="left", padx=(0, 6)
+        )
+        self.planner_activities_entry = ctk.CTkEntry(
+            planner_goal_row,
+            width=72,
+            height=34,
+            corner_radius=10,
+            border_width=0,
+            fg_color=colors["soft"],
+            text_color=colors["text"],
+            font=_font("mono", 10),
+            placeholder_text=self._tr("planner.goal.activities_hint"),
+        )
+        self.planner_activities_entry.pack(side="left")
+        if planner_state.get("goal_activities"):
+            self.planner_activities_entry.insert(
+                0, str(planner_state["goal_activities"])
+            )
+        plabel(planner_goal_row, "planner.goal.score.label", "text", 9, True).pack(
+            side="left", padx=(18, 6)
+        )
+        self.planner_score_entry = ctk.CTkEntry(
+            planner_goal_row,
+            width=72,
+            height=34,
+            corner_radius=10,
+            border_width=0,
+            fg_color=colors["soft"],
+            text_color=colors["text"],
+            font=_font("mono", 10),
+            placeholder_text=self._tr("planner.goal.score_hint"),
+        )
+        self.planner_score_entry.pack(side="left")
+        if planner_state.get("target_score_percent"):
+            self.planner_score_entry.insert(
+                0, "%g" % float(planner_state["target_score_percent"])
+            )
+        ctk.CTkLabel(
+            planner_goal_row,
+            text="%",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+        ).pack(side="left", padx=(4, 0))
+
         plabel(planner_body, "planner.free.heading", "text", 11, True).pack(
             anchor="w", pady=(2, 2)
         )
         plabel(planner_body, "planner.free.hint", "muted", 8, wrap=580).pack(
-            anchor="w", pady=(0, 8)
+            anchor="w", pady=(0, 4)
         )
-        self.planner_day_switches = {}
-        self.planner_day_starts = {}
-        self.planner_day_ends = {}
+        plabel(planner_body, "planner.calendar.hint", "muted", 8, wrap=580).pack(
+            anchor="w", pady=(0, 6)
+        )
+        self.planner_hour_buttons = {}
+        self._planner_selected_hours = {}
         for index, weekday in enumerate(planner.WEEKDAYS):
             day_row = ctk.CTkFrame(planner_body, fg_color="transparent")
-            day_row.pack(fill="x", pady=(0, 5))
-            day_switch = ctk.CTkSwitch(
+            day_row.pack(fill="x", pady=(0, 4))
+            day_label = ctk.CTkLabel(
                 day_row,
                 text="",
-                width=120,
-                height=28,
-                corner_radius=10,
-                fg_color=colors["track"],
-                progress_color=colors["accent"],
-                button_color=colors["surface"],
-                button_hover_color=colors["surface"],
                 text_color=colors["text"],
-                font=_font("body", 9),
+                font=_font("body", 9, "bold"),
+                width=38,
+                anchor="w",
             )
-            self._static(day_switch, "planner.day." + weekday, "text")
-            day_switch.pack(side="left")
-            start_entry = ctk.CTkEntry(
-                day_row,
-                width=78,
-                height=30,
-                corner_radius=8,
-                border_width=0,
-                fg_color=colors["soft"],
-                text_color=colors["text"],
-                font=_font("mono", 9),
-                placeholder_text=self._tr("planner.start_placeholder"),
-            )
-            start_entry.pack(side="left", padx=(6, 0))
-            dash = ctk.CTkLabel(
-                day_row,
-                text="-",
-                text_color=colors["muted"],
-                font=_font("body", 9),
-                width=12,
-            )
-            dash.pack(side="left")
-            end_entry = ctk.CTkEntry(
-                day_row,
-                width=78,
-                height=30,
-                corner_radius=8,
-                border_width=0,
-                fg_color=colors["soft"],
-                text_color=colors["text"],
-                font=_font("mono", 9),
-                placeholder_text=self._tr("planner.end_placeholder"),
-            )
-            end_entry.pack(side="left")
-            self._appearance_switches.append(day_switch)
-            self.planner_day_switches[index] = day_switch
-            self.planner_day_starts[index] = start_entry
-            self.planner_day_ends[index] = end_entry
+            self._static(day_label, "planner.day." + weekday)
+            day_label.pack(side="left")
+            selected_hours = set()
             existing = (planner_state.get("slots") or {}).get(str(index)) or []
-            if existing:
-                day_switch.select()
-                start_entry.insert(0, str(existing[0].get("start") or ""))
-                end_entry.insert(0, str(existing[0].get("end") or ""))
-            else:
-                day_switch.deselect()
+            for slot in existing:
+                start_min = planner.parse_time(slot.get("start"))
+                end_min = planner.parse_end_time(slot.get("end"))
+                if start_min is None or end_min is None or end_min <= start_min:
+                    continue
+                first_hour = max(0, start_min // 60)
+                last_hour = min(23, (end_min - 1) // 60)
+                selected_hours.update(range(first_hour, last_hour + 1))
+            self._planner_selected_hours[index] = selected_hours
+            hour_buttons = {}
+            for hour in range(24):
+                active = hour in selected_hours
+                button = ctk.CTkButton(
+                    day_row,
+                    text=f"{hour:02d}",
+                    width=20,
+                    height=24,
+                    corner_radius=5,
+                    border_width=0,
+                    fg_color=colors["accent"] if active else colors["soft"],
+                    hover_color=colors["accent_press"] if active else colors["line"],
+                    text_color=colors["accent_text"] if active else colors["muted"],
+                    font=_font("mono", 7, "bold" if active else "normal"),
+                    command=lambda i=index, h=hour: getattr(
+                        self, "toggle_planner_hour", lambda *_: None
+                    )(i, h),
+                )
+                button.pack(side="left", padx=(0, 2))
+                aria = (
+                    f"{self._tr('planner.day.' + weekday)} "
+                    f"{hour:02d}:00-{(hour + 1) % 24:02d}:00"
+                )
+                ui.describe_widget(button, aria, aria)
+                hour_buttons[hour] = button
+            self.planner_hour_buttons[index] = hour_buttons
 
         planner_switch_row = ctk.CTkFrame(planner_body, fg_color="transparent")
         planner_switch_row.pack(fill="x", pady=(10, 4))
@@ -4062,6 +4140,17 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.planner_progress_lbl.pack(anchor="w")
         self._appearance_labels.append((self.planner_progress_lbl, "text"))
+        self.planner_goals_lbl = ctk.CTkLabel(
+            progress_body,
+            text="",
+            text_color=colors["text"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=580,
+        )
+        self.planner_goals_lbl.pack(anchor="w", pady=(4, 0))
+        self._appearance_labels.append((self.planner_goals_lbl, "text"))
         self.planner_progress_bar = SegmentBar(
             progress_body, height=10, appearance="light"
         )
@@ -4301,7 +4390,43 @@ class GlobalExamDashboard(ctk.CTk):
             font=_font("body", 10),
             show="*",
         )
+        self.globalexam_eye_btn = ctk.CTkButton(
+            globalexam_password_row,
+            text=self._tr("login.show_short"),
+            width=56,
+            height=34,
+            corner_radius=10,
+            font=_font("body", 8, "bold"),
+            command=lambda: getattr(
+                self, "toggle_globalexam_password_visibility", lambda: None
+            )(),
+            **ui.button_style("secondary", "light"),
+        )
+        self.globalexam_eye_btn.pack(side="right", padx=(6, 0))
+        ui.describe_widget(
+            self.globalexam_eye_btn,
+            self._tr("login.show_password"),
+            self._tr("login.a11y_password"),
+        )
+        if getattr(self, "_globalexam_password", ""):
+            try:
+                self.globalexam_password_entry.insert(0, self._globalexam_password)
+            except Exception:
+                pass
         self.globalexam_password_entry.pack(side="left", fill="x", expand=True)
+        self.globalexam_password_saved_lbl = ctk.CTkLabel(
+            globalexam_body,
+            text=(
+                self._tr("globalexam.password_saved")
+                if getattr(self, "_globalexam_password_saved", False)
+                else ""
+            ),
+            text_color=colors["ok"],
+            font=_font("body", 9, "bold"),
+            anchor="w",
+            justify="left",
+        )
+        self.globalexam_password_saved_lbl.pack(anchor="w", pady=(4, 0))
         globalexam_actions = ctk.CTkFrame(globalexam_body, fg_color="transparent")
         globalexam_actions.pack(fill="x", pady=(10, 0))
         self.globalexam_save_btn = self._static(
@@ -5156,6 +5281,10 @@ class GlobalExamDashboard(ctk.CTk):
         ui.describe_widget(
             self.update_btn, self._tr("a11y.updates"), self._tr("a11y.updates")
         )
+        if getattr(self, "support_btn", None) is not None:
+            ui.describe_widget(
+                self.support_btn, self._tr("support.button"), self._tr("support.button")
+            )
         for code, button in self.question_buttons.items():
             ui.describe_widget(
                 button, self._tr("questions." + code), self._tr("a11y.questions")
@@ -5413,6 +5542,29 @@ class GlobalExamDashboard(ctk.CTk):
                     except TypeError:
                         stopper()
 
+    def _planner_record_progress(self, payload, persist=True):
+        """Add completed activities and answers from the engine to the goal."""
+        state = getattr(self, "_planner_state", None)
+        if not isinstance(state, dict):
+            state = planner.default_state()
+            self._planner_state = state
+        try:
+            new_state, changed = planner.record_progress(state, payload)
+        except Exception:
+            return state
+        if not changed:
+            return state
+        self._planner_state = new_state
+        if persist:
+            planner.save_state(config.PLANNER_STATE_PATH, new_state)
+        refresher = getattr(self, "_refresh_planner_ui", None)
+        if callable(refresher):
+            try:
+                refresher(new_state)
+            except Exception:
+                pass
+        return new_state
+
     def _planner_tick(self, reschedule=True):
         if reschedule:
             self._planner_tick_job = None
@@ -5489,6 +5641,15 @@ class GlobalExamDashboard(ctk.CTk):
                             ),
                         )
                     )
+            elif code == "score_below_target":
+                parts.append(
+                    self._tr(
+                        "planner.warn.score_below_target",
+                        current="%g" % float(warning.get("current_percent", 0.0)),
+                        target="%g" % float(warning.get("target_percent", 0.0)),
+                        gap="%g" % float(warning.get("gap_percent", 0.0)),
+                    )
+                )
         return " ".join(parts)
 
     def _refresh_planner_ui(self, state=None):
@@ -5510,6 +5671,56 @@ class GlobalExamDashboard(ctk.CTk):
                     percent=int(round(plan["progress_ratio"] * 100)),
                 )
             )
+            goal_lines = []
+            goal_activities = int(plan.get("goal_activities") or 0)
+            if goal_activities > 0:
+                goal_lines.append(
+                    self._tr(
+                        "planner.goal.activities_progress",
+                        done=plan.get("activities_done", 0),
+                        goal=goal_activities,
+                        percent=int(
+                            round(plan.get("activities_progress_ratio", 0.0) * 100)
+                        ),
+                    )
+                )
+            else:
+                goal_lines.append(self._tr("planner.goal.activities_none"))
+            target_score = float(plan.get("target_score_percent") or 0.0)
+            score_total = int(plan.get("score_total") or 0)
+            score_percent = plan.get("score_percent")
+            if target_score > 0:
+                if score_total > 0 and score_percent is not None:
+                    goal_lines.append(
+                        self._tr(
+                            "planner.goal.score_progress_met"
+                            if plan.get("score_target_met")
+                            else "planner.goal.score_progress_pending",
+                            percent="%g" % float(score_percent),
+                            correct=plan.get("score_correct", 0),
+                            total=score_total,
+                            target="%g" % target_score,
+                        )
+                    )
+                else:
+                    goal_lines.append(
+                        self._tr(
+                            "planner.goal.score_progress_empty",
+                            target="%g" % target_score,
+                        )
+                    )
+            elif score_total > 0 and score_percent is not None:
+                goal_lines.append(
+                    self._tr(
+                        "planner.goal.score_only",
+                        percent="%g" % float(score_percent),
+                        correct=plan.get("score_correct", 0),
+                        total=score_total,
+                    )
+                )
+            goals_label = getattr(self, "planner_goals_lbl", None)
+            if goals_label is not None:
+                goals_label.configure(text="\n".join(goal_lines))
             if plan["deadline"]:
                 deadline_text = self._tr(
                     "planner.summary.deadline",
@@ -5691,6 +5902,30 @@ class GlobalExamDashboard(ctk.CTk):
         except (tk.TclError, AttributeError):
             pass
 
+    def toggle_planner_hour(self, day_index, hour):
+        """Toggle one hour in the weekly auto-launch calendar."""
+        selected = getattr(self, "_planner_selected_hours", {}).get(day_index)
+        buttons = getattr(self, "planner_hour_buttons", {}).get(day_index) or {}
+        button = buttons.get(hour)
+        if selected is None or button is None:
+            return
+        if hour in selected:
+            selected.discard(hour)
+            active = False
+        else:
+            selected.add(hour)
+            active = True
+        colors = getattr(self, "_design_colors", None) or ui.design_b_style()
+        try:
+            button.configure(
+                fg_color=colors["accent"] if active else colors["soft"],
+                hover_color=colors["accent_press"] if active else colors["line"],
+                text_color=colors["accent_text"] if active else colors["muted"],
+                font=_font("mono", 7, "bold" if active else "normal"),
+            )
+        except (tk.TclError, AttributeError):
+            pass
+
     def _read_planner_form(self):
         deadline_entry = getattr(self, "planner_deadline_entry", None)
         needed_entry = getattr(self, "planner_needed_entry", None)
@@ -5710,38 +5945,113 @@ class GlobalExamDashboard(ctk.CTk):
             needed_minutes = int(round(hours * 60))
         else:
             needed_minutes = 0
+        activities_entry = getattr(self, "planner_activities_entry", None)
+        activities_text = (
+            str(activities_entry.get() or "").strip()
+            if activities_entry is not None
+            else ""
+        )
+        if activities_text:
+            try:
+                activities_value = float(activities_text.replace(",", "."))
+            except (TypeError, ValueError, OverflowError):
+                return None, ("planner.error.activities", {})
+            if (
+                not math.isfinite(activities_value)
+                or activities_value < 0
+                or activities_value > 100000
+                or abs(activities_value - round(activities_value)) > 1e-9
+            ):
+                return None, ("planner.error.activities", {})
+            goal_activities = int(round(activities_value))
+        else:
+            goal_activities = 0
+        score_entry = getattr(self, "planner_score_entry", None)
+        score_text = (
+            str(score_entry.get() or "").strip().replace(",", ".")
+            if score_entry is not None
+            else ""
+        )
+        if score_text:
+            try:
+                score_value = float(score_text)
+            except (TypeError, ValueError, OverflowError):
+                return None, ("planner.error.score", {})
+            if not math.isfinite(score_value) or score_value < 0 or score_value > 100:
+                return None, ("planner.error.score", {})
+            target_score_percent = round(score_value, 1)
+        else:
+            target_score_percent = 0.0
         slots = {str(index): [] for index in range(7)}
-        day_switches = getattr(self, "planner_day_switches", {}) or {}
-        day_starts = getattr(self, "planner_day_starts", {}) or {}
-        day_ends = getattr(self, "planner_day_ends", {}) or {}
-        for index in range(7):
-            switch = day_switches.get(index)
-            if switch is None or not bool(switch.get()):
-                continue
-            day_name = self._tr("planner.day." + planner.WEEKDAYS[index])
-            start_entry = day_starts.get(index)
-            end_entry = day_ends.get(index)
-            start_text = str(
-                start_entry.get() if start_entry is not None else ""
-            ).strip()
-            end_text = str(
-                end_entry.get() if end_entry is not None else ""
-            ).strip()
-            start = planner.parse_time(start_text)
-            end = planner.parse_time(end_text)
-            if start is None or end is None:
-                return None, ("planner.error.time", {"day": day_name})
-            if end <= start:
-                return None, (
-                    "planner.error.end_after_start",
-                    {"day": day_name},
+        hour_buttons = getattr(self, "planner_hour_buttons", None)
+        selected_hours = getattr(self, "_planner_selected_hours", None)
+        if hour_buttons is not None and selected_hours is not None:
+            for index in range(7):
+                hours = sorted(
+                    hour
+                    for hour in (selected_hours.get(index) or set())
+                    if 0 <= int(hour) <= 23
                 )
-            slots[str(index)] = [
-                {"start": planner.format_time(start), "end": planner.format_time(end)}
-            ]
+                start_hour = None
+                previous_hour = None
+                for hour in hours:
+                    if start_hour is None:
+                        start_hour = hour
+                    elif hour != previous_hour + 1:
+                        slots[str(index)].append(
+                            {
+                                "start": planner.format_time(start_hour * 60),
+                                "end": planner.format_end_time((previous_hour + 1) * 60),
+                            }
+                        )
+                        start_hour = hour
+                    previous_hour = hour
+                if start_hour is not None:
+                    slots[str(index)].append(
+                        {
+                            "start": planner.format_time(start_hour * 60),
+                            "end": planner.format_end_time((previous_hour + 1) * 60),
+                        }
+                    )
+        else:
+            # Backwards-compatible path for callers that still provide the
+            # 3.7.15 start/end entries (unit tests and saved schedulers).
+            day_switches = getattr(self, "planner_day_switches", {}) or {}
+            day_starts = getattr(self, "planner_day_starts", {}) or {}
+            day_ends = getattr(self, "planner_day_ends", {}) or {}
+            for index in range(7):
+                switch = day_switches.get(index)
+                if switch is None or not bool(switch.get()):
+                    continue
+                day_name = self._tr("planner.day." + planner.WEEKDAYS[index])
+                start_entry = day_starts.get(index)
+                end_entry = day_ends.get(index)
+                start_text = str(
+                    start_entry.get() if start_entry is not None else ""
+                ).strip()
+                end_text = str(
+                    end_entry.get() if end_entry is not None else ""
+                ).strip()
+                start = planner.parse_time(start_text)
+                end = planner.parse_end_time(end_text)
+                if start is None or end is None:
+                    return None, ("planner.error.time", {"day": day_name})
+                if end <= start:
+                    return None, (
+                        "planner.error.end_after_start",
+                        {"day": day_name},
+                    )
+                slots[str(index)] = [
+                    {
+                        "start": planner.format_time(start),
+                        "end": planner.format_end_time(end),
+                    }
+                ]
         return {
             "deadline": deadline_text,
             "needed_minutes": needed_minutes,
+            "goal_activities": goal_activities,
+            "target_score_percent": target_score_percent,
             "slots": slots,
         }, None
 
@@ -5757,10 +6067,18 @@ class GlobalExamDashboard(ctk.CTk):
         updated = dict(state)
         updated["deadline"] = payload["deadline"]
         updated["needed_minutes"] = payload["needed_minutes"]
+        updated["goal_activities"] = int(payload.get("goal_activities") or 0)
+        updated["target_score_percent"] = float(
+            payload.get("target_score_percent") or 0.0
+        )
         updated["slots"] = payload["slots"]
-        if payload["needed_minutes"] > float(state.get("minutes_done") or 0) and bool(
-            state.get("goal_announced")
-        ):
+        goal_open = (
+            float(payload["needed_minutes"])
+            > float(state.get("minutes_done") or 0)
+            or int(payload.get("goal_activities") or 0)
+            > int(state.get("activities_done") or 0)
+        )
+        if goal_open and bool(state.get("goal_announced")):
             updated["goal_announced"] = False
         now_ts = time.time()
         if float(updated.get("tracking_since") or 0) <= 0:
@@ -6753,6 +7071,22 @@ class GlobalExamDashboard(ctk.CTk):
             self._sync_rhythm_buttons()
             self._fit_tool_widths()
             self._update_auto_start_label()
+            eye_button = getattr(self, "globalexam_eye_btn", None)
+            if eye_button is not None:
+                eye_button.configure(
+                    text=self._tr(
+                        "login.hide_short"
+                        if getattr(self, "_globalexam_show_password", False)
+                        else "login.show_short"
+                    )
+                )
+            tick_label = getattr(self, "globalexam_password_saved_lbl", None)
+            if tick_label is not None:
+                tick_label.configure(
+                    text=self._tr("globalexam.password_saved")
+                    if getattr(self, "_globalexam_password_saved", False)
+                    else ""
+                )
             self._refresh_activity_rows()
             self._refresh_multi_state()
             refresh_planner = getattr(self, "_refresh_planner_ui", None)
@@ -9572,6 +9906,12 @@ class GlobalExamDashboard(ctk.CTk):
             if self._closed:
                 return
             if name == "progress":
+                planner_recorder = getattr(self, "_planner_record_progress", None)
+                if callable(planner_recorder):
+                    try:
+                        planner_recorder(payload)
+                    except Exception:
+                        pass
                 handler = getattr(self, "_apply_live_progress", None)
                 if callable(handler):
                     handler(payload)
@@ -13551,6 +13891,45 @@ class GlobalExamDashboard(ctk.CTk):
         self._force_quit = True
         self.on_close()
 
+    def toggle_globalexam_password_visibility(self):
+        """Show or hide the GlobalExam password in Settings."""
+        entry = getattr(self, "globalexam_password_entry", None)
+        button = getattr(self, "globalexam_eye_btn", None)
+        if entry is None:
+            return
+        show = not bool(getattr(self, "_globalexam_show_password", False))
+        self._globalexam_show_password = show
+        try:
+            entry.configure(show="" if show else "*")
+            if button is not None:
+                button.configure(
+                    text=self._tr("login.hide_short" if show else "login.show_short")
+                )
+                ui.describe_widget(
+                    button,
+                    self._tr("login.hide_password" if show else "login.show_password"),
+                    self._tr("login.a11y_password"),
+                )
+        except (tk.TclError, AttributeError):
+            pass
+
+    def open_support_form(self):
+        """Visible Support button: build the report, then open the ticket form."""
+        existing = getattr(self, "_support_report_window", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    existing.focus_force()
+                    return existing
+            except (tk.TclError, AttributeError):
+                pass
+        creator = getattr(self, "create_support_report", None)
+        if callable(creator):
+            creator()
+        return None
+
     def save_globalexam_account(self):
         """Keep the GlobalExam account in memory and restart hidden sign-in."""
         email_entry = getattr(self, "globalexam_email_entry", None)
@@ -13561,7 +13940,14 @@ class GlobalExamDashboard(ctk.CTk):
         except Exception:
             email, password = "", ""
         label = getattr(self, "globalexam_status_lbl", None)
+        tick = getattr(self, "globalexam_password_saved_lbl", None)
         if not email or not password:
+            self._globalexam_password_saved = False
+            if tick is not None:
+                try:
+                    tick.configure(text="")
+                except (tk.TclError, AttributeError):
+                    pass
             if label is not None:
                 try:
                     label.configure(
@@ -13573,6 +13959,29 @@ class GlobalExamDashboard(ctk.CTk):
             return False
         self._globalexam_email = email
         self._globalexam_password = password
+        store = getattr(self, "_globalexam_store", None)
+        stored_ok = True
+        if store is not None:
+            try:
+                stored_ok = bool(store.save({"email": email, "password": password}))
+            except Exception:
+                stored_ok = False
+        self._globalexam_password_saved = bool(stored_ok)
+        if not stored_ok:
+            if tick is not None:
+                try:
+                    tick.configure(text="")
+                except (tk.TclError, AttributeError):
+                    pass
+            if label is not None:
+                try:
+                    label.configure(
+                        text=self._tr("globalexam.save_failed"),
+                        text_color=ui.text_color("danger", self.appearance),
+                    )
+                except (tk.TclError, AttributeError):
+                    pass
+            return False
         setter = getattr(self.bot, "set_globalexam_credentials", None)
         if callable(setter):
             setter(email, password)
@@ -13581,6 +13990,11 @@ class GlobalExamDashboard(ctk.CTk):
                 self.bot.globalexam_email = email
                 self.bot.globalexam_password = password
             except Exception:
+                pass
+        if tick is not None:
+            try:
+                tick.configure(text=self._tr("globalexam.password_saved"))
+            except (tk.TclError, AttributeError):
                 pass
         if label is not None:
             try:
