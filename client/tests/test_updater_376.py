@@ -80,8 +80,8 @@ def test_workflow_permissions_lint_and_macos_runner():
     assert "\npermissions:\n  contents: write" not in workflow
     assert workflow.count("contents: write") == 2
     assert "ruff check client scripts main.py launcher.py --select E9,F --no-cache" in workflow
-    assert "runs-on: macos-15-intel\n    timeout-minutes: 30" not in workflow
-    assert "runs-on: macos-26\n    timeout-minutes: 30" in workflow
+    assert "runs-on: macos-15-intel\n    timeout-minutes: 30" in workflow
+    assert "runs-on: macos-26\n    timeout-minutes: 30" not in workflow
 
 
 def test_root_launcher_version_comes_from_client_version_file():

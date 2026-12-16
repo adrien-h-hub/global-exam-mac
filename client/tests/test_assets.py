@@ -138,7 +138,7 @@ def test_workflow_gates_signing_behind_all_five_secrets():
 def test_workflow_builds_tests_universal2_dmg_and_manifest():
     body = read(WORKFLOW)
     assert "python -m pytest client/tests -q" in body
-    assert "runs-on: macos-26" in body and "macos-15-intel" in body
+    assert "runs-on: macos-15-intel" in body and "macos-26" in body
     assert "python-3.11.9-macos11.pkg" in body
     assert "--target-arch universal2" in body
     assert "lipo -archs" in read(SCRIPTS / "verify_bundle.sh")
@@ -321,7 +321,7 @@ def test_workflow_is_valid_yaml_with_the_expected_jobs():
     assert "startsWith(github.ref, 'refs/tags/v')" in jobs["publish"]["if"]
     assert jobs["macos"]["needs"] == "tests"
     assert jobs["macos"]["continue-on-error"] is True
-    assert jobs["macos"]["runs-on"] == "macos-26"
+    assert jobs["macos"]["runs-on"] == "macos-15-intel"
     assert set(jobs["publish-macos"]["needs"]) == {"publish", "macos"}
     publish_macos_if = jobs["publish-macos"]["if"]
     assert "needs.macos.result == 'success'" in publish_macos_if

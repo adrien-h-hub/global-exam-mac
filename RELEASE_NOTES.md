@@ -1,5 +1,27 @@
 # OrbitAutoPilot release notes
 
+## 3.7.7
+
+### Français
+
+Cette version publie de nouveau le DMG macOS Universal2 avec le ZIP Windows.
+
+- **DMG macOS rétabli.** La compilation macOS repasse sur le runner Intel `macos-15-intel`, où la fusion des composants universal2 fonctionne pour Apple silicon et Intel.
+- **Aucun changement de l’application.** Le comportement, l’interface et les migrations SQL restent ceux de la 3.7.6.
+- **Fichiers de version.** `Global-Exam-Bot-3.7.7-windows-x64.zip` et `Global-Exam-Bot-3.7.7-macOS.dmg`.
+
+**Mise à jour depuis la 3.7.6.** Cliquez sur **Mettre à jour maintenant** dans l’onglet **Mise à jour**. Les utilisateurs Mac peuvent installer le DMG 3.7.7.
+
+### English
+
+This release publishes the Universal2 macOS DMG again together with the Windows ZIP.
+
+- **macOS DMG restored.** The macOS build uses the Intel runner `macos-15-intel` again, where the universal2 wheel merge works for Apple silicon and Intel.
+- **No application changes.** Behaviour, UI and SQL migrations are the same as 3.7.6.
+- **Release files.** `Global-Exam-Bot-3.7.7-windows-x64.zip` and `Global-Exam-Bot-3.7.7-macOS.dmg`.
+
+**Update from 3.7.6.** Click **Update now** in the **Update** tab. Mac users can install the 3.7.7 DMG.
+
 ## 3.7.6
 
 ### Français
