@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from ctypes import wintypes
@@ -202,7 +203,14 @@ def main():
         print("Windows real-update check skipped on this platform.")
         return 0
     new_version = current_version()
-    old_version = previous_release_version(new_version)
+    try:
+        old_version = previous_release_version(new_version)
+    except Exception as exc:
+        print(
+            f"Skipping Windows real-update check: could not look up the previous "
+            f"published release before {new_version}: {exc}"
+        )
+        return 0
     if not old_version:
         print(
             f"No previous published Windows release before {new_version}; "
@@ -216,22 +224,40 @@ def main():
     with tempfile.TemporaryDirectory(prefix="orbit-real-update-") as temporary:
         root = Path(temporary)
         old_manifest_path = root / "old-manifest.json"
-        download(
-            release_download_url(old_version, "manifest.json"),
-            old_manifest_path,
-        )
-        old_manifest = json.loads(old_manifest_path.read_text(encoding="utf-8"))
+        try:
+            download(
+                release_download_url(old_version, "manifest.json"),
+                old_manifest_path,
+            )
+            old_manifest = json.loads(
+                old_manifest_path.read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError, TimeoutError, urllib.error.URLError) as exc:
+            print(
+                f"Skipping Windows real-update check: could not download the "
+                f"previous published {old_version} manifest: {exc}"
+            )
+            return 0
         old_zip = root / f"Global-Exam-Bot-{old_version}-windows-x64.zip"
         old_zip_override = os.environ.get("ORBIT_OLD_ZIP", "").strip()
         if old_zip_override:
             old_zip = Path(old_zip_override)
+            if not old_zip.is_file():
+                raise SystemExit(f"ORBIT_OLD_ZIP not found: {old_zip}")
         else:
-            download(
-                release_download_url(
-                    old_version, f"Global-Exam-Bot-{old_version}-windows-x64.zip"
-                ),
-                old_zip,
-            )
+            try:
+                download(
+                    release_download_url(
+                        old_version, f"Global-Exam-Bot-{old_version}-windows-x64.zip"
+                    ),
+                    old_zip,
+                )
+            except (OSError, TimeoutError, urllib.error.URLError) as exc:
+                print(
+                    f"Skipping Windows real-update check: could not download the "
+                    f"previous published {old_version} ZIP: {exc}"
+                )
+                return 0
         old_zip_hash = sha256_of(old_zip)
         expected_old_hash = str(old_manifest.get("windows_sha256") or "").lower()
         if not expected_old_hash or old_zip_hash != expected_old_hash:
@@ -243,6 +269,7 @@ def main():
         install_dir = root / "install"
         install_dir.mkdir()
         target = install_dir / launcher.APP_EXE_NAME
+        old_sidecar = Path(str(target) + ".version")
         with zipfile.ZipFile(old_zip) as archive:
             member = next(
                 (
@@ -255,6 +282,27 @@ def main():
             if member is None:
                 raise SystemExit(f"the {old_version} ZIP contains no Global Exam Bot.exe")
             target.write_bytes(archive.read(member))
+            sidecar_member = next(
+                (
+                    name
+                    for name in archive.namelist()
+                    if Path(name).name.lower()
+                    == (launcher.APP_EXE_NAME + ".version").lower()
+                ),
+                None,
+            )
+            if sidecar_member is None:
+                raise SystemExit(
+                    f"the {old_version} ZIP contains no Global Exam Bot.exe.version"
+                )
+            old_sidecar_version = (
+                archive.read(sidecar_member).decode("ascii", errors="replace").strip()
+            )
+            if old_sidecar_version != old_version:
+                raise SystemExit(
+                    f"the {old_version} ZIP sidecar says {old_sidecar_version!r}"
+                )
+            old_sidecar.write_text(old_sidecar_version + "\n", encoding="ascii")
         old_hash = sha256_of(target)
 
         staged_dir = root / "staged"
@@ -359,6 +407,30 @@ def main():
         print(f"Relaunched {new_version} exe process(es): {launched}")
         stop_processes(launched)
         time.sleep(1)
+
+        if (
+            not sidecar.is_file()
+            or sidecar.read_text(encoding="utf-8").strip() != new_version
+        ):
+            raise SystemExit(
+                f"the {new_version} version sidecar is wrong after restart"
+            )
+        version_run = subprocess.run(
+            [str(target), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            **proc.hidden_kwargs(is_windows=True),
+        )
+        version_output = (
+            (version_run.stdout or "") + (version_run.stderr or "")
+        ).strip()
+        if version_run.returncode != 0 or new_version not in version_output:
+            raise SystemExit(
+                f"the restarted {new_version} exe reported {version_output!r} "
+                f"(exit {version_run.returncode})"
+            )
+        print(f"Restarted version verified: {version_output}")
 
         smoke = subprocess.run(
             [str(target), "--self-test"],

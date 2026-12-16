@@ -1,5 +1,31 @@
 # OrbitAutoPilot release notes
 
+## 3.7.9
+
+### Français
+
+Cette version publie quatre corrections ciblées, sans changement du moteur, des migrations SQL ni du design B.
+
+- **Écrasement d’une licence dans l’espace propriétaire.** Quand l’acceptation d’une demande renvoie l’erreur « nom d’utilisateur déjà utilisé », une confirmation nomme le nom conflictuel et propose de remplacer la licence. Seule une confirmation explicite envoie `decide_account` avec le drapeau d’écrasement ; le choix par défaut est non. Textes en français et en anglais.
+- **Essai de mise à jour Windows.** Le test CI Windows installe le ZIP publié précédent, exécute le nouvel assistant de mise à jour masqué, vérifie le fichier `.version` et la version de l’exécutable après redémarrage. Si l’ancienne version ne peut pas être téléchargée, le test est ignoré avec un message clair.
+- **Petites corrections de mise en page.** La fenêtre de connexion garde la géométrie adaptée à l’écran au lieu d’être forcée en `960x700`. Les boutons d’action de licence de 150 px s’affichent sur deux colonnes dans la carte de 600 px au lieu d’être coupés.
+- **Documentation de sécurité à jour.** `SECURITY.md` décrit maintenant les fichiers stockés, le chiffrement de la session, l’empreinte matérielle, les journaux, les rapports et tickets, les appels réseau et la clé propriétaire.
+- **Fichiers de version.** `Global-Exam-Bot-3.7.9-windows-x64.zip` et `Global-Exam-Bot-3.7.9-macOS.dmg`.
+
+**Mise à jour depuis la 3.7.8.** Cliquez sur **Mettre à jour maintenant** dans l’onglet **Mise à jour**.
+
+### English
+
+This release publishes four contained fixes. The engine, SQL migrations and design B are unchanged.
+
+- **Licence overwrite in the owner panel.** When accepting a request returns the "username already used" error, a confirmation names the conflicting username and offers to replace the licence. Only an explicit confirmation calls `decide_account` with the overwrite flag; the default answer is no. Text is in French and English.
+- **Windows update smoke test.** The Windows CI check installs the previous published ZIP, runs the new hidden update helper, verifies the `.version` sidecar and checks the executable version after restart. If the previous release cannot be downloaded, the check is skipped with a clear message.
+- **Small layout fixes.** The login window keeps the screen-fitted geometry instead of being forced to `960x700`. The 150 px licence action buttons wrap into a two-column grid inside the 600 px card instead of being cut off.
+- **Security documentation refreshed.** `SECURITY.md` now describes the local files, session encryption, device fingerprint, logs, reports and tickets, network calls and the owner key.
+- **Release files.** `Global-Exam-Bot-3.7.9-windows-x64.zip` and `Global-Exam-Bot-3.7.9-macOS.dmg`.
+
+**Update from 3.7.8.** Click **Update now** in the **Update** tab.
+
 ## 3.7.8
 
 ### Français

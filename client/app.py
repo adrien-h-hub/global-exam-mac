@@ -1292,8 +1292,6 @@ class LoginWindow(ctk.CTk):
         style = ui.design_b_style()
         try:
             self.configure(fg_color=style["bg"])
-            self.geometry("960x700")
-            self.minsize(820, 620)
         except (tk.TclError, AttributeError):
             pass
         outer = ctk.CTkFrame(self, fg_color=style["bg"], corner_radius=0)
@@ -5788,10 +5786,28 @@ class GlobalExamDashboard(ctk.CTk):
         except (tk.TclError, AttributeError):
             pass
 
+    def _owner_conflict_username(self, result):
+        result = result if isinstance(result, dict) else {}
+        for key in ("existing_username", "conflicting_username", "username"):
+            value = str(result.get(key) or "").strip()
+            if value:
+                return value
+        return ""
+
     def _owner_error_text(self, result):
         result = result if isinstance(result, dict) else {}
         error = str(result.get("error") or "").strip()
         detail = str(result.get("detail") or result.get("message") or "").strip()
+        if error in (
+            "licence_belongs_to_other",
+            "username_already_used",
+            "username_taken",
+        ):
+            existing = self._owner_conflict_username(result)
+            return self._tr(
+                "owner.error.licence_belongs_to_other",
+                existing_username=existing or "?",
+            )
         if error:
             key = "owner.error." + error
             translated = self._tr(key)
@@ -5817,6 +5833,7 @@ class GlobalExamDashboard(ctk.CTk):
             self._owner_can_admin = False
             self._owner_prompt_window = None
             self._owner_confirm_window = None
+            self._owner_pending_overwrite = None
             self._owner_request_cards = []
             self._owner_licence_cards = []
             self._owner_ticket_cards = []
@@ -5868,6 +5885,7 @@ class GlobalExamDashboard(ctk.CTk):
         self._owner_can_admin = False
         self._owner_prompt_window = None
         self._owner_confirm_window = None
+        self._owner_pending_overwrite = None
         self._owner_request_cards = []
         self._owner_licence_cards = []
         self._owner_ticket_cards = []
@@ -6336,22 +6354,25 @@ class GlobalExamDashboard(ctk.CTk):
             if getattr(self, "_owner_can_admin", False):
                 actions = ctk.CTkFrame(card, fg_color="transparent")
                 actions.pack(fill="x", padx=12, pady=(0, 10))
+                licence_actions = []
                 if status == "blocked":
-                    unblock = self._owner_action_button(
-                        actions,
-                        "owner.action.unblock",
-                        lambda licence=row: self._owner_unblock_licence(licence),
-                        role="success",
+                    licence_actions.append(
+                        self._owner_action_button(
+                            actions,
+                            "owner.action.unblock",
+                            lambda licence=row: self._owner_unblock_licence(licence),
+                            role="success",
+                        )
                     )
-                    unblock.pack(side="left", padx=(0, 4))
                 else:
-                    block = self._owner_action_button(
-                        actions,
-                        "owner.action.block",
-                        lambda licence=row: self._owner_block_licence(licence),
-                        role="secondary_danger",
+                    licence_actions.append(
+                        self._owner_action_button(
+                            actions,
+                            "owner.action.block",
+                            lambda licence=row: self._owner_block_licence(licence),
+                            role="secondary_danger",
+                        )
                     )
-                    block.pack(side="left", padx=(0, 4))
                 for key, handler in (
                     ("owner.action.extend", self._owner_extend_licence),
                     ("owner.action.extend_7", None),
@@ -6366,8 +6387,17 @@ class GlobalExamDashboard(ctk.CTk):
                         command = lambda licence=row: self._owner_extend_licence_days(licence, 30)
                     else:
                         command = lambda licence=row, fn=handler: fn(licence)
-                    button = self._owner_action_button(actions, key, command)
-                    button.pack(side="left", padx=(0, 4))
+                    licence_actions.append(
+                        self._owner_action_button(actions, key, command)
+                    )
+                for index, button in enumerate(licence_actions):
+                    button.grid(
+                        row=index // 2,
+                        column=index % 2,
+                        sticky="ew",
+                        padx=(0, 4),
+                        pady=(0, 4),
+                    )
             cards.append(card)
         self._owner_licence_cards = cards
 
@@ -6487,6 +6517,7 @@ class GlobalExamDashboard(ctk.CTk):
 
     def _close_owner_panel(self):
         self._owner_cancel_refresh()
+        self._owner_pending_overwrite = None
         for attribute in ("_owner_prompt_window", "_owner_confirm_window"):
             window = getattr(self, attribute, None)
             if window is not None:
@@ -6509,10 +6540,39 @@ class GlobalExamDashboard(ctk.CTk):
         if getattr(self, "_owner_window", None) is None:
             return
         if isinstance(result, dict) and result.get("ok") is True:
+            self._owner_pending_overwrite = None
             self._owner_set_status(self._tr(success_key, **kwargs), "success")
             self._owner_refresh_async()
-        else:
-            self._owner_set_status(self._owner_error_text(result), "danger")
+            return
+        pending = getattr(self, "_owner_pending_overwrite", None)
+        self._owner_pending_overwrite = None
+        error = str((result or {}).get("error") or "").strip() if isinstance(result, dict) else ""
+        if pending is not None and error in (
+            "licence_belongs_to_other",
+            "username_already_used",
+            "username_taken",
+        ):
+            existing = self._owner_conflict_username(result)
+            requested = str(pending.get("username") or "")
+            if self._owner_confirm(
+                self._tr("owner.confirm.overwrite_title"),
+                self._tr(
+                    "owner.confirm.overwrite_body",
+                    username=requested or "?",
+                    existing_username=existing or "?",
+                ),
+            ):
+                self._owner_accept_request(pending, overwrite=True)
+            else:
+                self._owner_set_status(
+                    self._tr(
+                        "owner.error.licence_belongs_to_other",
+                        existing_username=existing or "?",
+                    ),
+                    "danger",
+                )
+            return
+        self._owner_set_status(self._owner_error_text(result), "danger")
 
     def _owner_run_action(self, action, success_key, **kwargs):
         client = getattr(self, "_owner_admin_client", None)
@@ -6757,23 +6817,30 @@ class GlobalExamDashboard(ctk.CTk):
             pass
         return result["value"]
 
-    def _owner_accept_request(self, row):
+    def _owner_accept_request(self, row, overwrite=False):
         username = str(row.get("username") or "")
-        if not self._owner_confirm(
-            self._tr("owner.confirm.accept_title"),
-            self._tr("owner.confirm.accept_body", username=username),
-        ):
-            return
-        self._owner_run_action(
-            lambda client: owner.decide_account(
-                client,
-                row.get("id"),
-                "approved",
-                license_key=row.get("license_key"),
-                plan=row.get("desired_plan"),
-            ),
-            "owner.success.accepted",
-        )
+        if not overwrite:
+            if not self._owner_confirm(
+                self._tr("owner.confirm.accept_title"),
+                self._tr("owner.confirm.accept_body", username=username),
+            ):
+                return
+            self._owner_pending_overwrite = row
+        else:
+            self._owner_pending_overwrite = None
+
+        def action(client):
+            options = {
+                "license_key": row.get("license_key"),
+                "plan": row.get("desired_plan"),
+            }
+            if overwrite:
+                options["overwrite"] = True
+            return owner.decide_account(
+                client, row.get("id"), "approved", **options
+            )
+
+        self._owner_run_action(action, "owner.success.accepted")
 
     def _owner_refuse_request(self, row):
         reason = self._owner_prompt(
