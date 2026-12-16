@@ -788,35 +788,100 @@ def build_helper_script(
 ):
     """Shell script that replaces the bundle once the current process exits.
 
-    With ``backup`` the current bundle is copied to ``<target>.previous`` first,
-    which is what the Roll Back menu item restores. ``relaunch=False`` is for
+    The new bundle is copied into a staging folder next to the installed app,
+    its version is verified before the installed bundle is touched, then the
+    swap is done on the same volume.  A backup is kept beside the target for
+    rollback (also used by the Roll Back menu item).  ``relaunch=False`` is for
     headless verification (a runner has no GUI session to open the replaced
-    bundle in); production always relaunches.
+    bundle in); production always relaunches with ``open``.
     """
     target = _shell_quote(target_app)
     source = _shell_quote(source_app)
     backup_path = previous_app_path(target_app)
+    backup_q = _shell_quote(backup_path)
+    target_dir = _shell_quote(os.path.dirname(os.path.normpath(target_app)) or "/")
+    target_name = _shell_quote(os.path.basename(os.path.normpath(target_app)))
+    result = _shell_quote(result_path) if result_path else ""
+
+    def result_line(payload, indent="    "):
+        if not result_path:
+            return []
+        return [
+            f"{indent}printf '%s\\n' {_shell_single_quote(payload)} > {result} || true"
+        ]
+
+    def restore_lines(indent="    ", only_missing=False):
+        if not backup:
+            return []
+        condition = (
+            f"[ ! -d {target} ] && [ -d {backup_q} ]"
+            if only_missing
+            else f"[ -d {backup_q} ]"
+        )
+        return [
+            f"{indent}if {condition}; then",
+            f"{indent}  rm -rf {target} || true",
+            f"{indent}  ditto {backup_q} {target} >/dev/null 2>&1 || true",
+            f"{indent}fi",
+        ]
+
     lines = [
         "#!/bin/sh",
         "set -eu",
         "orbit_finished=0",
-        "orbit_exit_trap() {",
-        "  orbit_status=$?",
-        "  if [ \"$orbit_finished\" -eq 0 ]; then",
+        "orbit_stage_dir=''",
+        "orbit_version_at() {",
+        "  orbit_info=\"$1/Contents/Info.plist\"",
+        "  orbit_value=''",
+        "  if command -v plutil >/dev/null 2>&1; then",
+        "    orbit_value=\"$(plutil -extract CFBundleShortVersionString raw -o - \"$orbit_info\" 2>/dev/null || true)\"",
+        "  fi",
+        "  if [ -z \"$orbit_value\" ] && [ -x /usr/libexec/PlistBuddy ]; then",
+        "    orbit_value=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \"$orbit_info\" 2>/dev/null || true)\"",
+        "  fi",
+        "  if [ -z \"$orbit_value\" ] && [ -f \"$orbit_info\" ]; then",
+        "    orbit_value=\"$(tr -d '\\n\\r' < \"$orbit_info\" 2>/dev/null | sed -n 's/.*<key>CFBundleShortVersionString<\\/key>[[:space:]]*<string>\\([^<]*\\)<\\/string>.*/\\1/p' | head -n 1 || true)\"",
+        "  fi",
+        "  printf '%s' \"$orbit_value\"",
+        "}",
     ]
-    if result_path:
-        payload = _result_json(
+    if quarantine:
+        lines += [
+            "orbit_clear_state() {",
+            f"  xattr -dr {QUARANTINE_ATTR} \"$1\" >/dev/null 2>&1 || true",
+            "  xattr -dr com.apple.provenance \"$1\" >/dev/null 2>&1 || true",
+            "  xattr -dr com.apple.cs.CodeDirectory \"$1\" >/dev/null 2>&1 || true",
+            "  xattr -dr com.apple.cs.CodeRequirements \"$1\" >/dev/null 2>&1 || true",
+            "  xattr -dr com.apple.cs.CodeSignature \"$1\" >/dev/null 2>&1 || true",
+            "  xattr -dr com.apple.cs.Info \"$1\" >/dev/null 2>&1 || true",
+            "  xattr -dr com.apple.cs.Requirements \"$1\" >/dev/null 2>&1 || true",
+            "  xattr -dr com.apple.cs.ResourceDirectory \"$1\" >/dev/null 2>&1 || true",
+            "}",
+        ]
+    trap_body = []
+    trap_body += result_line(
+        _result_json(
             "failed",
             expected_version,
             target_app,
             detail="the helper stopped before finishing",
         )
-        lines.append(
-            f"    printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
-        )
+    )
+    trap_body += restore_lines(only_missing=True)
     if relaunch:
-        lines.append(f"    open {target} >/dev/null 2>&1 || true")
+        trap_body += [
+            f"    if [ -d {target} ]; then open {target} >/dev/null 2>&1 || true; fi"
+        ]
+    if not trap_body:
+        trap_body = ["    :"]
     lines += [
+        "orbit_exit_trap() {",
+        "  orbit_status=$?",
+        "  if [ \"$orbit_finished\" -eq 0 ]; then",
+        *trap_body,
+        "  fi",
+        "  if [ -n \"$orbit_stage_dir\" ]; then",
+        "    rm -rf \"$orbit_stage_dir\" >/dev/null 2>&1 || true",
         "  fi",
         "  trap - EXIT",
         "  exit \"$orbit_status\"",
@@ -825,88 +890,171 @@ def build_helper_script(
         f"while kill -0 {int(parent_pid)} 2>/dev/null; do sleep 1; done",
         "sleep 1",
     ]
-    if backup:
-        backup = _shell_quote(backup_path)
-        lines += [
-            f"if [ -d {target} ]; then",
-            f"  rm -rf {backup}",
-            f"  ditto {target} {backup}",
-            "fi",
+    # Copy the new app into a staging folder beside the installed app.  Keeping
+    # both on the same volume makes the final mv an atomic rename and leaves
+    # the previous version intact until the new one is verified.
+    lines += [
+        f"orbit_stage_dir=\"$(mktemp -d {target_dir}/.orbit-update.XXXXXX)\"",
+        f"orbit_stage_app=\"$orbit_stage_dir\"/{target_name}",
+    ]
+    stage_failed = result_line(
+        _result_json(
+            "failed",
+            expected_version,
+            target_app,
+            detail="could not stage the new version beside the installed app",
+        )
+    )
+    stage_failed += restore_lines(only_missing=True)
+    if relaunch:
+        stage_failed += [
+            f"    if [ -d {target} ]; then open {target} >/dev/null 2>&1 || true; fi"
         ]
     lines += [
-        "installed_ok=1",
-        f"if rm -rf {target} && ditto {source} {target}; then",
+        f"if ! ditto {source} \"$orbit_stage_app\"; then",
+        *stage_failed,
+        "  orbit_finished=1",
+        "  exit 1",
+        "fi",
     ]
     if expected_version:
-        target_info = _shell_quote(target_app + "/Contents/Info.plist")
-        source_info = _shell_quote(source_app + "/Contents/Info.plist")
+        mismatch_stage = result_line(
+            _result_json(
+                "failed",
+                expected_version,
+                target_app,
+                detail="the staged update is not the expected version",
+            )
+        )
+        mismatch_stage += restore_lines(only_missing=True)
+        if relaunch:
+            mismatch_stage += [
+                f"    if [ -d {target} ]; then open {target} >/dev/null 2>&1 || true; fi"
+            ]
         lines += [
-            "  installed_version=\"\"",
-            "  if command -v plutil >/dev/null 2>&1; then",
-            f"    installed_version=\"$(plutil -extract CFBundleShortVersionString raw -o - {target_info} 2>/dev/null || true)\"",
+            "orbit_staged_version=\"$(orbit_version_at \"$orbit_stage_app\")\"",
+            f"if [ \"$orbit_staged_version\" != {_shell_single_quote(expected_version)} ]; then",
+            *mismatch_stage,
+            "  orbit_finished=1",
+            "  exit 1",
+            "fi",
+        ]
+    if backup:
+        backup_failed = result_line(
+            _result_json(
+                "failed",
+                expected_version,
+                target_app,
+                detail="could not save the previous version before replacing it",
+            )
+        )
+        if relaunch:
+            backup_failed += [
+                f"    if [ -d {target} ]; then open {target} >/dev/null 2>&1 || true; fi"
+            ]
+        lines += [
+            "orbit_backup_ok=1",
+            f"if [ -d {target} ]; then",
+            f"  if ! rm -rf {backup_q} || ! ditto {target} {backup_q}; then",
+            "    orbit_backup_ok=0",
             "  fi",
-            "  if [ -z \"$installed_version\" ] && [ -x /usr/libexec/PlistBuddy ]; then",
-            f"    installed_version=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' {target_info} 2>/dev/null || true)\"",
-            "  fi",
-            f"  if [ -z \"$installed_version\" ] && [ -f {target_info} ]; then",
-            f"    installed_version=\"$(tr -d '\\n\\r' < {target_info} 2>/dev/null | sed -n 's/.*<key>CFBundleShortVersionString<\\/key>[[:space:]]*<string>\\([^<]*\\)<\\/string>.*/\\1/p' | head -n 1 || true)\"",
-            "  fi",
-            f"  if [ \"$installed_version\" != {_shell_single_quote(expected_version)} ] || ! cmp -s {source_info} {target_info}; then",
-            "    installed_ok=0",
-            "  fi",
+            "fi",
+            "if [ \"$orbit_backup_ok\" -ne 1 ]; then",
+            *backup_failed,
+            "  orbit_finished=1",
+            "  exit 1",
+            "fi",
+        ]
+    swap_failed = result_line(
+        _result_json(
+            "failed",
+            expected_version,
+            target_app,
+            detail="the new version could not replace the installed app",
+        )
+    )
+    swap_failed += restore_lines("  ")
+    if relaunch:
+        swap_failed += [
+            f"    if [ -d {target} ]; then open {target} >/dev/null 2>&1 || true; fi"
         ]
     lines += [
-        "else",
-        "  installed_ok=0",
+        "orbit_swap_ok=1",
+        f"rm -rf {target} || orbit_swap_ok=0",
+        "if [ \"$orbit_swap_ok\" -eq 1 ]; then",
+        f"  mv \"$orbit_stage_app\" {target} || orbit_swap_ok=0",
         "fi",
-        "if [ \"$installed_ok\" -ne 1 ]; then",
+        "if [ \"$orbit_swap_ok\" -ne 1 ]; then",
+        *swap_failed,
+        "  orbit_finished=1",
+        "  exit 1",
+        "fi",
     ]
-    if backup:
-        backup = _shell_quote(backup_path)
-        lines += [
-            f"  if [ -d {backup} ]; then",
-            f"    rm -rf {target}",
-            f"    ditto {backup} {target}",
-            "  fi",
-        ]
-    if result_path:
-        payload = _result_json("failed", expected_version, target_app)
-        lines.append(
-            f"  printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
-        )
-    lines.append("  orbit_finished=1")
-    if relaunch:
-        lines.append(f"  open {target} >/dev/null 2>&1 || true")
-    lines += ["  exit 1", "fi"]
-    if quarantine:
-        lines.append(f"xattr -dr {QUARANTINE_ATTR} {target} || true")
-    if relaunch:
-        lines.append(f"if open {target} >/dev/null 2>&1; then")
-        if result_path:
-            payload = _result_json("success", expected_version, target_app)
-            lines.append(
-                f"  printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
+    if expected_version:
+        mismatch_installed = result_line(
+            _result_json(
+                "failed",
+                expected_version,
+                target_app,
+                detail="the installed app is not the expected version",
             )
-        else:
-            lines.append("  :")
-        lines += ["else"]
-        if result_path:
-            payload = _result_json(
+        )
+        mismatch_installed += restore_lines("  ")
+        if quarantine:
+            mismatch_installed += [f"    orbit_clear_state {target} || true"]
+        if relaunch:
+            mismatch_installed += [
+                f"    if [ -d {target} ]; then open {target} >/dev/null 2>&1 || true; fi"
+            ]
+        lines += [
+            f"orbit_installed_version=\"$(orbit_version_at {target})\"",
+            f"if [ \"$orbit_installed_version\" != {_shell_single_quote(expected_version)} ]; then",
+            *mismatch_installed,
+            "  orbit_finished=1",
+            "  exit 1",
+            "fi",
+        ]
+    if quarantine:
+        lines.append(f"orbit_clear_state {target} || true")
+    lines.append(f"touch {target} >/dev/null 2>&1 || true")
+    if relaunch:
+        reopen_failed = result_line(
+            _result_json(
                 "failed",
                 expected_version,
                 target_app,
                 detail="the new version is installed but could not reopen",
+                download_url=RELEASE_PAGE_URL,
             )
+        )
+        reopen_failed += restore_lines("  ")
+        if quarantine:
+            reopen_failed += [f"    orbit_clear_state {target} || true"]
+        reopen_failed += [f"    open {target} >/dev/null 2>&1 || true"]
+        lines += [
+            f"if open {target} >/dev/null 2>&1; then",
+        ]
+        if result_path:
+            payload = _result_json("success", expected_version, target_app)
             lines.append(
-                f"  printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
+                f"  printf '%s\\n' {_shell_single_quote(payload)} > {result} || true"
             )
-        lines += ["  orbit_finished=1", "  exit 1", "fi"]
+        else:
+            lines.append("  :")
+        lines += [
+            "else",
+            *reopen_failed,
+            "  orbit_finished=1",
+            "  exit 1",
+            "fi",
+        ]
     elif result_path:
         payload = _result_json("success", expected_version, target_app)
         lines.append(
-            f"printf '%s\\n' {_shell_single_quote(payload)} > {_shell_quote(result_path)} || true"
+            f"printf '%s\\n' {_shell_single_quote(payload)} > {result} || true"
         )
     lines.append("orbit_finished=1")
+    lines.append('rm -rf "$orbit_stage_dir" >/dev/null 2>&1 || true')
     if workdir:
         lines.append(f"rm -rf {_shell_quote(workdir)} || true")
     return "\n".join(lines) + "\n"

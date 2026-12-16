@@ -525,11 +525,20 @@ jobs:
           cat "$REPORT"
           grep -q "SMOKE RESULT: PASS" "$REPORT"
 
+      - name: Download the previous published DMG
+        run: |
+          set -euo pipefail
+          PREVIOUS="$RUNNER_TEMP/Global-Exam-Bot-3.7.7-macOS.dmg"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$PREVIOUS" \
+            "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.7/Global-Exam-Bot-3.7.7-macOS.dmg"
+          test -s "$PREVIOUS"
+          echo "PREVIOUS_DMG=$PREVIOUS" >> "$GITHUB_ENV"
+
       - name: Replace an installed bundle with the real DMG (updater)
         run: |
           set -euo pipefail
           DMG="$(find downloaded -name 'Global-Exam-Bot-*.dmg' -print -quit)"
-          python3 scripts/dmg_smoke_test.py "$DMG" | tee "$RUNNER_TEMP/dmg-smoke.txt"
+          python3 scripts/dmg_smoke_test.py "$DMG" --previous-dmg "$PREVIOUS_DMG" | tee "$RUNNER_TEMP/dmg-smoke.txt"
           grep -q "DMG SMOKE RESULT: PASS" "$RUNNER_TEMP/dmg-smoke.txt"
 
       - name: Export and verify the support bundle

@@ -1,16 +1,18 @@
-"""Live macOS smoke test for the built DMG: mount, verify, and swap a bundle.
+"""Live macOS smoke test for the built DMG: install the old app, update it.
 
-Runs only on macOS (it uses the real hdiutil/ditto), so the release workflow can
-prove that the artifact it publishes actually installs:
+Runs only on macOS (it uses the real hdiutil/ditto/open), so the release
+workflow can prove that the published DMG updates an installed app:
 
-1. hash the DMG and refuse a tampered digest;
-2. mount the DMG with `hdiutil attach` and stage the `.app` out of it;
-3. run the generated `apply-update.sh` helper against a simulated installed copy
-   in a temporary folder, exactly as a real update would replace it;
-4. confirm the replaced bundle is the new one and its Info.plist version matches
-   `client/VERSION`.
+1. mount the previous published DMG and install its ``.app`` into a simulated
+   ``/Applications`` folder;
+2. hash the new DMG, reject a tampered digest, mount it and stage the new app;
+3. run the generated ``apply-update.sh`` helper against the installed old app,
+   exactly as a real update replaces it, and check its result marker;
+4. verify the replaced bundle has the new version and the previous copy exists;
+5. relaunch the replaced app through ``open`` with ``--smoke-test`` and check
+   that the running version is the new one.
 
-    python scripts/dmg_smoke_test.py dist/Global-Exam-Bot-3.4.8-macOS.dmg
+    python scripts/dmg_smoke_test.py <new.dmg> --previous-dmg <old.dmg>
 """
 
 import os
@@ -53,15 +55,28 @@ def make_installed_app(base, version="0.0.0"):
     return app
 
 
-def main(argv=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
+def parse_arguments(argv):
+    argv = list(argv)
+    previous = ""
+    if "--previous-dmg" in argv:
+        index = argv.index("--previous-dmg")
+        if index + 1 >= len(argv):
+            raise SystemExit("error: --previous-dmg needs a path")
+        previous = argv[index + 1]
+        del argv[index : index + 2]
     if len(argv) != 1:
-        print("usage: dmg_smoke_test.py <Global-Exam-Bot.dmg>", file=sys.stderr)
-        return 2
-    dmg = os.path.abspath(argv[0])
+        raise SystemExit(
+            "usage: dmg_smoke_test.py <new.dmg> [--previous-dmg <old.dmg>]"
+        )
+    return os.path.abspath(argv[0]), os.path.abspath(previous) if previous else ""
+
+
+def main(argv=None):
+    dmg, previous_dmg = parse_arguments(sys.argv[1:] if argv is None else argv)
     if not os.path.isfile(dmg):
-        print(f"error: {dmg} does not exist", file=sys.stderr)
-        return 2
+        raise SystemExit(f"error: {dmg} does not exist")
+    if previous_dmg and not os.path.isfile(previous_dmg):
+        raise SystemExit(f"error: previous DMG {previous_dmg} does not exist")
     version = read_version()
 
     workdir = tempfile.mkdtemp(prefix="orbit-dmg-smoke-")
@@ -92,8 +107,44 @@ def main(argv=None):
         )
         if not os.path.isfile(staged_binary):
             raise SystemExit("error: the staged bundle has no executable")
+        launcher.verify_staged_version(staged, version)
 
-        installed = make_installed_app(os.path.join(workdir, "Applications"), "0.0.0")
+        applications = os.path.join(workdir, "Applications")
+        os.makedirs(applications, exist_ok=True)
+        if previous_dmg:
+            previous_stage = os.path.join(workdir, "previous")
+            previous_app = launcher.stage_archive(previous_dmg, previous_stage)
+            previous_version = launcher.installed_version_at(previous_app)
+            if not previous_version:
+                raise SystemExit("error: the previous DMG has no bundle version")
+            if previous_version == version:
+                raise SystemExit(
+                    f"error: the previous DMG is already version {version}"
+                )
+            installed = os.path.join(
+                applications, os.path.basename(previous_app)
+            )
+            copy = subprocess.run(
+                ["ditto", previous_app, installed],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if copy.returncode != 0:
+                raise SystemExit(
+                    "error: could not install the previous DMG: "
+                    f"{(copy.stderr or copy.stdout).strip()[:400]}"
+                )
+            print("previous_source=published_dmg")
+        else:
+            previous_version = "0.0.0"
+            installed = make_installed_app(applications, previous_version)
+            print("previous_source=synthetic")
+        if launcher.installed_version_at(installed) != previous_version:
+            raise SystemExit("error: the simulated installed app has the wrong version")
+        print(f"previous_version={previous_version}")
+
+        result_path = os.path.join(workdir, "update_result.json")
         helper_dir = os.path.join(workdir, "helper")
         script = launcher.build_helper_script(
             staged,
@@ -102,6 +153,7 @@ def main(argv=None):
             workdir=helper_dir,
             relaunch=False,
             expected_version=version,
+            result_path=result_path,
         )
         helper_path = launcher.write_helper(script, workdir=helper_dir)
         completed = subprocess.run(
@@ -112,6 +164,9 @@ def main(argv=None):
                 f"error: apply-update.sh failed ({completed.returncode}): "
                 f"{(completed.stderr or completed.stdout).strip()[:400]}"
             )
+        update_result = launcher.read_update_result(result_path)
+        if not update_result or update_result.get("status") != "success":
+            raise SystemExit(f"error: update helper result was {update_result!r}")
 
         info_path = os.path.join(installed, "Contents", "Info.plist")
         with open(info_path, "rb") as handle:
@@ -124,9 +179,59 @@ def main(argv=None):
             os.path.join(installed, "Contents", "MacOS", launcher.APP_BUNDLE_NAME)
         ):
             raise SystemExit("error: the replaced bundle has no executable")
-
+        previous_copy = installed + launcher.PREVIOUS_SUFFIX
+        if launcher.installed_version_at(previous_copy) != previous_version:
+            raise SystemExit("error: the previous bundle backup is missing or wrong")
+        leftovers = [
+            name
+            for name in os.listdir(applications)
+            if name.startswith(".orbit-update.")
+        ]
+        if leftovers:
+            raise SystemExit(
+                f"error: update staging folders were not cleaned: {leftovers}"
+            )
         print(f"replaced={installed}")
         print(f"version={replaced_version}")
+
+        reopened = subprocess.run(
+            [
+                "/usr/bin/open",
+                "-n",
+                "-W",
+                installed,
+                "--args",
+                "--smoke-test",
+                "--smoke-report",
+                os.path.join(workdir, "relaunch-smoke.txt"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        report_path = os.path.join(workdir, "relaunch-smoke.txt")
+        report = ""
+        if os.path.isfile(report_path):
+            with open(report_path, "r", encoding="utf-8") as handle:
+                report = handle.read()
+        if reopened.returncode != 0 or not report:
+            raise SystemExit(
+                "error: open could not relaunch the updated app "
+                f"({reopened.returncode}): "
+                f"{(reopened.stderr or reopened.stdout).strip()[:400]}"
+            )
+        if f"version=OK {version}" not in report:
+            raise SystemExit(
+                "error: the relaunched app did not report the new version:\n"
+                + report[:1200]
+            )
+        if "SMOKE RESULT: PASS" not in report:
+            raise SystemExit(
+                "error: the relaunched app smoke test failed:\n" + report[:1200]
+            )
+        print(f"relaunched_version={version}")
+        print("open_relaunch=verified")
         print("DMG SMOKE RESULT: PASS")
         return 0
     finally:

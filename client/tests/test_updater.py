@@ -103,12 +103,13 @@ def test_helper_script_replaces_the_bundle_after_exit():
     assert script.startswith("#!/bin/sh\n")
     assert "kill -0 4242" in script
     assert 'rm -rf "/Applications/OrbitAutoPilot.app"' in script
-    assert 'ditto "/tmp/staged/OrbitAutoPilot.app" "/Applications/OrbitAutoPilot.app"' in script
+    assert 'ditto "/tmp/staged/OrbitAutoPilot.app" "$orbit_stage_app"' in script
+    assert 'orbit_stage_app="$orbit_stage_dir"/"OrbitAutoPilot.app"' in script
     assert "xattr -dr com.apple.quarantine" in script
     assert 'open "/Applications/OrbitAutoPilot.app"' in script
     assert 'rm -rf "/tmp/orbit-update-abc"' in script
     # The swap must happen after the running app has exited.
-    assert script.index("kill -0") < script.index("rm -rf")
+    assert script.index("kill -0") < script.index('orbit_stage_dir="$(mktemp')
 
 
 def test_helper_script_escapes_shell_special_characters():
@@ -567,7 +568,7 @@ def test_helper_script_keeps_a_rollback_copy():
     script = launcher.build_helper_script("/tmp/staged/OrbitAutoPilot.app", target, 1)
     assert f'rm -rf "{target}.previous"' in script
     assert f'ditto "{target}" "{target}.previous"' in script
-    assert script.index("kill -0") < script.index("OrbitAutoPilot.app.previous")
+    assert script.index("kill -0") < script.index(f'if ! rm -rf "{target}.previous"')
     assert ".previous" not in launcher.build_helper_script(
         "/tmp/a.app", "/tmp/b.app", 1, backup=False
     )
@@ -815,7 +816,7 @@ def test_helper_checks_final_open_and_reports_failure(tmp_path):
     helper = launcher.write_helper(script, workdir=str(workdir))
     completed = subprocess.run(["/bin/sh", helper], env=env, capture_output=True, text=True)
     assert completed.returncode == 1
-    assert (installed / "marker.txt").read_text() == "new"
+    assert (installed / "marker.txt").read_text() == "old"
     loaded = launcher.read_update_result(str(result))
     assert loaded["status"] == "failed"
     assert "could not reopen" in loaded["detail"]
@@ -1195,13 +1196,14 @@ def test_helper_script_checks_the_installed_version_and_writes_a_result(tmp_path
     )
     assert 'installed_version' in script
     assert 'CFBundleShortVersionString' in script
-    assert "cmp -s" in script
+    assert "orbit_staged_version" in script
+    assert "orbit_installed_version" in script
     assert "'3.6.0'" in script
     assert '"status":"success"' in script
     assert '"status":"failed"' in script
     assert result_path in script
-    assert script.index("ditto") < script.index("cmp -s")
-    assert script.index("if [ \"$installed_ok\" -ne 1 ]") < script.index("exit 1")
+    assert script.index("ditto") < script.index("orbit_staged_version")
+    assert script.index("orbit_installed_version") < script.rindex('rm -rf "$orbit_stage_dir"')
 
 
 def test_windows_helper_verifies_the_swap_and_writes_a_result(tmp_path):

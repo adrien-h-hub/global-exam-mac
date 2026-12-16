@@ -1,5 +1,31 @@
 # OrbitAutoPilot release notes
 
+## 3.7.8
+
+### Français
+
+Cette version répare la mise à jour intégrée sur macOS. Seul le lanceur change ; le reste de l’application reste identique à la 3.7.7.
+
+- **Mise à jour macOS fiabilisée.** Le DMG est monté, la nouvelle application est copiée dans un dossier temporaire à côté de l’application installée, sa version est vérifiée avant de toucher à l’ancienne, puis elle est remplacée par un déplacement atomique.
+- **Signature et quarantaine nettoyées.** Les attributs de quarantaine et d’état de signature de l’ancienne application sont effacés sur la nouvelle copie avant la relance.
+- **Retour arrière automatique.** Si la copie, la vérification, le remplacement ou la relance échoue, l’ancienne application est restaurée et un message clair en français ou en anglais s’affiche avec le lien de téléchargement. Aucune fenêtre de terminal n’est ouverte.
+- **Essai réel en CI.** Le test de fumée installe le DMG publié précédent (3.7.7), applique la mise à jour avec le nouveau DMG, vérifie la version 3.7.8 et relance l’application avec `open`.
+- **Fichiers de version.** `Global-Exam-Bot-3.7.8-windows-x64.zip` et `Global-Exam-Bot-3.7.8-macOS.dmg`.
+
+**Mise à jour depuis la 3.7.7.** Cliquez sur **Mettre à jour maintenant** dans l’onglet **Mise à jour**. Les utilisateurs bloqués sur une version plus ancienne (3.6.0 ou 3.7.0) téléchargent le DMG 3.7.8 depuis la page des versions.
+
+### English
+
+This release fixes the in-app update on macOS. Only the launcher changes; the rest of the application is the same as 3.7.7.
+
+- **Reliable macOS update.** The DMG is mounted, the new app is copied to a staging folder beside the installed app, its version is verified before the old app is touched, and it is swapped in with an atomic move.
+- **Signature and quarantine cleared.** Quarantine and signature-state attributes from the old app are removed on the new copy before relaunching.
+- **Automatic rollback.** If staging, verification, the swap or the relaunch fails, the previous app is restored and a clear French or English message shows the download link. No terminal window is opened.
+- **Real CI smoke test.** The smoke test installs the previous published DMG (3.7.7), runs the updater with the new DMG, verifies version 3.7.8 and relaunches the app with `open`.
+- **Release files.** `Global-Exam-Bot-3.7.8-windows-x64.zip` and `Global-Exam-Bot-3.7.8-macOS.dmg`.
+
+**Update from 3.7.7.** Click **Update now** in the **Update** tab. Users on older versions (3.6.0 or 3.7.0) download the 3.7.8 DMG from the release page.
+
 ## 3.7.7
 
 ### Français
