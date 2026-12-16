@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import queue
 import platform
@@ -15,6 +16,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import traceback
 import types
 import webbrowser
 import zipfile
@@ -418,6 +420,55 @@ def schedule_ui(widget, callback, *args):
     if getattr(widget, "_closed", False):
         return
     _UI_QUEUE.put((widget, callback, args))
+
+
+def stop_ui_pump(root):
+    """Stop the queue drain when a window hands over to the next Tk root."""
+    global _UI_PUMP_ROOT, _UI_PUMP_ACTIVE
+    if _UI_PUMP_ROOT is root:
+        _UI_PUMP_ROOT = None
+        _UI_PUMP_ACTIVE = False
+
+
+_MAC_RETAINED_ROOTS = []
+
+
+def _cancel_tk_after_jobs(root):
+    """Cancel timers on a root that is about to stay hidden."""
+    try:
+        jobs = root.tk.call("after", "info")
+    except Exception:
+        return
+    if isinstance(jobs, str):
+        jobs = (jobs,)
+    for job in list(jobs or ()):
+        try:
+            root.after_cancel(job)
+        except Exception:
+            pass
+
+
+def handover_tk_root_on_macos(root):
+    """Hide and keep a CTk root alive on macOS instead of destroying it.
+
+    Destroying the last Tk window on macOS Tk Aqua can end the process, and
+    Tk keeps the first interpreter and its menu after the root is destroyed
+    (CPython issue #123204). Withdrawing the window, stopping its timers and
+    retaining the object lets the next root open safely. Windows keeps
+    destroying its roots as before.
+    """
+    stop_ui_pump(root)
+    try:
+        root.withdraw()
+    except Exception:
+        pass
+    _cancel_tk_after_jobs(root)
+    try:
+        root.quit()
+    except Exception:
+        pass
+    if root not in _MAC_RETAINED_ROOTS:
+        _MAC_RETAINED_ROOTS.append(root)
 
 
 def dashboard_geometry(screen_width, screen_height, saved=None):
@@ -1218,14 +1269,20 @@ class LoadingWindow(ctk.CTk):
             return
         self.proceed = True
         self._closed = True
-        self.destroy()
+        if IS_MAC:
+            handover_tk_root_on_macos(self)
+        else:
+            self.destroy()
 
     def on_close(self):
         if self._closed:
             return
         self.proceed = False
         self._closed = True
-        self.destroy()
+        if IS_MAC:
+            handover_tk_root_on_macos(self)
+        else:
+            self.destroy()
 
     def run(self):
         """Show the splash until its sequence ends; return True to continue."""
@@ -1851,7 +1908,11 @@ class LoginWindow(ctk.CTk):
             self.hwids = list(used_hwids)
             self.session.hwid = self.hwids[0]
         if self.session.save({"username": username, "license_key": license_key}):
-            self.destroy()
+            if IS_MAC:
+                self._closed = True
+                handover_tk_root_on_macos(self)
+            else:
+                self.destroy()
             return
         self._verify_inflight = False
         self._show_error(i18n.t("login.session_warning"), "warn")
@@ -1862,13 +1923,50 @@ class LoginWindow(ctk.CTk):
         if self._closed:
             return
         self._closed = True
-        self.destroy()
+        if IS_MAC:
+            handover_tk_root_on_macos(self)
+        else:
+            self.destroy()
 
     def on_close(self):
         if getattr(self, "_closed", False):
             return
         self._closed = True
-        self.destroy()
+        if IS_MAC:
+            handover_tk_root_on_macos(self)
+        else:
+            self.destroy()
+
+    def restore_after_dashboard_failure(self, message=""):
+        """Bring the sign-in window back after a macOS dashboard error."""
+        self._closed = False
+        self.authenticated = False
+        self._verify_inflight = False
+        self._approval_inflight = False
+        try:
+            self.deiconify()
+            self.lift()
+        except Exception:
+            pass
+        start_ui_pump(self)
+        button = getattr(self, "login_btn", None)
+        if button is not None:
+            try:
+                button.configure(
+                    state="normal", text=i18n.t("login.authenticate")
+                )
+            except Exception:
+                pass
+        show = getattr(self, "_show_error", None)
+        if callable(show) and message:
+            try:
+                show(message, "danger")
+            except Exception:
+                pass
+        try:
+            self.after(50, self.user_entry.focus_set)
+        except Exception:
+            pass
 
 
 # =====================================================================
@@ -12856,6 +12954,101 @@ def main(argv=None):
             lock.release()
 
 
+_MAC_POST_LOGIN_ERRORS = []
+
+
+def _log_post_login_failure(exc):
+    """Log a post-login failure with its traceback and return the details."""
+    # Keep the exception (and its frames) alive: a dashboard that failed during
+    # __init__ still owns a Tk root, and freeing it on macOS would destroy that
+    # root while the login root is about to run its event loop again.
+    _MAC_POST_LOGIN_ERRORS.append(exc)
+    details = traceback.format_exc()
+    if details.strip() == "NoneType: None":
+        details = f"{exc.__class__.__name__}: {exc}"
+    report = "Post-login dashboard startup failed:\n" + details
+    logger = logging.getLogger(logging_setup.LOGGER_NAME)
+    if not logger.handlers:
+        try:
+            logging_setup.configure()
+        except Exception:
+            pass
+        logger = logging.getLogger(logging_setup.LOGGER_NAME)
+    try:
+        logger.error(report)
+    except Exception:
+        pass
+    config.emit(report)
+    return details
+
+
+def _restore_login_after_failure(login, exc):
+    """Show the error and bring the sign-in window back (macOS only)."""
+    message = i18n.t(
+        "login.dashboard_failed",
+        detail=f"{exc.__class__.__name__}: {exc}",
+    )
+    restore = getattr(login, "restore_after_dashboard_failure", None)
+    if callable(restore):
+        try:
+            restore(message)
+        except Exception:
+            pass
+    try:
+        tk_messagebox.showerror(
+            i18n.t("login.dashboard_failed_title"), message, parent=login
+        )
+    except Exception:
+        pass
+    return message
+
+
+def _login_license_data(login):
+    return dict(getattr(login, "license_data", {}) or {})
+
+
+def _run_macos_dashboard_after_login(login):
+    """Open the dashboard on macOS without destroying the login root.
+
+    The login root stays hidden and alive while the dashboard is built. A
+    failure is logged with its traceback and the sign-in window comes back
+    with the error, so the app never closes silently after a login.
+    """
+    while True:
+        try:
+            dashboard = GlobalExamDashboard(
+                login.authorized_email,
+                login.supabase,
+                login.logged_username,
+                login.db_connected,
+                license_key=login.licensed_key,
+                license_data=_login_license_data(login),
+            )
+        except Exception as exc:
+            _log_post_login_failure(exc)
+            _restore_login_after_failure(login, exc)
+            login.mainloop()
+            if not login.authenticated:
+                return 0
+            continue
+        try:
+            refresh_plan = getattr(dashboard, "_refresh_licence_plan", None)
+            if callable(refresh_plan):
+                refresh_plan()
+            dashboard.mainloop()
+            return getattr(dashboard, "exit_code", keepalive.EXIT_OK)
+        except Exception as exc:
+            _log_post_login_failure(exc)
+            try:
+                handover_tk_root_on_macos(dashboard)
+            except Exception:
+                pass
+            _restore_login_after_failure(login, exc)
+            login.mainloop()
+            if not login.authenticated:
+                return 0
+
+
 def _run_gui(saved_settings, argv):
     secrets, error = load_secrets()
     if error:
@@ -12934,6 +13127,8 @@ def _run_gui(saved_settings, argv):
     login.mainloop()
     if not login.authenticated:
         return 0
+    if IS_MAC:
+        return _run_macos_dashboard_after_login(login)
 
     dashboard = GlobalExamDashboard(
         login.authorized_email,

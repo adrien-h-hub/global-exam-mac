@@ -1,5 +1,27 @@
 # OrbitAutoPilot release notes
 
+## 3.7.10
+
+### Français
+
+Cette version corrige la fermeture immédiate de l’application sur macOS après une connexion réussie. Windows n’est pas modifié.
+
+- **Passage connexion → tableau de bord sur macOS.** La fenêtre de connexion n’est plus détruite avant l’ouverture du tableau de bord. Elle est masquée et gardée en vie, comme l’écran de démarrage, pour éviter le plantage de Tk Aqua quand une fenêtre racine est détruite puis qu’une nouvelle est créée.
+- **Erreur de démarrage visible et journalisée.** Si le tableau de bord ne s’ouvre pas après la connexion, l’erreur complète est écrite dans le journal de l’application et la fenêtre de connexion revient avec un message clair, au lieu de laisser l’application disparaître.
+- **Fichiers de version.** `Global-Exam-Bot-3.7.10-windows-x64.zip` et `Global-Exam-Bot-3.7.10-macOS.dmg`.
+
+**Mise à jour depuis une version macOS précédente.** L’application se ferme après la connexion sur les versions touchées : téléchargez `Global-Exam-Bot-3.7.10-macOS.dmg` depuis la page des versions, ouvrez le DMG et glissez **Global Exam Bot** dans **Applications** pour remplacer l’ancienne version. Sur Windows, la mise à jour intégrée reste identique.
+
+### English
+
+This release fixes the app closing immediately after a successful login on macOS. Windows is unchanged.
+
+- **Login to dashboard handover on macOS.** The login window is no longer destroyed before the dashboard opens. It is hidden and kept alive, like the loading screen, to avoid the Tk Aqua crash when a root window is destroyed and a new one is created.
+- **Startup errors are visible and logged.** If the dashboard does not open after login, the full error is written to the app log and the login window comes back with a clear message, instead of the app disappearing.
+- **Release files.** `Global-Exam-Bot-3.7.10-windows-x64.zip` and `Global-Exam-Bot-3.7.10-macOS.dmg`.
+
+**Update from a previous macOS version.** The app closes after login on affected versions: download `Global-Exam-Bot-3.7.10-macOS.dmg` from the release page, open the DMG and drag **Global Exam Bot** to **Applications** to replace the old version. Windows updates are unchanged.
+
 ## 3.7.9
 
 ### Français
