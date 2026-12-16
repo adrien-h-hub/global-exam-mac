@@ -1,5 +1,31 @@
 # OrbitAutoPilot release notes
 
+## 3.7.4
+
+### Français
+
+Cette version corrige les questions passées sans réponse sur Windows.
+
+- **Réponse vérifiée avant validation.** Le bot sélectionne la réponse, vérifie qu’un bouton radio ou une case à cocher est bien coché, puis clique sur **Valider** et sur le bouton suivant.
+- **Aucune question passée sans réponse.** Si aucune réponse ne s’enregistre, le bot écrit la raison dans le journal, met le lot en pause et ne clique ni sur **Suivant**, ni sur **Passer**, ni sur **Passer la question**.
+- **Contrôles de passage protégés.** Les boutons **Passer** et **Passer la question** ne peuvent plus être confondus avec **Suivant** ou avec un ancien sélecteur enregistré.
+- **Suite du correctif 3.7.3.** La mise à jour Windows cachée, l’absence de fenêtre de terminal, l’onglet **Mise à jour** et le redémarrage sur la nouvelle version restent inchangés.
+- **Fichiers de version.** `Global-Exam-Bot-3.7.4-windows-x64.zip` et `Global-Exam-Bot-3.7.4-macOS.dmg` quand elle est publiée.
+
+**Mise à jour depuis la 3.7.3.** Cliquez sur **Mettre à jour maintenant** dans l’onglet **Mise à jour**. Sur Windows, le programme d’installation caché remplace le fichier et redémarre la nouvelle version.
+
+### English
+
+This release fixes questions that were skipped without an answer on Windows.
+
+- **Answer confirmed before validation.** The bot selects the answer, confirms that a radio button or checkbox is checked, then clicks **Valider** and the next button.
+- **No question skipped without an answer.** If no answer registers, the bot logs the reason, pauses the batch, and clicks neither **Suivant**, **Passer**, nor **Passer la question**.
+- **Protected navigation controls.** **Passer** and **Passer la question** can no longer be matched as **Suivant** or as an old saved selector.
+- **Follows 3.7.3 update work.** The hidden Windows updater, no terminal window, the **Update** tab and restart on the new version are unchanged.
+- **Release files.** `Global-Exam-Bot-3.7.4-windows-x64.zip` and `Global-Exam-Bot-3.7.4-macOS.dmg` when published.
+
+**Update from 3.7.3.** Click **Update now** in the **Update** tab. On Windows, the hidden installer replaces the file and restarts the new version.
+
 ## 3.7.3
 
 ### Français

@@ -871,8 +871,8 @@ def test_validate_and_advance_never_advances_without_a_validation_click():
     async def disabled_status():
         return {"text": "Valider", "tag": "button", "disabled": True}
 
-    async def no_selected_answers():
-        return 0
+    async def one_selected_answer():
+        return 1
 
     controller.click_validation_control = no_validation
     controller.real_click_button_or_link = fake_next
@@ -880,7 +880,7 @@ def test_validate_and_advance_never_advances_without_a_validation_click():
     controller._sleep = fake_sleep
     controller._persist_position = lambda: persisted.append(True)
     controller.validation_control_status = disabled_status
-    controller.selected_answer_count = no_selected_answers
+    controller.selected_answer_count = one_selected_answer
 
     assert asyncio.run(controller.validate_and_advance(42, 3)) is False
     assert len(attempts) == engine.VALIDATION_MAX_ATTEMPTS
@@ -888,7 +888,7 @@ def test_validate_and_advance_never_advances_without_a_validation_click():
     assert persisted == []
     assert any("No enabled validation button found" in line for line in logs)
     assert any("present but disabled" in line for line in logs)
-    assert any("Selected answer inputs: 0" in line for line in logs)
+    assert any("Selected answer inputs: 1" in line for line in logs)
 
 
 def test_validate_and_advance_advances_a_correction_page_without_valider():
@@ -1014,25 +1014,27 @@ def test_ensure_answer_selected_skips_an_answer_that_is_already_checked():
     assert calls == []
 
 
-def test_ensure_answer_selected_does_not_block_an_unknown_control():
-    controller = make_controller()
+def test_ensure_answer_selected_does_not_treat_unknown_state_as_confirmed():
+    logs = []
+    controller = make_controller(logs=logs)
     calls = []
 
     async def unknown(ans):
         return None
 
-    async def should_not_click(*args):
+    async def unconfirmed(*args):
         calls.append(True)
         return True
 
     controller.answer_selected_state = unknown
-    controller.click_image_or_indexed_option = should_not_click
-    controller.click_answer_input = should_not_click
+    controller.click_image_or_indexed_option = unconfirmed
+    controller.click_answer_input = unconfirmed
 
     assert asyncio.run(
         controller.ensure_answer_selected({"text": "B", "id": None, "index": 1}, 4)
-    ) is True
-    assert calls == []
+    ) is False
+    assert calls
+    assert any("No answer is registered" in line for line in logs)
 
 
 def test_solve_question_rechecks_that_the_text_click_selected_the_input():
@@ -1158,12 +1160,11 @@ def test_the_engine_validates_even_when_an_answer_did_not_register(monkeypatch):
 
     async def missed_answer(q, q_idx, sabotage=False):
         order.append("solve")
+        controller.shutdown_requested = True
         return False
 
-    async def stuck_validation(part_id, q_num):
+    async def should_not_validate(part_id, q_num):
         order.append("validate")
-        assert (part_id, q_num) == (42, 1)
-        controller.shutdown_requested = True
         return False
 
     controller._launch_browser_context = fake_launch
@@ -1171,7 +1172,7 @@ def test_the_engine_validates_even_when_an_answer_did_not_register(monkeypatch):
     controller.check_selectors = fake_selectors
     controller._persist_position = lambda: None
     controller.solve_question = missed_answer
-    controller.validate_and_advance = stuck_validation
+    controller.validate_and_advance = should_not_validate
     controller._sleep = fake_sleep
     controller.set_rhythm("fast")
 
@@ -1190,16 +1191,18 @@ def test_the_engine_validates_even_when_an_answer_did_not_register(monkeypatch):
 
     asyncio.run(controller._run_engine())
 
-    # Pacing waits before the answer, then validation follows at once even
-    # though solve_question reported a missed answer. The pause is taken in
-    # small steps so Stop can interrupt it.
-    assert [item for item in order if item != "sleep"] == ["solve", "validate"]
+    # Pacing waits before the answer, then a missed answer stops the question
+    # instead of opening validation or clicking the next/skip control.
+    assert [item for item in order if item != "sleep"] == ["solve"]
     assert order[0] == "sleep"
     assert sum(sleeps) == pytest.approx(21.3)
     assert controller.running is False
     assert [event for event in events if event[0] != "progress"] == [
-        ("engine_paused", {"reason": "validation"})
+        ("engine_paused", {"reason": "answer", "slide": 1})
     ]
     assert i18n.t("engine.validation_partial") in logs
-    assert i18n.t("engine.validation_stuck", slide=1) in logs
-    assert i18n.t("engine.validation_stuck_status", slide=1) in statuses
+    assert any(
+        i18n.t("engine.answer_not_registered") in line for line in logs
+    )
+    assert i18n.t("engine.answer_not_registered") in statuses
+    assert not any(i18n.t("engine.validation_stuck", slide=1) in line for line in logs)

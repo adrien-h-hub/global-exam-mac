@@ -273,6 +273,10 @@ _RESOLVE_SCRIPT = r"""
         if (!value && fieldMode) value = norm(el.getAttribute('placeholder') || '');
         return value;
     };
+    const allowsSkip = wanted.some((label) => /^(passer|skip)(\s|$)/.test(label));
+    const isSkipText = (value) => /^(passer|skip)(\s|$)/.test(norm(value).toLowerCase());
+    const skipSafe = (el) => fieldMode || allowsSkip
+        || (!isSkipText(visibleText(el)) && !isSkipText(accessibleName(el)));
     const fields = () => fieldSelector
         ? Array.from(document.querySelectorAll(fieldSelector))
         : [];
@@ -323,7 +327,8 @@ _RESOLVE_SCRIPT = r"""
             const node = document.querySelector(saved);
             if (usable(node)) {
                 const target = clickTarget(node) || node;
-                if (usable(target) && (fieldMode || allowLinks || !isLink(target))) match = target;
+                if (usable(target) && skipSafe(target)
+                    && (fieldMode || allowLinks || !isLink(target))) match = target;
             }
         } catch (error) {
             match = null;
@@ -331,22 +336,22 @@ _RESOLVE_SCRIPT = r"""
         if (match) return serialize('saved', match);
     }
 
-    match = pick(candidates(), (el) => labelExact(el));
+    match = pick(candidates(), (el) => skipSafe(el) && labelExact(el));
     if (match) return serialize('text_exact', match);
 
-    match = pick(candidates(), (el) => labelPartial(el));
+    match = pick(candidates(), (el) => skipSafe(el) && labelPartial(el));
     if (match) return serialize('text_partial', match);
 
     const roleCandidates = Array.from(document.querySelectorAll('[role]'))
         .concat(Array.from(document.querySelectorAll('button, a, input[type="submit"], input[type="button"]')))
         .concat(fieldMode ? fields() : []);
-    match = pick(roleCandidates, (el) => nameMatch(el));
+    match = pick(roleCandidates, (el) => skipSafe(el) && nameMatch(el));
     if (match) return serialize('role_name', match);
 
-    match = pick(Array.from(document.querySelectorAll('[aria-label]')), (el) => attrMatch('aria-label')(el));
+    match = pick(Array.from(document.querySelectorAll('[aria-label]')), (el) => skipSafe(el) && attrMatch('aria-label')(el));
     if (match) return serialize('aria_label', match);
 
-    match = pick(Array.from(document.querySelectorAll('[title]')), (el) => attrMatch('title')(el));
+    match = pick(Array.from(document.querySelectorAll('[title]')), (el) => skipSafe(el) && attrMatch('title')(el));
     if (match) return serialize('title', match);
 
     // Same text in the nearest container, exact first then partial.
@@ -363,6 +368,7 @@ _RESOLVE_SCRIPT = r"""
             if (!exact && !partial) continue;
             const target = clickTarget(node);
             if (!usable(target)) continue;
+            if (!skipSafe(target)) continue;
             if (!allowLinks && isLink(target)) continue;
             matches.push({ el: target, exact, area: areaOf(target) });
         }

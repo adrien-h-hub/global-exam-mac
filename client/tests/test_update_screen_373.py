@@ -183,7 +183,7 @@ def test_update_screen_english_states_and_texts(monkeypatch, tmp_path):
         assert dashboard.update_caption_lbl.kwargs["text"] == "UP TO DATE"
         assert (
             dashboard.update_state_lbl.kwargs["text"]
-            == "You have the latest version (3.7.3)"
+            == f"You have the latest version ({app.CURRENT_VERSION})"
         )
         assert dashboard.update_pill.winfo_manager() == ""
 
@@ -272,7 +272,7 @@ def test_update_screen_french_texts_match_approved_copy(monkeypatch, tmp_path):
         dashboard._refresh_update_view()
         assert (
             dashboard.update_state_lbl.kwargs["text"]
-            == "Tu as la dernière version (3.7.3)"
+            == f"Tu as la dernière version ({app.CURRENT_VERSION})"
         )
         dashboard._update_view.update({"state": "failed", "error": "Erreur réseau"})
         dashboard._refresh_update_view()

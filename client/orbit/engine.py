@@ -79,6 +79,8 @@ NEXT_BUTTON_LABELS = (
     "Finish",
 )
 VALIDATION_MAX_ATTEMPTS = 3
+ANSWER_READY_TIMEOUT = 8.0
+ANSWER_READY_POLL = 0.3
 
 # A consent banner can cover the validation footer, and a page can render its
 # validation button below the fold. The engine closes the banner and makes a
@@ -129,6 +131,53 @@ COOKIE_ACCEPT_LABELS = COOKIE_ACCEPT_ALL_LABELS + (
 )
 COOKIE_CLOSE_LABELS = ("Fermer", "Close", "×", "✕", "X")
 
+# Wait until the slide really shows its answer choices before clicking.
+_ANSWER_READY_SCRIPT = r"""
+({ texts }) => {
+    const norm = (value) => String(value || '')
+        .replace(/[’‘]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    const wanted = (texts || []).map(norm).filter(Boolean);
+    const wantedParts = wanted.concat(
+        wanted.flatMap((item) => item.split(/\s+/).filter((word) => word.length >= 3))
+    );
+    const visible = (el) => {
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 4 && rect.height >= 4
+            && style.display !== 'none'
+            && style.visibility !== 'hidden'
+            && parseFloat(style.opacity || '1') >= 0.2;
+    };
+    const inputs = Array.from(document.querySelectorAll(
+        'input[type="radio"], input[type="checkbox"]'
+    ));
+    if (inputs.some((el) => !el.disabled)) return true;
+    const fields = Array.from(document.querySelectorAll(
+        'select, textarea, input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"])'
+    ));
+    if (fields.some(visible)) return true;
+    for (const el of Array.from(document.querySelectorAll('#app *'))) {
+        if (['SCRIPT', 'STYLE', 'SVG', 'PATH'].includes(el.tagName)) continue;
+        if (!visible(el)) continue;
+        const text = norm(el.innerText || el.textContent || '');
+        if (text && wantedParts.some((item) => text === item)) return true;
+    }
+    return false;
+}"""
+
+# True when the page still shows enabled radio/checkbox answer controls.
+_ANSWER_CONTROLS_SCRIPT = r"""
+() => {
+    const inputs = Array.from(document.querySelectorAll(
+        'input[type="radio"], input[type="checkbox"]'
+    ));
+    return inputs.some((el) => !el.disabled);
+}"""
+
 # Last-resort lookup for a control rendered as a styled div/span. It must have
 # a real control ancestor or a pointer cursor; plain question text is skipped.
 _TEXT_CONTROL_SCRIPT = r"""
@@ -140,6 +189,7 @@ _TEXT_CONTROL_SCRIPT = r"""
         .trim();
     const wanted = (labels || []).map((label) => norm(label).toLowerCase()).filter(Boolean);
     if (!wanted.length) return null;
+    const allowsSkip = wanted.some((label) => /^(passer|skip)(\s|$)/.test(label));
     const nodes = Array.from(document.querySelectorAll(
         '#app *, button, a, [role="button"], input[type="submit"], input[type="button"]'
     ));
@@ -153,6 +203,7 @@ _TEXT_CONTROL_SCRIPT = r"""
         const text = norm(el.innerText || el.value || el.getAttribute('aria-label') || '');
         if (!text || text.length > 80) continue;
         const lower = text.toLowerCase();
+        if (!allowsSkip && /^(passer|skip)(\s|$)/.test(lower)) continue;
         if (!wanted.some((label) => lower.includes(label))) continue;
         const clickable = el.closest('button, a, [role="button"], label, [onclick]')
             || (style.cursor === 'pointer' ? el : null);
@@ -191,6 +242,7 @@ _VALIDATION_STATUS_SCRIPT = r"""
         .trim();
     const wanted = (labels || []).map((label) => norm(label).toLowerCase()).filter(Boolean);
     if (!wanted.length) return null;
+    const allowsSkip = wanted.some((label) => /^(passer|skip)(\s|$)/.test(label));
     const nodes = Array.from(document.querySelectorAll(
         '#app *, button, a, [role="button"], input[type="submit"], input[type="button"]'
     ));
@@ -204,6 +256,7 @@ _VALIDATION_STATUS_SCRIPT = r"""
         const text = norm(el.innerText || el.value || el.getAttribute('aria-label') || '');
         if (!text || text.length > 80) continue;
         const lower = text.toLowerCase();
+        if (!allowsSkip && /^(passer|skip)(\s|$)/.test(lower)) continue;
         if (!wanted.some((label) => lower.includes(label))) continue;
         const clickable = el.closest('button, a, [role="button"], input[type="submit"], input[type="button"], [onclick]')
             || (style.cursor === 'pointer' ? el : null);
@@ -1262,6 +1315,8 @@ class BotController:
         self._last_resolution = None
         self._last_change_report = {}
         self._validation_click_failed = False
+        # True after a confirmed answer, False after a failed solve, None before.
+        self._answer_registered = None
 
     def set_rhythm(self, name):
         """Change the human rhythm; the next pause uses it at once."""
@@ -1710,6 +1765,13 @@ class BotController:
         self._last_resolution = result
         if not isinstance(result, dict) or not result.get("found"):
             return None
+        if not validation.labels_allow_skip(labels):
+            candidate_text = str(result.get("text") or "")
+            if validation.is_skip_label(candidate_text):
+                self.log(
+                    f"   [CLICK] Refused skip control '{candidate_text[:40]}' for {step}."
+                )
+                return None
         text = labels[0] if labels else "control"
         selector = str(result.get("selector") or "")
         if selector:
@@ -2027,6 +2089,66 @@ class BotController:
         await mouse.click(x, y)
         return True
 
+    async def wait_for_answer_options(self, ans_objects, timeout=ANSWER_READY_TIMEOUT):
+        """Wait a little for the slide to render its answer choices."""
+        if self.page is None:
+            return True
+        texts = [
+            str(item.get("text") or "").strip()
+            for item in (ans_objects or [])
+            if str(item.get("text") or "").strip()
+        ]
+        if not texts:
+            return True
+        evaluate = getattr(self.page, "evaluate", None)
+        if not callable(evaluate):
+            return True
+        try:
+            ready = await evaluate(_ANSWER_READY_SCRIPT, {"texts": texts})
+        except Exception:
+            return True
+        if not isinstance(ready, bool) or ready:
+            return True
+        attempts = max(1, int(max(0.0, float(timeout)) / ANSWER_READY_POLL))
+        for _ in range(attempts):
+            if self.shutdown_requested or not self.running:
+                return False
+            await self._sleep(ANSWER_READY_POLL)
+            try:
+                ready = await evaluate(_ANSWER_READY_SCRIPT, {"texts": texts})
+            except Exception:
+                return True
+            if not isinstance(ready, bool) or ready:
+                return True
+        return False
+
+    async def has_answer_controls(self):
+        """True while an enabled radio or checkbox answer control is shown."""
+        if self.page is None:
+            return False
+        try:
+            return bool(await self.page.evaluate(_ANSWER_CONTROLS_SCRIPT))
+        except Exception:
+            return False
+
+    async def answer_is_registered(self):
+        """True when an answer is confirmed, False when none is, None if unknown."""
+        if self._answer_registered is True:
+            return True
+        count = await self.selected_answer_count()
+        if isinstance(count, int):
+            return count > 0
+        return self._answer_registered
+
+    async def _stop_missing_answer(self, q_num=None):
+        """Log a clear reason and pause instead of skipping the question."""
+        message = i18n.t("engine.answer_not_registered")
+        self.log("[ANSWER] " + message)
+        self.set_status(message)
+        self.running = False
+        self._selector_failure = True
+        self._emit_event("engine_paused", {"reason": "answer", "slide": q_num})
+
     async def click_validation_control(self):
         """Find Valider on the whole page, wait for it, then click it once.
 
@@ -2191,13 +2313,22 @@ class BotController:
         last_clicked = None
         last_next_clicked = None
         last_already_validated = False
+        # Never click Valider or a next/skip control until an answer is on record.
+        already_validated_page = (
+            ("/correction" in self.page.url or "/result" in self.page.url)
+            and not await self.has_answer_controls()
+        )
+        if not already_validated_page and await self.answer_is_registered() is False:
+            await self._stop_missing_answer(q_num)
+            return False
         for attempt in range(1, VALIDATION_MAX_ATTEMPTS + 1):
             # A correction URL already shows the result of the last validation,
             # so a next-only click is safe there. Elsewhere a validation click
             # must happen first: advancing on a next-only click was how a slide
             # could be marked done without ever being validated.
             already_validated = (
-                "/correction" in self.page.url or "/result" in self.page.url
+                ("/correction" in self.page.url or "/result" in self.page.url)
+                and not await self.has_answer_controls()
             )
             last_already_validated = already_validated
             clicked = await self.click_validation_control()
@@ -2692,7 +2823,11 @@ class BotController:
     async def ensure_answer_selected(self, ans_obj, total_options, q_idx=0):
         """A text click can miss the radio; make the input itself selected."""
         await asyncio.sleep(0.15)
-        if await self.answer_selected_state(ans_obj) is not False:
+        state = await self.answer_selected_state(ans_obj)
+        if state is True:
+            return True
+        count = await self.selected_answer_count()
+        if state is None and isinstance(count, int) and count > 0:
             return True
         index = ans_obj.get("index")
         fallback = f"Image#{(index + 1) if isinstance(index, int) else 1}"
@@ -2700,22 +2835,35 @@ class BotController:
         self.log(f"   [ANSWER] '{label}' is not selected yet; selecting its control.")
         if await self.click_answer_input(ans_obj):
             await asyncio.sleep(0.2)
-            if await self.answer_selected_state(ans_obj) is True:
+            state = await self.answer_selected_state(ans_obj)
+            if state is True:
+                return True
+            count = await self.selected_answer_count()
+            if state is None and isinstance(count, int) and count > 0:
                 return True
         if await self.click_image_or_indexed_option(ans_obj, total_options, q_idx):
             await asyncio.sleep(0.2)
-            if await self.answer_selected_state(ans_obj) is True:
+            state = await self.answer_selected_state(ans_obj)
+            if state is True:
                 return True
-        final = await self.answer_selected_state(ans_obj)
-        if final is False:
-            self.log(
-                f"   [ANSWER] Could not select '{label}'. Validation may stay disabled."
-            )
-            return False
-        return True
+            count = await self.selected_answer_count()
+            if state is None and isinstance(count, int) and count > 0:
+                return True
+        final_state = await self.answer_selected_state(ans_obj)
+        final_count = await self.selected_answer_count()
+        if final_state is True or (
+            final_state is None and isinstance(final_count, int) and final_count > 0
+        ):
+            return True
+        self.log(
+            f"   [ANSWER] Could not select '{label}'. No answer is registered; "
+            "stopping this question."
+        )
+        return False
 
     async def solve_question(self, q, q_idx=0, sabotage=False):
         await self.dismiss_cookie_popup()
+        self._answer_registered = False
         q_type = (q.get("exam_question_type_code") or "").upper()
         total_options = len(q.get("exam_answers", []))
         ans_objects = self.extract_answer_objects(q, sabotage=sabotage)
@@ -2724,6 +2872,9 @@ class BotController:
         self.log(f"[Q#{q_idx + 1} | {mode_tag}] {q_type} -> {summary}")
 
         if not ans_objects:
+            return False
+        if not await self.wait_for_answer_options(ans_objects):
+            self.log("   [ANSWER] The answer choices did not appear; stopping this question.")
             return False
         if await resolver.has_visible(self.page, "select"):
             selected = False
@@ -2734,6 +2885,7 @@ class BotController:
             if not selected:
                 await self._page_changed_failure("answer_select", ())
                 return False
+            self._answer_registered = True
             return True
 
         if await resolver.has_visible(self.page, "text"):
@@ -2747,9 +2899,11 @@ class BotController:
                     "answer_field", resolver.DEFAULT_FIELD_LABELS
                 )
                 return False
+            self._answer_registered = True
             return True
 
         clicked_all = True
+        confirmed = 0
         for ans in ans_objects:
             ans_text = ans["text"]
             ok = False
@@ -2777,10 +2931,25 @@ class BotController:
             if ok:
                 ok = await self.ensure_answer_selected(ans, total_options, q_idx)
             if ok:
+                confirmed += 1
                 self.answers_given += 1
             else:
                 clicked_all = False
-        return clicked_all
+        if not clicked_all or confirmed == 0:
+            self._answer_registered = False
+            self.log(
+                "   [ANSWER] No answer was registered; stopping this question instead of skipping it."
+            )
+            return False
+        checked = await self.selected_answer_count()
+        if isinstance(checked, int) and checked <= 0:
+            self._answer_registered = False
+            self.log(
+                "   [ANSWER] No radio or checkbox answer is checked; stopping this question instead of skipping it."
+            )
+            return False
+        self._answer_registered = True
+        return True
 
     def build_sabotage_set(self, total_slides=10):
         exact_wrong = total_slides * (1.0 - (self.target_accuracy / 100.0))
@@ -3309,7 +3478,10 @@ class BotController:
                     is_scorable = exam_part.get("is_scorable", False)
                     questions = self.current_props.get("examQuestions", {}).get("data", [])
 
-                    if "/correction" in self.current_url or "/correction" in self.page.url:
+                    if (
+                        ("/correction" in self.current_url or "/correction" in self.page.url)
+                        and not await self.has_answer_controls()
+                    ):
                         clicked = await self.real_click_button_or_link(
                             NEXT_BUTTON_LABELS, allow_links=True
                         )
@@ -3436,6 +3608,9 @@ class BotController:
 
                             if not all_handled:
                                 self.log(i18n.t("engine.validation_partial"))
+                            if not all_handled or await self.answer_is_registered() is False:
+                                await self._stop_missing_answer(q_num)
+                                break
                             self._emit_progress("running", total_q=total_q)
                             if not await self.validate_and_advance(part_id, q_num):
                                 self.running = False

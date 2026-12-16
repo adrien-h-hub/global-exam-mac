@@ -56,6 +56,34 @@ def label_matches(text, labels=VALIDATION_LABELS):
     return False
 
 
+SKIP_LABELS = (
+    "Passer",
+    "Passer la question",
+    "Passer cette question",
+    "Passer la question suivante",
+    "Passer à la suite",
+    "Skip",
+    "Skip question",
+)
+
+
+def is_skip_label(text):
+    """True for a skip control that must never be used as a next control."""
+    wanted = normalise_label(text)
+    if not wanted:
+        return False
+    for label in SKIP_LABELS:
+        target = normalise_label(label)
+        if wanted == target or wanted.startswith(target + " "):
+            return True
+    return wanted.startswith("passer ") or wanted.startswith("skip ")
+
+
+def labels_allow_skip(labels):
+    """True only when the caller explicitly asked for a skip label."""
+    return any(is_skip_label(label) for label in (labels or ()))
+
+
 def box_is_stable(first, second, tolerance=BOX_TOLERANCE):
     """True when two boxes have the same position and size."""
     if not isinstance(first, dict) or not isinstance(second, dict):

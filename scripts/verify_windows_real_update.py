@@ -1,7 +1,7 @@
-"""Exercise the hidden Windows updater with real 3.7.2 and 3.7.3 files.
+"""Exercise the hidden Windows updater with real 3.7.2 and 3.7.4 files.
 
 Windows CI only: download the published 3.7.2 ZIP, extract its real exe, take
-the freshly built 3.7.3 exe, run the generated hidden PowerShell helper through
+the freshly built 3.7.4 exe, run the generated hidden PowerShell helper through
 ``launcher.apply_update`` and verify that it swaps the file, keeps a rollback
 copy, writes the sidecar and result marker, never shows a window, and starts the
 new exe automatically.  The relaunched app is stopped after its process is seen
@@ -148,11 +148,11 @@ def main():
         print("Windows real-update check skipped on this platform.")
         return 0
     new_version = Path("client/VERSION").read_text(encoding="utf-8").strip()
-    if new_version != "3.7.3":
-        raise SystemExit(f"expected client/VERSION 3.7.3, got {new_version}")
+    if new_version != "3.7.4":
+        raise SystemExit(f"expected client/VERSION 3.7.4, got {new_version}")
     new_exe_source = Path(sys.argv[1] if len(sys.argv) > 1 else "dist/Global Exam Bot.exe")
     if not new_exe_source.is_file():
-        raise SystemExit(f"built 3.7.3 exe not found: {new_exe_source}")
+        raise SystemExit(f"built 3.7.4 exe not found: {new_exe_source}")
 
     with tempfile.TemporaryDirectory(prefix="orbit-real-update-") as temporary:
         root = Path(temporary)
@@ -196,7 +196,7 @@ def main():
         staged.write_bytes(new_exe_source.read_bytes())
         new_hash = sha256_of(staged)
         if old_hash == new_hash:
-            raise SystemExit("the 3.7.2 and 3.7.3 exes are identical")
+            raise SystemExit("the 3.7.2 and 3.7.4 exes are identical")
 
         result_path = root / "update-result.json"
         workdir = root / "helper"
@@ -259,13 +259,13 @@ def main():
 
         installed_hash = sha256_of(target)
         if installed_hash != new_hash:
-            raise SystemExit("the hidden helper did not install the 3.7.3 exe")
+            raise SystemExit("the hidden helper did not install the 3.7.4 exe")
         previous = Path(str(target) + launcher.PREVIOUS_SUFFIX)
         if not previous.is_file() or sha256_of(previous) != old_hash:
             raise SystemExit("the helper did not keep the 3.7.2 rollback copy")
         sidecar = Path(str(target) + ".version")
         if not sidecar.is_file() or sidecar.read_text(encoding="utf-8").strip() != new_version:
-            raise SystemExit("the helper did not write the 3.7.3 version sidecar")
+            raise SystemExit("the helper did not write the 3.7.4 version sidecar")
         result = json.loads(result_path.read_text(encoding="utf-8-sig"))
         if result.get("status") != "success" or result.get("version") != new_version:
             raise SystemExit(f"unexpected update result marker: {result}")
@@ -280,8 +280,8 @@ def main():
             if not launched:
                 time.sleep(0.5)
         if not launched:
-            raise SystemExit("the helper did not start the new 3.7.3 exe automatically")
-        print(f"Relaunched 3.7.3 exe process(es): {launched}")
+            raise SystemExit("the helper did not start the new 3.7.4 exe automatically")
+        print(f"Relaunched 3.7.4 exe process(es): {launched}")
         stop_processes(launched)
         time.sleep(1)
 
@@ -294,11 +294,11 @@ def main():
         )
         if smoke.returncode != 0:
             raise SystemExit(
-                f"the installed 3.7.3 exe self-test failed ({smoke.returncode}): "
+                f"the installed 3.7.4 exe self-test failed ({smoke.returncode}): "
                 f"{smoke.stdout} {smoke.stderr}"
             )
         print(
-            "Windows real update OK: 3.7.2 -> 3.7.3 hidden swap, hash, rollback "
+            "Windows real update OK: 3.7.2 -> 3.7.4 hidden swap, hash, rollback "
             f"copy, sidecar, result marker and automatic relaunch verified ({new_hash})."
         )
     return 0
