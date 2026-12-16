@@ -31,13 +31,16 @@ from .launcher import (
     UpdateError,
     candidate_manifest_urls,
     check_for_update,
+    cleanup_macos_installs,
     clear_update_result,
     default_manifest_url,
     evaluate_update_result,
     has_rollback,
     read_update_result,
+    relocate_windows_install,
     rollback as rollback_update,
     run as run_update,
+    running_app_path,
     update_target_info,
 )
 from .orbit import config
@@ -12940,6 +12943,18 @@ def main(argv=None):
             return 1
         config.emit(i18n.t("update.ready", version=manifest["version"]))
         return 0
+
+    # A manually extracted Windows exe or a second macOS copy is removed
+    # before the GUI starts, so only the canonical install stays.
+    if getattr(sys, "frozen", False):
+        try:
+            if IS_WINDOWS:
+                if relocate_windows_install():
+                    return 0
+            elif sys.platform == "darwin":
+                cleanup_macos_installs(running_app=running_app_path())
+        except Exception:
+            pass
 
     # Never run two copies at once. The 24-7 supervisor already holds the
     # lock and passes the flag to its child.

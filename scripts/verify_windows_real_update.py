@@ -3,7 +3,7 @@
 Windows CI only: download the previous published Windows release ZIP, extract
 its real exe, take the freshly built current exe, run the generated hidden
 PowerShell helper through ``launcher.apply_update`` and verify that it swaps
-the file, keeps a rollback copy, writes the sidecar and result marker, never
+the file, removes the old copy, writes the sidecar and result marker, never
 shows a window, and starts the new exe automatically. The relaunched app is
 stopped after its process is seen so the CI runner does not keep a GUI app open.
 """
@@ -378,10 +378,12 @@ def main():
                 f"the hidden helper did not install the {new_version} exe"
             )
         previous = Path(str(target) + launcher.PREVIOUS_SUFFIX)
-        if not previous.is_file() or sha256_of(previous) != old_hash:
+        if previous.exists():
             raise SystemExit(
-                f"the helper did not keep the {old_version} rollback copy"
+                f"the helper left the old {old_version} copy behind"
             )
+        if Path(str(previous) + ".version").exists():
+            raise SystemExit("the helper left the old version sidecar behind")
         sidecar = Path(str(target) + ".version")
         if not sidecar.is_file() or sidecar.read_text(encoding="utf-8").strip() != new_version:
             raise SystemExit(
@@ -446,7 +448,7 @@ def main():
             )
         print(
             f"Windows real update OK: {old_version} -> {new_version} hidden swap, "
-            "hash, rollback copy, sidecar, result marker and automatic relaunch "
+            "hash, old-copy cleanup, sidecar, result marker and automatic relaunch "
             f"verified ({new_hash})."
         )
     return 0

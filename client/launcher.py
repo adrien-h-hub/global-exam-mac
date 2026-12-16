@@ -36,8 +36,10 @@ APP_BUNDLE_NAMES = (APP_BUNDLE_NAME, LEGACY_APP_BUNDLE_NAME)
 APP_EXE_NAMES = (APP_EXE_NAME, LEGACY_APP_EXE_NAME)
 _EXE_NAMES_LOWER = tuple(name.lower() for name in APP_EXE_NAMES)
 SYSTEM_APPLICATIONS = "/Applications"
+WINDOWS_INSTALL_FOLDER = APP_BUNDLE_NAME
 QUARANTINE_ATTR = "com.apple.quarantine"
 PREVIOUS_SUFFIX = ".previous"
+OBSOLETE_DIR_PREFIXES = ("global-exam-bot-", "orbitautopilot-")
 CHANNELS = ("stable", "beta")
 REPO_SLUG = "adrien-h-hub/global-exam-mac"
 DEFAULT_MANIFEST_URL = (
@@ -489,7 +491,7 @@ def update_target_info(is_windows=None, base_dir=None):
     is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
     return {
         "running": running_executable(),
-        "target": installed_app_path(base_dir=base_dir, is_windows=is_windows),
+        "target": update_target_path(base_dir=base_dir, is_windows=is_windows),
         "frozen": bool(getattr(sys, "frozen", False)),
     }
 
@@ -738,8 +740,301 @@ def installed_app_path(base_dir=None, is_windows=None):
     return os.path.join(base_dir, f"{APP_BUNDLE_NAME}.app")
 
 
+def update_target_path(is_windows=None, base_dir=None):
+    """Canonical destination replaced by an update (new name, same folder)."""
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    if is_windows:
+        if base_dir is not None:
+            return os.path.join(base_dir, APP_EXE_NAME)
+        return os.path.join(windows_install_dir(), APP_EXE_NAME)
+    if base_dir is not None:
+        return os.path.join(base_dir, f"{APP_BUNDLE_NAME}.app")
+    running = running_app_path()
+    if running:
+        parent = os.path.dirname(os.path.normpath(running))
+    else:
+        parent = choose_install_dir() or os.path.join(
+            os.path.expanduser("~"), "Applications"
+        )
+    return os.path.join(parent, f"{APP_BUNDLE_NAME}.app")
+
+
+def windows_install_dir(environ=None):
+    """Canonical per-user Windows folder used by both installers."""
+    environ = os.environ if environ is None else environ
+    base = environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, WINDOWS_INSTALL_FOLDER)
+
+
+def windows_legacy_install_dirs(environ=None, extra_dirs=()):
+    """Folders used by old OrbitAutoPilot/Global Exam Bot installers."""
+    environ = os.environ if environ is None else environ
+    base = environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    canonical = os.path.normcase(os.path.abspath(windows_install_dir(environ)))
+    candidates = [
+        os.path.join(base, LEGACY_APP_BUNDLE_NAME),
+        os.path.join(base, "Programs", LEGACY_APP_BUNDLE_NAME),
+        os.path.join(base, "Programs", WINDOWS_INSTALL_FOLDER),
+    ]
+    for directory in extra_dirs or ():
+        if directory:
+            candidates.append(str(directory))
+    result = []
+    seen = {canonical}
+    for directory in candidates:
+        key = os.path.normcase(os.path.abspath(directory))
+        if key not in seen:
+            seen.add(key)
+            result.append(directory)
+    return result
+
+
+def _is_windows_program_file(name):
+    lower = str(name or "").lower()
+    if lower == ".version":
+        return True
+    for exe in _EXE_NAMES_LOWER:
+        if lower == exe:
+            return True
+        if lower.startswith(exe + "."):
+            suffix = lower[len(exe):]
+            if suffix in (
+                ".version",
+                ".previous",
+                ".previous.version",
+                ".new",
+                ".old",
+                ".bak",
+            ):
+                return True
+    if lower.endswith("-windows-x64.zip") and lower.startswith(OBSOLETE_DIR_PREFIXES):
+        return True
+    if lower.endswith(".zip") and lower.startswith(OBSOLETE_DIR_PREFIXES):
+        return True
+    return False
+
+
+def _is_windows_obsolete_dir(name):
+    lower = str(name or "").lower()
+    if lower.startswith(".orbit-update."):
+        return True
+    if lower.startswith(OBSOLETE_DIR_PREFIXES):
+        return True
+    for exe in _EXE_NAMES_LOWER:
+        if lower == exe + ".new" or lower == exe + ".old":
+            return True
+    return False
+
+
+def _remove_path(path):
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=False)
+        else:
+            os.remove(path)
+        return True
+    except OSError:
+        return False
+
+
+def _normalise_paths(paths):
+    if not paths:
+        return set()
+    if isinstance(paths, (str, bytes, os.PathLike)):
+        paths = [paths]
+    return {os.path.normcase(os.path.abspath(str(path))) for path in paths if path}
+
+
+def cleanup_windows_install_root(root, keep=()):
+    """Remove old program files from one Windows folder, keeping user data."""
+    removed = []
+    if not root or not os.path.isdir(root):
+        return removed
+    keep_keys = _normalise_paths(keep)
+    try:
+        entries = list(os.listdir(root))
+    except OSError:
+        return removed
+    for name in entries:
+        path = os.path.join(root, name)
+        key = os.path.normcase(os.path.abspath(path))
+        if key in keep_keys:
+            continue
+        try:
+            is_dir = os.path.isdir(path) and not os.path.islink(path)
+        except OSError:
+            continue
+        if is_dir:
+            remove = _is_windows_obsolete_dir(name)
+        else:
+            remove = _is_windows_program_file(name)
+        if remove and _remove_path(path):
+            removed.append(path)
+    try:
+        if not os.listdir(root):
+            os.rmdir(root)
+            removed.append(root)
+    except OSError:
+        pass
+    return removed
+
+
+def cleanup_windows_installs(keep=None, environ=None, extra_dirs=(), protect=None):
+    """Clean old Windows copies in canonical and legacy install folders."""
+    kept = _normalise_paths(keep) | _normalise_paths(protect)
+    roots = [windows_install_dir(environ)]
+    roots.extend(windows_legacy_install_dirs(environ, extra_dirs=extra_dirs))
+    removed = []
+    seen = set()
+    for root in roots:
+        key = os.path.normcase(os.path.abspath(root))
+        if key in seen:
+            continue
+        seen.add(key)
+        removed.extend(cleanup_windows_install_root(root, keep=kept))
+    return removed
+
+
+def windows_install_exists(environ=None):
+    """True when an old or canonical Windows install exists on this machine."""
+    roots = [windows_install_dir(environ)] + windows_legacy_install_dirs(environ)
+    for root in roots:
+        for name in APP_EXE_NAMES:
+            candidate = os.path.join(root, name)
+            try:
+                if os.path.isfile(candidate) and os.path.getsize(candidate) > 1024:
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def copy_running_exe_to_install(source_exe=None, environ=None, version=""):
+    """Copy a manually extracted Windows exe over the canonical install."""
+    source = os.path.realpath(source_exe or running_executable())
+    target_dir = windows_install_dir(environ)
+    os.makedirs(target_dir, exist_ok=True)
+    target = os.path.join(target_dir, APP_EXE_NAME)
+    if os.path.normcase(os.path.abspath(source)) == os.path.normcase(
+        os.path.abspath(target)
+    ):
+        return target
+    installed_version = (
+        str(version or "").strip()
+        or installed_version_at(source, is_windows=True)
+        or current_version()
+    )
+    temp_target = target + ".new"
+    try:
+        shutil.copy2(source, temp_target)
+        os.replace(temp_target, target)
+    finally:
+        if os.path.exists(temp_target):
+            try:
+                os.remove(temp_target)
+            except OSError:
+                pass
+    with open(target + ".version", "w", encoding="utf-8") as handle:
+        handle.write(installed_version + "\n")
+    cleanup_windows_installs(
+        keep=[target, target + ".version"],
+        environ=environ,
+        extra_dirs=[os.path.dirname(source)],
+        protect=[source, source + ".version"],
+    )
+    return target
+
+
+def macos_cleanup_dirs(target_app=None, applications=None, home=None):
+    home = os.path.expanduser("~") if home is None else str(home)
+    dirs = []
+    seen = set()
+
+    def add(directory):
+        if not directory:
+            return
+        key = os.path.normcase(os.path.abspath(str(directory)))
+        if key not in seen:
+            seen.add(key)
+            dirs.append(str(directory))
+
+    if applications is not None:
+        if isinstance(applications, (str, os.PathLike)):
+            add(applications)
+        else:
+            for directory in applications:
+                add(directory)
+    elif target_app:
+        target_dir = os.path.dirname(os.path.normpath(str(target_app))) or "/"
+        add(target_dir)
+        system = os.path.normcase(os.path.abspath(SYSTEM_APPLICATIONS))
+        per_user = os.path.normcase(
+            os.path.abspath(os.path.join(home, "Applications"))
+        )
+        if os.path.normcase(os.path.abspath(target_dir)) == system:
+            add(os.path.join(home, "Applications"))
+        elif os.path.normcase(os.path.abspath(target_dir)) == per_user:
+            add(SYSTEM_APPLICATIONS)
+    else:
+        add(SYSTEM_APPLICATIONS)
+        add(os.path.join(home, "Applications"))
+    return dirs
+
+
+def cleanup_macos_installs(
+    running_app=None,
+    applications=None,
+    home=None,
+    extra_dirs=(),
+    protect=None,
+):
+    """Remove old/duplicate macOS app bundles, rollback copies and staging dirs."""
+    home = os.path.expanduser("~") if home is None else str(home)
+    dirs = macos_cleanup_dirs(
+        target_app=running_app, applications=applications, home=home
+    )
+    for directory in extra_dirs or ():
+        if directory and directory not in dirs:
+            dirs.append(str(directory))
+    if running_app:
+        running_dir = os.path.dirname(os.path.normpath(str(running_app)))
+        if running_dir and running_dir not in dirs:
+            dirs.append(running_dir)
+    kept = _normalise_paths([running_app] if running_app else []) | _normalise_paths(
+        protect
+    )
+    known_names = []
+    for base in APP_BUNDLE_NAMES:
+        known_names.extend(
+            [
+                f"{base}.app",
+                f"{base}.app{PREVIOUS_SUFFIX}",
+                f"{base}.app.new",
+            ]
+        )
+    removed = []
+    for directory in dirs:
+        if not os.path.isdir(directory):
+            continue
+        try:
+            entries = list(os.listdir(directory))
+        except OSError:
+            continue
+        for name in entries:
+            is_known = name in known_names or name.startswith(".orbit-update.")
+            if not is_known:
+                continue
+            path = os.path.join(directory, name)
+            key = os.path.normcase(os.path.abspath(path))
+            if key in kept:
+                continue
+            if _remove_path(path):
+                removed.append(path)
+    return removed
+
+
 def previous_app_path(target_app=None):
-    """Path of the rollback copy kept beside the installed bundle."""
+    """Path of a transient backup used while swapping an install."""
     return (target_app or installed_app_path()) + PREVIOUS_SUFFIX
 
 
@@ -790,10 +1085,11 @@ def build_helper_script(
 
     The new bundle is copied into a staging folder next to the installed app,
     its version is verified before the installed bundle is touched, then the
-    swap is done on the same volume.  A backup is kept beside the target for
-    rollback (also used by the Roll Back menu item).  ``relaunch=False`` is for
-    headless verification (a runner has no GUI session to open the replaced
-    bundle in); production always relaunches with ``open``.
+    swap is done on the same volume. A transient backup is used only to restore
+    a failed swap; old copies, rollback backups and staging folders are removed
+    when the helper finishes. ``relaunch=False`` is for headless verification
+    (a runner has no GUI session to open the replaced bundle in); production
+    always relaunches with ``open``.
     """
     target = _shell_quote(target_app)
     source = _shell_quote(source_app)
@@ -825,6 +1121,21 @@ def build_helper_script(
             f"{indent}fi",
         ]
 
+    cleanup_dirs = macos_cleanup_dirs(target_app=target_app)
+    target_norm = _shell_quote(os.path.normpath(target_app))
+    cleanup_names = []
+    for base in APP_BUNDLE_NAMES:
+        cleanup_names.extend(
+            [
+                f"{base}.app",
+                f"{base}.app{PREVIOUS_SUFFIX}",
+                f"{base}.app.new",
+            ]
+        )
+    target_base = os.path.basename(os.path.normpath(target_app))
+    for name in (target_base, target_base + PREVIOUS_SUFFIX, target_base + ".new"):
+        if name and name not in cleanup_names:
+            cleanup_names.append(name)
     lines = [
         "#!/bin/sh",
         "set -eu",
@@ -843,6 +1154,24 @@ def build_helper_script(
         "    orbit_value=\"$(tr -d '\\n\\r' < \"$orbit_info\" 2>/dev/null | sed -n 's/.*<key>CFBundleShortVersionString<\\/key>[[:space:]]*<string>\\([^<]*\\)<\\/string>.*/\\1/p' | head -n 1 || true)\"",
         "  fi",
         "  printf '%s' \"$orbit_value\"",
+        "}",
+        "orbit_cleanup_obsolete() {",
+        "  for orbit_dir in "
+        + " ".join(_shell_quote(directory) for directory in cleanup_dirs)
+        + "; do",
+        "    [ -d \"$orbit_dir\" ] || continue",
+        "    for orbit_name in "
+        + " ".join(_shell_quote(name) for name in cleanup_names)
+        + "; do",
+        "      orbit_path=\"$orbit_dir/$orbit_name\"",
+        f"      if [ \"$orbit_path\" != {target_norm} ]; then",
+        "        rm -rf \"$orbit_path\" >/dev/null 2>&1 || true",
+        "      fi",
+        "    done",
+        "    for orbit_path in \"$orbit_dir\"/.orbit-update.*; do",
+        "      if [ -e \"$orbit_path\" ]; then rm -rf \"$orbit_path\" >/dev/null 2>&1 || true; fi",
+        "    done",
+        "  done",
         "}",
     ]
     if quarantine:
@@ -883,6 +1212,7 @@ def build_helper_script(
         "  if [ -n \"$orbit_stage_dir\" ]; then",
         "    rm -rf \"$orbit_stage_dir\" >/dev/null 2>&1 || true",
         "  fi",
+        "  orbit_cleanup_obsolete",
         "  trap - EXIT",
         "  exit \"$orbit_status\"",
         "}",
@@ -894,6 +1224,7 @@ def build_helper_script(
     # both on the same volume makes the final mv an atomic rename and leaves
     # the previous version intact until the new one is verified.
     lines += [
+        f"mkdir -p {target_dir} >/dev/null 2>&1 || true",
         f"orbit_stage_dir=\"$(mktemp -d {target_dir}/.orbit-update.XXXXXX)\"",
         f"orbit_stage_app=\"$orbit_stage_dir\"/{target_name}",
     ]
@@ -1107,6 +1438,57 @@ def _powershell_copy_retry(source, target, attempts=60):
     ]
 
 
+def _windows_cleanup_function_lines(target_exe, old_exe="", roots=None):
+    target = _powershell_quote(target_exe)
+    sidecar = _powershell_quote(str(target_exe) + ".version")
+    old = _powershell_quote(old_exe or "")
+    root_items = "@(" + ",".join(
+        _powershell_quote(root) for root in (roots or [])
+    ) + ")"
+    return [
+        "function Remove-OrbitObsolete {",
+        f"  $orbitKeep = {target}",
+        f"  $orbitKeepSidecar = {sidecar}",
+        f"  foreach ($orbitRoot in {root_items}) {{",
+        "    if (-not $orbitRoot -or -not (Test-Path -LiteralPath $orbitRoot)) { continue }",
+        "    Get-ChildItem -LiteralPath $orbitRoot -Force -ErrorAction SilentlyContinue | ForEach-Object {",
+        "      $orbitFull = $_.FullName",
+        "      if ($orbitFull -ieq $orbitKeep -or $orbitFull -ieq $orbitKeepSidecar) { }",
+        "      else {",
+        "        $orbitName = $_.Name",
+        "        $orbitOldDir = $_.PSIsContainer -and ($orbitName -like '.orbit-update.*' -or $orbitName -imatch '^(Global-Exam-Bot|OrbitAutoPilot)-' -or $orbitName -imatch '^(Global Exam Bot|OrbitAutoPilot)\\.exe\\.(new|old)$')",
+        "        $orbitOldFile = (-not $_.PSIsContainer) -and ($orbitName -ieq '.version' -or $orbitName -ieq 'Global Exam Bot.exe' -or $orbitName -ieq 'OrbitAutoPilot.exe' -or $orbitName -imatch '^(Global Exam Bot|OrbitAutoPilot)\\.exe\\.(version|previous|previous\\.version|new|old|bak)$' -or $orbitName -imatch '^(Global-Exam-Bot|OrbitAutoPilot)-.*\\.zip$')",
+        "        if ($orbitOldDir -or $orbitOldFile) {",
+        "          try { Remove-Item -LiteralPath $orbitFull -Recurse -Force -ErrorAction SilentlyContinue } catch { }",
+        "        }",
+        "      }",
+        "    }",
+        "    try {",
+        "      if (@(Get-ChildItem -LiteralPath $orbitRoot -Force -ErrorAction SilentlyContinue).Count -eq 0) {",
+        "        Remove-Item -LiteralPath $orbitRoot -Force -ErrorAction SilentlyContinue",
+        "      }",
+        "    } catch { }",
+        "  }",
+        f"  $orbitOld = {old}",
+        "  if ($orbitOld) {",
+        "    foreach ($orbitPath in @($orbitOld, ($orbitOld + '.version'), ($orbitOld + '.previous'), ($orbitOld + '.previous.version'), ($orbitOld + '.new'))) {",
+        "      if (-not $orbitPath -or $orbitPath -ieq $orbitKeep -or $orbitPath -ieq $orbitKeepSidecar) { continue }",
+        "      try { if (Test-Path -LiteralPath $orbitPath) { Remove-Item -LiteralPath $orbitPath -Recurse -Force -ErrorAction SilentlyContinue } } catch { }",
+        "    }",
+        "    try {",
+        "      $orbitOldDir = Split-Path -Path $orbitOld -Parent",
+        "      $orbitKeepDir = Split-Path -Path $orbitKeep -Parent",
+        "      if ($orbitOldDir -and ($orbitOldDir -ine $orbitKeepDir) -and (Test-Path -LiteralPath $orbitOldDir)) {",
+        "        if (@(Get-ChildItem -LiteralPath $orbitOldDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {",
+        "          Remove-Item -LiteralPath $orbitOldDir -Force -ErrorAction SilentlyContinue",
+        "        }",
+        "      }",
+        "    } catch { }",
+        "  }",
+        "}",
+    ]
+
+
 def build_windows_helper_script(
     source_exe,
     target_exe,
@@ -1116,14 +1498,15 @@ def build_windows_helper_script(
     workdir=None,
     expected_version="",
     result_path="",
+    cleanup_roots=None,
+    old_exe="",
 ):
     """PowerShell script that replaces the exe after the current process exits.
 
-    The helper is launched without a console window. It waits for the app PID
-    and then for the one-file bootloader to release the exe, keeps a rollback
-    copy, verifies the new exe, records the result and starts the new exe from
-    its own folder. Any failure restores the previous exe and records a clear
-    error for the restarted app.
+    The helper waits for the app PID and the one-file bootloader, swaps the
+    exe, verifies it, removes old copies/rollback/staging files, records the
+    result and starts the new exe. Any failure restores the previous exe and
+    records a clear error for the restarted app.
     """
     source = _powershell_quote(source_exe)
     target = _powershell_quote(target_exe)
@@ -1170,12 +1553,33 @@ def build_windows_helper_script(
             "-Value $payload -Encoding UTF8 -ErrorAction Stop } catch { }",
             "}",
         ]
+    if cleanup_roots is None:
+        root_dir = ntpath.dirname(str(target_exe)) or "."
+        cleanup_roots = [root_dir]
+        cleanup_roots.extend(windows_legacy_install_dirs())
+    deduped_roots = []
+    seen_roots = set()
+    for root in cleanup_roots:
+        if root and root not in seen_roots:
+            seen_roots.add(root)
+            deduped_roots.append(str(root))
+    lines += _windows_cleanup_function_lines(
+        target_exe, old_exe=old_exe, roots=deduped_roots
+    )
     lines += [
         f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
         "{ Start-Sleep -Milliseconds 250 }",
     ]
     lines += [
         f"Wait-OrbitFileUnlocked -Path {target} -Seconds 60",
+    ]
+    if old_exe:
+        old_quoted = _powershell_quote(old_exe)
+        lines += [
+            f"Wait-OrbitFileUnlocked -Path {old_quoted} -Seconds 60",
+        ]
+    lines += [
+        f"try {{ New-Item -ItemType Directory -Path {target_dir} -Force -ErrorAction SilentlyContinue | Out-Null }} catch {{ }}",
     ]
     if backup:
         lines += [
@@ -1210,6 +1614,7 @@ def build_windows_helper_script(
             "-Force -ErrorAction SilentlyContinue } catch { } }",
             "  }",
         ]
+    lines.append("  Remove-OrbitObsolete")
     if result_path:
         lines.append(
             "  Write-OrbitUpdateResult 'failed' ('could not replace the installed file: ' + $copyError)"
@@ -1269,6 +1674,7 @@ def build_windows_helper_script(
             "-Force -ErrorAction SilentlyContinue } catch { } }",
             "  }",
         ]
+    lines.append("  Remove-OrbitObsolete")
     if result_path:
         lines.append("  Write-OrbitUpdateResult 'failed' $verifyError")
     if relaunch:
@@ -1296,6 +1702,7 @@ def build_windows_helper_script(
                 "-Force -ErrorAction SilentlyContinue } catch { } }",
                 "  }",
             ]
+        lines.append("  Remove-OrbitObsolete")
         if result_path:
             lines.append(
                 "  Write-OrbitUpdateResult 'failed' ('could not start the new version: ' + $_.Exception.Message)"
@@ -1305,6 +1712,7 @@ def build_windows_helper_script(
             "  exit 1",
             "}",
         ]
+    lines.append("Remove-OrbitObsolete")
     if workdir:
         lines.append(
             "Remove-Item -LiteralPath "
@@ -1312,6 +1720,100 @@ def build_windows_helper_script(
             + " -Recurse -Force -ErrorAction SilentlyContinue"
         )
     return "\r\n".join(lines) + "\r\n"
+
+
+def build_windows_relocation_script(
+    source_exe, target_exe, parent_pid, cleanup_roots=None, workdir=None
+):
+    """PowerShell helper that removes a manually extracted copy after exit."""
+    target = _powershell_quote(target_exe)
+    target_dir = _powershell_quote(ntpath.dirname(str(target_exe)) or ".")
+    if cleanup_roots is None:
+        cleanup_roots = [ntpath.dirname(str(target_exe)) or "."]
+        cleanup_roots.extend(windows_legacy_install_dirs())
+        source_dir = ntpath.dirname(str(source_exe))
+        if source_dir:
+            cleanup_roots.append(source_dir)
+    roots = []
+    for root in cleanup_roots:
+        if root and root not in roots:
+            roots.append(str(root))
+    lines = ["$ErrorActionPreference = 'Continue'"]
+    lines += _powershell_unlock_function()
+    lines += _windows_cleanup_function_lines(
+        target_exe, old_exe=source_exe, roots=roots
+    )
+    lines += [
+        f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
+        "{ Start-Sleep -Milliseconds 250 }",
+        f"Wait-OrbitFileUnlocked -Path {_powershell_quote(source_exe)} -Seconds 60",
+        "Remove-OrbitObsolete",
+        f"Start-Process -FilePath {target} -WorkingDirectory {target_dir} -ErrorAction SilentlyContinue",
+    ]
+    if workdir:
+        lines.append(
+            "Remove-Item -LiteralPath "
+            + _powershell_quote(workdir)
+            + " -Recurse -Force -ErrorAction SilentlyContinue"
+        )
+    return "\r\n".join(lines) + "\r\n"
+
+
+def relocate_windows_install(
+    executable=None,
+    environ=None,
+    spawn=None,
+    workdir=None,
+    parent_pid=None,
+):
+    """Move a manually extracted exe over the old install; True if relaunching."""
+    source = os.path.realpath(executable or running_executable())
+    target = os.path.join(windows_install_dir(environ), APP_EXE_NAME)
+    canonical_key = os.path.normcase(os.path.abspath(target))
+    source_key = os.path.normcase(os.path.abspath(source))
+    if source_key == canonical_key:
+        cleanup_windows_installs(
+            keep=[target, target + ".version"],
+            environ=environ,
+            extra_dirs=[os.path.dirname(source)],
+            protect=[source, source + ".version"],
+        )
+        return False
+    if not os.path.isfile(source):
+        return False
+    if not windows_install_exists(environ=environ):
+        cleanup_windows_installs(
+            keep=[source, source + ".version"],
+            environ=environ,
+            extra_dirs=[os.path.dirname(source)],
+            protect=[source, source + ".version"],
+        )
+        return False
+    try:
+        installed = copy_running_exe_to_install(
+            source_exe=source, environ=environ
+        )
+    except OSError:
+        return False
+    workdir = workdir or tempfile.mkdtemp(prefix="orbit-install-")
+    os.makedirs(workdir, exist_ok=True)
+    cleanup_roots = [
+        os.path.dirname(installed),
+        os.path.dirname(source),
+    ] + windows_legacy_install_dirs(environ)
+    script = build_windows_relocation_script(
+        source,
+        installed,
+        os.getpid() if parent_pid is None else parent_pid,
+        cleanup_roots=cleanup_roots,
+        workdir=workdir,
+    )
+    path = write_windows_helper(script, workdir=workdir)
+    try:
+        _spawn_windows_helper(path, spawn or subprocess.Popen)
+    except OSError:
+        return False
+    return True
 
 
 def write_windows_helper(script, workdir=None):
@@ -1481,10 +1983,17 @@ def apply_update(
     is_windows=None,
     expected_version="",
     result_path="",
+    old_exe="",
 ):
     """Spawn the detached helper that swaps the app and relaunches it."""
     parent_pid = os.getpid() if parent_pid is None else parent_pid
     is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    target_dir = os.path.dirname(os.path.normpath(str(target_app)))
+    if target_dir:
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+        except OSError:
+            pass
     if is_windows:
         script = build_windows_helper_script(
             staged_app,
@@ -1493,6 +2002,7 @@ def apply_update(
             workdir=workdir,
             expected_version=expected_version,
             result_path=result_path,
+            old_exe=old_exe,
         )
         path = write_windows_helper(script, workdir=workdir)
         try:
@@ -1667,7 +2177,14 @@ def run(
     else:
         staged = stage_archive(archive, workdir, runner=runner)
     verify_staged_version(staged, release.get("version", ""), is_windows=is_windows)
-    target = target_app or installed_app_path(is_windows=is_windows)
+    target = target_app or update_target_path(is_windows=is_windows)
+    old_running = running_app_path(is_windows=is_windows)
+    old_exe = ""
+    if is_windows and old_running:
+        if os.path.normcase(os.path.abspath(old_running)) != os.path.normcase(
+            os.path.abspath(target)
+        ):
+            old_exe = old_running
     if result_path:
         write_update_result(
             result_path,
@@ -1685,6 +2202,7 @@ def run(
             is_windows=is_windows,
             expected_version=release.get("version", ""),
             result_path=result_path or "",
+            old_exe=old_exe,
         )
     except Exception:
         if result_path:

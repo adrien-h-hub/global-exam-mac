@@ -98,7 +98,7 @@ def test_helper_without_result_or_relaunch_is_valid_posix_and_installs(tmp_path)
     assert completed.returncode == 0, completed.stderr
     assert launcher.installed_version_at(str(installed)) == "3.7.8"
     assert (installed / "marker.txt").read_text() == "new"
-    assert (installed.parent / "OrbitAutoPilot.app.previous" / "marker.txt").read_text() == "old"
+    assert not (installed.parent / "OrbitAutoPilot.app.previous").exists()
     assert not [
         name
         for name in os.listdir(installed.parent)
@@ -157,7 +157,7 @@ def test_helper_open_failure_restores_previous_app_and_reports_failure(tmp_path)
     ]
 
 
-def test_helper_success_writes_result_and_previous_copy(tmp_path):
+def test_helper_success_writes_result_and_removes_old_copy(tmp_path):
     installed, workdir, result, completed = _run(
         tmp_path, "3.7.8", "new", "3.7.8", relaunch=False
     )
@@ -165,7 +165,7 @@ def test_helper_success_writes_result_and_previous_copy(tmp_path):
     assert launcher.installed_version_at(str(installed)) == "3.7.8"
     assert (installed / "marker.txt").read_text() == "new"
     previous = installed.parent / (installed.name + ".previous")
-    assert (previous / "marker.txt").read_text() == "old"
+    assert not previous.exists()
     saved = launcher.read_update_result(str(result))
     assert saved["status"] == "success"
     assert saved["version"] == "3.7.8"

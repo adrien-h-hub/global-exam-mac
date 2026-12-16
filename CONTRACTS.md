@@ -9,19 +9,19 @@ The updater (`client/launcher.py`) and the release workflow
 
 ```json
 {
-  "version": "3.7.11",
-  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.11/Global-Exam-Bot-3.7.11-macOS.dmg",
+  "version": "3.7.12",
+  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.12/Global-Exam-Bot-3.7.12-macOS.dmg",
   "sha256": "<64 hex characters>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.11/Global-Exam-Bot-3.7.11-windows-x64.zip",
+  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.12/Global-Exam-Bot-3.7.12-windows-x64.zip",
   "windows_sha256": "<64 hex characters>",
   "min_windows": "10",
   "signed": false,
   "notarized": false,
   "notes": "optional, free text",
   "beta": {
-    "version": "3.7.11-beta.1",
-    "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.11-beta.1/Global-Exam-Bot-3.7.11-beta.1-macOS.dmg",
+    "version": "3.7.12-beta.1",
+    "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.12-beta.1/Global-Exam-Bot-3.7.12-beta.1-macOS.dmg",
     "sha256": "<64 hex characters>",
     "notes": "optional beta notes"
   }
@@ -87,29 +87,40 @@ exists, it publishes nothing and leaves the current assets in place.
 4. Compare `sha256`; abort on mismatch.
 5. Extract (`.dmg` via `hdiutil`, `.zip` via `ditto`) into the temporary directory.
 6. Write `/tmp/orbit-update-*/apply-update.sh` and launch it detached. The helper
-   waits for the current process to exit, copies the installed bundle to
-   `<app>.previous`, `ditto`s the new bundle into place, clears
-   `com.apple.quarantine`, relaunches the app and removes the temporary directory.
+   waits for the current process to exit, stages the new bundle, uses a
+   temporary `<app>.previous` backup only to restore a failed swap, `ditto`s the
+   new bundle into place, clears `com.apple.quarantine`, removes old
+   `OrbitAutoPilot.app`/duplicate bundles, `.previous` backups and staging
+   folders, relaunches the app and removes the temporary directory.
 
 On Windows the flow is the same until staging: the ZIP is extracted with
 `zipfile`, then a detached PowerShell helper (`apply-update.ps1`) waits for the
-parent PID, waits for the one-file bootloader to release the exe file, copies
-`Global Exam Bot.exe` to `Global Exam Bot.exe.previous`, retries the copy, starts
-the new exe and removes the temporary directory. If the copy still fails, it
-starts the current exe again. The exe must live in a writable folder, not in
-`Program Files` or inside the ZIP.
+parent PID, waits for the one-file bootloader to release the exe file, replaces
+`%LOCALAPPDATA%\Global Exam Bot\Global Exam Bot.exe`, uses a temporary
+`.previous` copy only for a failed swap, removes old exe files, `.version`
+files, `.previous` copies, archives and old `OrbitAutoPilot`/`Global Exam Bot`
+program folders (under `%LOCALAPPDATA%` and `%LOCALAPPDATA%\Programs`), starts the
+new exe and removes the temporary directory. Unknown user data files stay.
+
+On Windows, a manually extracted exe that is launched while an older install
+exists copies itself into `%LOCALAPPDATA%\Global Exam Bot\Global Exam Bot.exe`,
+then a hidden helper waits for it to exit, removes the extracted copy and old
+program folders, and starts the canonical exe. The macOS app performs the same
+cleanup at startup for legacy bundles, duplicate copies, `.previous` backups and
+staging folders.
 
 Because the helper runs detached, an update can replace an app bundle that lives
 in `/Applications` (or the per-user `~/Applications` fallback), or a Windows exe
 that is still running, after the process exits.
 
-## Rollback
+## Replacement and rollback
 
-`Global Exam Bot.app.previous` is kept beside the installed bundle on macOS.
-On Windows the saved file is `Global Exam Bot.exe.previous`. The dashboard menu
-item **Roll Back to Previous Version** writes a detached helper that waits for
-the app and the file lock, restores the saved copy and relaunches it. A rollback
-needs no network and no manifest.
+Old program files are removed after every successful update or install on
+Windows and macOS; user data (settings, history, licence session, logs) is not
+touched. A temporary `.previous` copy exists only while a swap is in progress
+and is restored if the swap fails. The rollback helper and dashboard menu item
+remain available when a `.previous` copy exists (for example after a failed
+swap); they need no network and no manifest.
 
 ## Release verification
 

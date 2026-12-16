@@ -18,7 +18,7 @@
   <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/latest">Download</a>
 </p>
 
-> **Version 3.7.11** · macOS 11 Big Sur or newer (Universal2) · Windows 10/11 (x64) · [Release notes](RELEASE_NOTES.md)
+> **Version 3.7.12** · macOS 11 Big Sur or newer (Universal2) · Windows 10/11 (x64) · [Release notes](RELEASE_NOTES.md)
 
 > OrbitAutoPilot is an independent utility. It is not affiliated with GlobalExam. Use it only with an account and licence you are allowed to use.
 
@@ -49,7 +49,7 @@ This guide is interactive: open the collapsible blocks, follow the decision tree
 <a id="quick-start"></a>
 ## Quick start
 
-1. Open the [latest release](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) and download `Global-Exam-Bot-3.7.11-macOS.dmg` (macOS) or `Global-Exam-Bot-3.7.11-windows-x64.zip` (Windows).
+1. Open the [latest release](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) and download `Global-Exam-Bot-3.7.12-macOS.dmg` (macOS) or `Global-Exam-Bot-3.7.12-windows-x64.zip` (Windows).
 2. macOS: open the DMG and drag **Global Exam Bot** to **Applications**.
    Windows: unzip the file in a folder you can write to, then run `Global Exam Bot.exe`.
 3. Open the app. If macOS blocks it, right-click the app and choose **Open**. If Windows SmartScreen appears, click **More info** then **Run anyway**.
@@ -90,7 +90,7 @@ That is the full happy path. The sections below explain each step, the safety ch
 | **Presets** | **Quick 5**, **Focus 10** and **Marathon 25** set the activity count, minutes and accuracy in one click. |
 | **Exact-slide resume** | The saved batch now includes the last question and part, so a relaunch can fast-forward to the right slide. |
 | **Selector health** | The engine checks the GlobalExam page anchors and writes the result to the log and the support bundle. |
-| **Automatic updates and rollback** | After sign-in the app installs a newer GitHub release by itself and restarts when no batch is running. Choose Stable or Beta in **Preferences**. The previous app bundle is kept as `Global Exam Bot.app.previous`; **Roll Back to Previous Version** restores it. |
+| **Automatic updates and cleanup** | After sign-in the app installs a newer GitHub release by itself and restarts when no batch is running. Choose Stable or Beta in **Preferences**. The old app bundle, old Windows exe files, `.previous` backups and staging folders are removed after the new version replaces them; user data stays. |
 | **Notifications** | Optional desktop notifications for a finished batch, a stopped engine and a ready update. macOS uses `osascript`; Windows uses a native toast. |
 | **Accessibility** | Controls have descriptive labels and keyboard focus, including the icon buttons; ⌘R starts or resumes, and ⇧⌘P pauses. **Reduce motion** turns off the progress animation. |
 
@@ -134,13 +134,13 @@ Download these two files:
 
 | File | Why |
 | --- | --- |
-| `Global-Exam-Bot-3.7.11-macOS.dmg` | The application. One DMG runs on Apple silicon and Intel. |
+| `Global-Exam-Bot-3.7.12-macOS.dmg` | The application. One DMG runs on Apple silicon and Intel. |
 | `manifest.json` | The version, download URL and SHA-256 digest used by the updater and by the optional check below. |
 
 The direct download link is:
 
 ```text
-https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.11/Global-Exam-Bot-3.7.11-macOS.dmg
+https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.12/Global-Exam-Bot-3.7.12-macOS.dmg
 ```
 
 <details>
@@ -176,7 +176,7 @@ If the result is `MISMATCH`, delete the DMG and download it again. Do not open i
 ### Step 2 — Install the application
 
 ```bash
-open ~/Downloads/Global-Exam-Bot-3.7.11-macOS.dmg
+open ~/Downloads/Global-Exam-Bot-3.7.12-macOS.dmg
 ```
 
 Drag **Global Exam Bot** onto the **Applications** shortcut in the DMG window.
@@ -219,17 +219,17 @@ See [CONTRACTS.md](CONTRACTS.md) and [.github/workflows/build-releases.yml](.git
 
 ### Windows installation
 
-1. Download `Global-Exam-Bot-3.7.11-windows-x64.zip` from the release page.
+1. Download `Global-Exam-Bot-3.7.12-windows-x64.zip` from the release page.
 2. Right-click the ZIP and choose **Extract All**. Do not run the exe from inside the ZIP.
-3. Keep the extracted `Global Exam Bot.exe` in a folder you can write to, for example `%LOCALAPPDATA%\OrbitAutoPilot`. Do not put it in `Program Files`; the updater must replace the exe.
-4. Run `Global Exam Bot.exe`. If SmartScreen appears, click **More info** then **Run anyway**.
+3. Keep the extracted `Global Exam Bot.exe` in a folder you can write to, for example `%LOCALAPPDATA%\Global Exam Bot`. Do not put it in `Program Files`; the updater must replace the exe.
+4. Run `Global Exam Bot.exe`. If SmartScreen appears, click **More info** then **Run anyway**. If an older copy is installed, the app moves this build into `%LOCALAPPDATA%\Global Exam Bot`, removes the old copy and old program folders, then restarts the new exe.
 5. Sign in, log in to GlobalExam manually, then click **Start batch**.
 
-The Windows build is unsigned. The updater keeps the previous exe as `Global Exam Bot.exe.previous`, and **Updates → Roll Back to Previous Version** restores it.
+The Windows build is unsigned. The updater replaces the installed exe and removes old exe files, `.version` files, `.previous` copies and old program folders; settings, history, licence session and logs are kept.
 
 ### Step 4 — Keep the app up to date
 
-After you sign in, the app checks the newest GitHub release on its own. When a newer version exists, a popup offers **Update now** or **Later** (24-hour snooze). The app downloads the update over HTTPS, checks the SHA-256 digest, replaces the installed file and restarts. If a batch is running, the restart waits until the batch ends. After restart, the app shows the version it runs. If the replacement fails, it shows a warning and a download link. Click **Updates** in the toolbar to check again. On Windows, the helper waits for the one-file exe and its bootloader to release the file, keeps a rollback copy and starts the new exe. On macOS, the helper keeps `Global Exam Bot.app.previous`, replaces the bundle and clears the quarantine flag before it reopens the app.
+After you sign in, the app checks the newest GitHub release on its own. When a newer version exists, a popup offers **Update now** or **Later** (24-hour snooze). The app downloads the update over HTTPS, checks the SHA-256 digest, replaces the installed file and restarts. If a batch is running, the restart waits until the batch ends. After restart, the app shows the version it runs. If the replacement fails, it shows a warning and a download link. Click **Updates** in the toolbar to check again. On Windows, the helper waits for the one-file exe and its bootloader to release the file, replaces the exe in `%LOCALAPPDATA%\Global Exam Bot`, removes old copies and legacy folders, and starts the new exe. On macOS, the helper replaces the bundle in `/Applications` or `~/Applications`, removes old bundles, `.previous` backups and staging folders, and clears the quarantine flag before it reopens the app.
 
 You can also run the check without opening the window:
 
@@ -356,11 +356,11 @@ The manifest contains:
 
 ```json
 {
-  "version": "3.7.11",
-  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.11/Global-Exam-Bot-3.7.11-macOS.dmg",
+  "version": "3.7.12",
+  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.12/Global-Exam-Bot-3.7.12-macOS.dmg",
   "sha256": "<64 hex characters>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.11/Global-Exam-Bot-3.7.11-windows-x64.zip",
+  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.12/Global-Exam-Bot-3.7.12-windows-x64.zip",
   "windows_sha256": "<64 hex characters>",
   "min_windows": "10",
   "signed": false,
@@ -371,7 +371,7 @@ The manifest contains:
 
 An optional `beta` object with the same fields publishes a prerelease. **Preferences** lets you choose the Stable or Beta channel; Beta falls back to Stable when the manifest has no beta entry.
 
-The updater refuses a manifest without HTTPS, a valid version or a 64-character SHA-256 digest. It downloads the artifact for this platform (DMG on macOS, ZIP on Windows), verifies the digest, extracts it and starts a detached helper. The helper keeps the current bundle as `Global Exam Bot.app.previous`, replaces the installed bundle, clears the quarantine attribute on the new copy and relaunches it. If the new version has a problem, **Roll Back to Previous Version** restores the saved copy without a download.
+The updater refuses a manifest without HTTPS, a valid version or a 64-character SHA-256 digest. It downloads the artifact for this platform (DMG on macOS, ZIP on Windows), verifies the digest, extracts it and starts a detached helper. The helper stages and verifies the new copy, replaces the installed bundle, removes old bundles, `.previous` backups and staging folders, clears the quarantine attribute and relaunches it. A failed swap restores the previous bundle from its temporary backup before removing it.
 
 If the update fails, the installed app stays usable. Read the log or export a support bundle.
 
@@ -633,7 +633,7 @@ The app does not upload your settings, batch state, browser profile or log. A su
 ## Uninstall
 
 1. Quit OrbitAutoPilot.
-2. macOS: drag `/Applications/Global Exam Bot.app` to the Trash. Windows: delete `Global Exam Bot.exe` and `Global Exam Bot.exe.previous`.
+2. macOS: drag `/Applications/Global Exam Bot.app` to the Trash. Windows: delete the `%LOCALAPPDATA%\Global Exam Bot` folder (and any old `OrbitAutoPilot` program folder).
 
 The app, settings and saved progress are separate. To remove all local data, run:
 
@@ -879,7 +879,7 @@ The install path is deliberately small: `python main.py` or the app in `/Applica
 
 The current install and build paths are stable. Keep them stable when you add a feature:
 
-- `main` holds release-ready code and tags such as `v3.7.11`.
+- `main` holds release-ready code and tags such as `v3.7.12`.
 - Create one branch per change: `feature/3.5-<name>`, `fix/<name>` or `docs/<name>`.
 - Keep `main.py`, `requirements.txt` and the `client/` package at the same paths.
 - Do not put `ge_secrets.json` in a branch.
@@ -900,7 +900,7 @@ Branches separate work in progress. They do not replace modules. The application
 
 It works on macOS 11+ and Windows 10/11 x64. Linux is not a supported install target; the tests run there, but no Linux package is published.
 
-On Windows, use the ZIP release and keep the exe in a writable folder. Windows uses an encrypted session file instead of Keychain. The Windows updater keeps `Global Exam Bot.exe.previous` for rollback. Windows users can set their own manifest in **Preferences → Update source** (for example a GitHub Gist).
+On Windows, use the ZIP release in a writable folder. Windows uses an encrypted session file instead of Keychain. Updates replace the exe in `%LOCALAPPDATA%\Global Exam Bot` and remove old copies and legacy program folders. Windows users can set their own manifest in **Preferences → Update source** (for example a GitHub Gist).
 
 </details>
 

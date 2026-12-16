@@ -18,7 +18,7 @@
   <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/latest">Télécharger</a>
 </p>
 
-> **Version 3.7.11** · macOS 11 Big Sur ou plus récent (Universal2) · Windows 10/11 (x64) · [Notes de version](RELEASE_NOTES.md)
+> **Version 3.7.12** · macOS 11 Big Sur ou plus récent (Universal2) · Windows 10/11 (x64) · [Notes de version](RELEASE_NOTES.md)
 
 > OrbitAutoPilot est un outil indépendant. Il n’est pas affilié à GlobalExam. Utilisez-le uniquement avec un compte et une licence que vous êtes autorisé à utiliser.
 
@@ -49,7 +49,7 @@ Ce guide est interactif : ouvrez les blocs repliables, suivez l’arbre de déci
 <a id="demarrage-rapide"></a>
 ## Démarrage rapide
 
-1. Ouvrez la [dernière version publiée](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) et téléchargez `Global-Exam-Bot-3.7.11-macOS.dmg` (macOS) ou `Global-Exam-Bot-3.7.11-windows-x64.zip` (Windows).
+1. Ouvrez la [dernière version publiée](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) et téléchargez `Global-Exam-Bot-3.7.12-macOS.dmg` (macOS) ou `Global-Exam-Bot-3.7.12-windows-x64.zip` (Windows).
 2. macOS : ouvrez le DMG et glissez **Global Exam Bot** dans **Applications**.
    Windows : décompressez le fichier dans un dossier accessible en écriture, puis lancez `Global Exam Bot.exe`.
 3. Ouvrez l’application. Si macOS la bloque, faites un clic droit sur l’application puis choisissez **Ouvrir**. Si SmartScreen apparaît sous Windows, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
@@ -157,7 +157,7 @@ Exécutez ces fichiers dans l’éditeur SQL de Supabase, dans cet ordre, après
 | **Préréglages** | **Rapide 5**, **Focus 10** et **Marathon 25** règlent le nombre d’activités, les minutes et la précision en un clic. |
 | **Reprise à la diapositive exacte** | Le lot enregistré contient maintenant la dernière question et la dernière partie, pour avancer jusqu’à la bonne diapositive après un relancement. |
 | **Santé des sélecteurs** | Le moteur vérifie les ancres de la page GlobalExam et écrit le résultat dans le journal et l’archive de support. |
-| **Mises à jour automatiques et retour arrière** | Après la connexion, l’application installe seule une version plus récente publiée sur GitHub et redémarre quand aucun lot n’est en cours. Choisissez Stable ou Bêta dans **Préférences**. L’ancien bundle est gardé sous `Global Exam Bot.app.previous` ; **Revenir à la version précédente** le restaure. |
+| **Mises à jour automatiques et nettoyage** | Après la connexion, l’application installe seule une version plus récente publiée sur GitHub et redémarre quand aucun lot n’est en cours. Choisissez Stable ou Bêta dans **Préférences**. L’ancien bundle, les anciens exe Windows, les copies `.previous` et les dossiers temporaires sont supprimés une fois la nouvelle version installée ; les données restent. |
 | **Notifications** | Notifications de bureau facultatives pour un lot terminé, un moteur arrêté et une mise à jour prête. macOS utilise `osascript`, Windows utilise un toast natif. |
 | **Accessibilité** | Les contrôles ont des libellés descriptifs et reçoivent le focus clavier, y compris les boutons icônes ; ⌘R démarre ou reprend et ⇧⌘P met en pause. **Réduire les animations** désactive l’animation de progression. |
 
@@ -199,13 +199,13 @@ Téléchargez ces deux fichiers :
 
 | Fichier | Rôle |
 | --- | --- |
-| `Global-Exam-Bot-3.7.11-macOS.dmg` | L’application. Un seul DMG fonctionne sur Apple silicon et sur Intel. |
+| `Global-Exam-Bot-3.7.12-macOS.dmg` | L’application. Un seul DMG fonctionne sur Apple silicon et sur Intel. |
 | `manifest.json` | La version, l’URL de téléchargement et l’empreinte SHA-256 utilisées par le programme de mise à jour et par la vérification facultative ci-dessous. |
 
 Lien de téléchargement direct :
 
 ```text
-https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.11/Global-Exam-Bot-3.7.11-macOS.dmg
+https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.12/Global-Exam-Bot-3.7.12-macOS.dmg
 ```
 
 <details>
@@ -241,7 +241,7 @@ Si le résultat est `MISMATCH` (empreinte différente), supprimez le DMG et tél
 ### Étape 2 — Installer l’application
 
 ```bash
-open ~/Downloads/Global-Exam-Bot-3.7.11-macOS.dmg
+open ~/Downloads/Global-Exam-Bot-3.7.12-macOS.dmg
 ```
 
 Glissez **Global Exam Bot** sur le raccourci **Applications** dans la fenêtre du DMG.
@@ -284,17 +284,17 @@ Voir [CONTRACTS.md](CONTRACTS.md) et [.github/workflows/build-releases.yml](.git
 
 ### Installation sous Windows
 
-1. Téléchargez `Global-Exam-Bot-3.7.11-windows-x64.zip` depuis la page des versions.
+1. Téléchargez `Global-Exam-Bot-3.7.12-windows-x64.zip` depuis la page des versions.
 2. Faites un clic droit sur le ZIP et choisissez **Extraire tout**. Ne lancez pas l’exe depuis le ZIP.
 3. Gardez `Global Exam Bot.exe` dans un dossier accessible en écriture, par exemple `%LOCALAPPDATA%\OrbitAutoPilot`. Ne le placez pas dans `Program Files` : le programme de mise à jour doit remplacer l’exe.
 4. Lancez `Global Exam Bot.exe`. Si SmartScreen apparaît, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
 5. Connectez-vous, connectez-vous manuellement à GlobalExam, puis cliquez sur **Démarrer le lot**.
 
-La version Windows n’est pas signée. Le programme de mise à jour garde l’ancien exe sous `Global Exam Bot.exe.previous`, et **Mises à jour → Revenir à la version précédente** le restaure.
+La version Windows n’est pas signée. Le programme de mise à jour remplace l’exe installé et supprime les anciens exe, fichiers `.version`, copies `.previous` et anciens dossiers de programme ; les réglages, l’historique, la session de licence et les journaux sont conservés. Si l’exe est lancé depuis un ZIP décompressé, l’application le copie dans `%LOCALAPPDATA%\Global Exam Bot`, supprime l’ancienne copie puis relance le nouvel exe.
 
 ### Étape 4 — Garder l’application à jour
 
-Après la connexion, l’application vérifie seule la dernière version publiée sur GitHub. Si une nouvelle version existe, une fenêtre propose **Mettre à jour maintenant** ou **Plus tard** (report de 24 heures). L’application télécharge la mise à jour en HTTPS, vérifie l’empreinte SHA-256, remplace le fichier installé et redémarre. Si un lot est en cours, le redémarrage attend la fin du lot. Après le redémarrage, l’application affiche la version qu’elle utilise. Vous pouvez aussi cliquer sur **Mises à jour** dans la barre d’outils. Sous Windows, l’assistant attend que l’exe et son chargeur libèrent le fichier, garde une copie de retour arrière et relance le nouvel exe. Sous macOS, l’assistant garde `Global Exam Bot.app.previous`, remplace le bundle et retire l’attribut de quarantaine avant de rouvrir l’application.
+Après la connexion, l’application vérifie seule la dernière version publiée sur GitHub. Si une nouvelle version existe, une fenêtre propose **Mettre à jour maintenant** ou **Plus tard** (report de 24 heures). L’application télécharge la mise à jour en HTTPS, vérifie l’empreinte SHA-256, remplace le fichier installé et redémarre. Si un lot est en cours, le redémarrage attend la fin du lot. Après le redémarrage, l’application affiche la version qu’elle utilise. Vous pouvez aussi cliquer sur **Mises à jour** dans la barre d’outils. Sous Windows, l’assistant attend que l’exe et son chargeur libèrent le fichier, remplace l’exe dans `%LOCALAPPDATA%\Global Exam Bot`, supprime les anciennes copies et les anciens dossiers, puis relance le nouvel exe. Sous macOS, l’assistant remplace le bundle dans `/Applications` ou `~/Applications`, supprime les anciens bundles, les sauvegardes `.previous` et les dossiers temporaires, puis retire l’attribut de quarantaine avant de rouvrir l’application.
 
 Vous pouvez aussi lancer la vérification sans ouvrir la fenêtre :
 
@@ -415,11 +415,11 @@ Le manifeste contient :
 
 ```json
 {
-  "version": "3.7.11",
-  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.11/Global-Exam-Bot-3.7.11-macOS.dmg",
+  "version": "3.7.12",
+  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.12/Global-Exam-Bot-3.7.12-macOS.dmg",
   "sha256": "<64 caractères hexadécimaux>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.11/Global-Exam-Bot-3.7.11-windows-x64.zip",
+  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.12/Global-Exam-Bot-3.7.12-windows-x64.zip",
   "windows_sha256": "<64 caractères hexadécimaux>",
   "min_windows": "10",
   "signed": false,
@@ -430,7 +430,7 @@ Le manifeste contient :
 
 Un objet `beta` facultatif, avec les mêmes champs, publie une préversion. **Préférences** permet de choisir le canal Stable ou Bêta ; le canal Bêta revient à Stable si le manifeste ne contient pas d’entrée bêta.
 
-Le programme de mise à jour refuse un manifeste sans HTTPS, sans version valide ou sans empreinte SHA-256 de 64 caractères. Il télécharge l’artefact de la plateforme (DMG sous macOS, ZIP sous Windows), vérifie l’empreinte, l’extrait et lance un assistant détaché. Cet assistant garde le bundle actuel sous `Global Exam Bot.app.previous`, remplace le bundle installé, retire l’attribut de quarantaine de la nouvelle copie et la relance. Si la nouvelle version pose problème, **Revenir à la version précédente** restaure la copie sans téléchargement.
+Le programme de mise à jour refuse un manifeste sans HTTPS, sans version valide ou sans empreinte SHA-256 de 64 caractères. Il télécharge l’artefact de la plateforme (DMG sous macOS, ZIP sous Windows), vérifie l’empreinte, l’extrait et lance un assistant détaché. Cet assistant prépare et vérifie la nouvelle copie, remplace le bundle installé, supprime les anciens bundles, les sauvegardes `.previous` et les dossiers temporaires, retire l’attribut de quarantaine et relance l’application. En cas d’échec du remplacement, l’ancien bundle est restauré depuis la sauvegarde temporaire avant sa suppression.
 
 Si la mise à jour échoue, l’application installée reste utilisable. Consultez le journal ou exportez une archive de diagnostic.
 
@@ -676,7 +676,7 @@ L’application n’envoie pas vos réglages, l’état du lot, le profil du nav
 ## Désinstallation
 
 1. Quittez OrbitAutoPilot.
-2. macOS : glissez `/Applications/Global Exam Bot.app` dans la corbeille. Windows : supprimez `Global Exam Bot.exe` et `Global Exam Bot.exe.previous`.
+2. macOS : glissez `/Applications/Global Exam Bot.app` dans la corbeille. Windows : supprimez le dossier `%LOCALAPPDATA%\Global Exam Bot` (et tout ancien dossier de programme `OrbitAutoPilot`).
 
 L’application, les réglages et la progression enregistrée sont séparés. Pour supprimer toutes les données locales, exécutez :
 
@@ -920,7 +920,7 @@ Le parcours d’installation est volontairement simple : `python main.py` ou l�
 
 Les chemins d’installation et de compilation actuels sont stables. Gardez-les stables quand vous ajoutez une fonctionnalité :
 
-- `main` contient le code prêt à publier et les étiquettes comme `v3.7.11`.
+- `main` contient le code prêt à publier et les étiquettes comme `v3.7.12`.
 - Créez une branche par changement : `feature/3.5-<nom>`, `fix/<nom>` ou `docs/<nom>`.
 - Gardez `main.py`, `requirements.txt` et le paquet `client/` aux mêmes chemins.
 - Ne mettez pas `ge_secrets.json` dans une branche.
@@ -941,7 +941,7 @@ Les branches séparent le travail en cours. Elles ne remplacent pas les modules.
 
 Oui sous macOS 11+ et Windows 10/11 x64. Linux n’est pas une cible d’installation prise en charge ; les tests y tournent, mais aucun paquet Linux n’est publié.
 
-Sous Windows, utilisez le ZIP et gardez l’exe dans un dossier accessible en écriture. Windows utilise un fichier de session chiffré au lieu du Trousseau. Le programme de mise à jour garde `Global Exam Bot.exe.previous` pour le retour arrière. Vous pouvez définir votre propre manifeste dans **Préférences → Source de mise à jour** (par exemple un Gist GitHub).
+Sous Windows, utilisez le ZIP dans un dossier accessible en écriture. Windows utilise un fichier de session chiffré au lieu du Trousseau. Les mises à jour remplacent l’exe dans `%LOCALAPPDATA%\Global Exam Bot` et suppriment les anciennes copies et les anciens dossiers de programme. Vous pouvez définir votre propre manifeste dans **Préférences → Source de mise à jour** (par exemple un Gist GitHub).
 
 </details>
 

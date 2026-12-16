@@ -68,9 +68,10 @@ def _read_app_version():
 
 
 APP_VERSION = _read_app_version()
-# The install folder and the app identity stay OrbitAutoPilot; the files the
-# owner downloads and runs say "Global Exam Bot".
+# The Windows install folder and downloadable files now use Global Exam Bot;
+# old OrbitAutoPilot installs are removed on upgrade.
 APP_NAME = "OrbitAutoPilot"
+INSTALL_FOLDER = "Global Exam Bot"
 EXE_NAME = "Global Exam Bot.exe"
 MAC_APP_NAME = "Global Exam Bot.app"
 LEGACY_EXE_NAME = "OrbitAutoPilot.exe"
@@ -365,7 +366,22 @@ def sha256_of(path):
 def windows_install_dir(environ=None):
     environ = os.environ if environ is None else environ
     base = environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return os.path.join(base, APP_NAME)
+    return os.path.join(base, INSTALL_FOLDER)
+
+
+def windows_legacy_install_dirs(environ=None):
+    environ = os.environ if environ is None else environ
+    base = environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    canonical = os.path.normcase(os.path.abspath(windows_install_dir(environ)))
+    result = []
+    for directory in (
+        os.path.join(base, APP_NAME),
+        os.path.join(base, "Programs", APP_NAME),
+        os.path.join(base, "Programs", INSTALL_FOLDER),
+    ):
+        if os.path.normcase(os.path.abspath(directory)) != canonical:
+            result.append(directory)
+    return result
 
 
 def windows_exe(folder=None, isfile=os.path.isfile, getsize=os.path.getsize):
@@ -373,6 +389,7 @@ def windows_exe(folder=None, isfile=os.path.isfile, getsize=os.path.getsize):
     folders = [base_directory()] if folder is None else [folder]
     if folder is None:
         folders.append(windows_install_dir())
+        folders.extend(windows_legacy_install_dirs())
     for candidate in folders:
         for name in (EXE_NAME, LEGACY_EXE_NAME):
             path = os.path.join(candidate, name)
@@ -382,6 +399,146 @@ def windows_exe(folder=None, isfile=os.path.isfile, getsize=os.path.getsize):
             except OSError:
                 continue
     return None
+
+
+def _is_windows_program_file(name):
+    lower = str(name or "").lower()
+    if lower == ".version":
+        return True
+    for exe in (EXE_NAME.lower(), LEGACY_EXE_NAME.lower()):
+        if lower == exe:
+            return True
+        if lower.startswith(exe + ".") and lower[len(exe):] in (
+            ".version",
+            ".previous",
+            ".previous.version",
+            ".new",
+            ".old",
+            ".bak",
+        ):
+            return True
+    return lower.endswith(".zip") and lower.startswith(
+        ("global-exam-bot-", "orbitautopilot-")
+    )
+
+
+def _is_windows_obsolete_dir(name):
+    lower = str(name or "").lower()
+    return (
+        lower.startswith(".orbit-update.")
+        or lower.startswith(("global-exam-bot-", "orbitautopilot-"))
+        or lower in (
+            EXE_NAME.lower() + ".new",
+            EXE_NAME.lower() + ".old",
+            LEGACY_EXE_NAME.lower() + ".new",
+            LEGACY_EXE_NAME.lower() + ".old",
+        )
+    )
+
+
+def cleanup_windows_install_root(root, keep=()):
+    """Remove old program files from one Windows root; keep user data."""
+    removed = []
+    if not root or not os.path.isdir(root):
+        return removed
+    kept = {os.path.normcase(os.path.abspath(str(path))) for path in keep if path}
+    try:
+        entries = list(os.listdir(root))
+    except OSError:
+        return removed
+    for name in entries:
+        path = os.path.join(root, name)
+        if os.path.normcase(os.path.abspath(path)) in kept:
+            continue
+        is_dir = os.path.isdir(path) and not os.path.islink(path)
+        remove = _is_windows_obsolete_dir(name) if is_dir else _is_windows_program_file(name)
+        if not remove:
+            continue
+        try:
+            if is_dir:
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+            removed.append(path)
+        except OSError:
+            continue
+    try:
+        if not os.listdir(root):
+            os.rmdir(root)
+            removed.append(root)
+    except OSError:
+        pass
+    return removed
+
+
+def cleanup_windows_installs(keep=(), folder=None, environ=None, extra_dirs=()):
+    kept = set(keep or ())
+    if isinstance(keep, str):
+        kept = {keep}
+    roots = [windows_install_dir(environ)]
+    if folder:
+        roots.append(folder)
+    for directory in extra_dirs or ():
+        if directory:
+            roots.append(directory)
+    roots.extend(windows_legacy_install_dirs(environ))
+    removed = []
+    seen = set()
+    for root in roots:
+        key = os.path.normcase(os.path.abspath(root))
+        if key in seen:
+            continue
+        seen.add(key)
+        removed.extend(cleanup_windows_install_root(root, keep=kept))
+    return removed
+
+
+def cleanup_macos_installs(keep=None, directories=None):
+    """Remove old OrbitAutoPilot/duplicate bundles, backups and staging dirs."""
+    keep_keys = (
+        {os.path.normcase(os.path.abspath(str(keep)))} if keep else set()
+    )
+    if directories is None:
+        directories = [
+            "/Applications",
+            os.path.expanduser("~/Applications"),
+        ]
+        if keep:
+            parent = os.path.dirname(os.path.normpath(str(keep)))
+            if parent not in directories:
+                directories.append(parent)
+    names = []
+    for base in (MAC_APP_NAME[:-4], LEGACY_MAC_APP_NAME[:-4]):
+        names.extend(
+            [
+                base + ".app",
+                base + ".app.previous",
+                base + ".app.new",
+            ]
+        )
+    removed = []
+    for directory in directories:
+        if not os.path.isdir(directory):
+            continue
+        try:
+            entries = list(os.listdir(directory))
+        except OSError:
+            continue
+        for name in entries:
+            if name not in names and not name.startswith(".orbit-update."):
+                continue
+            path = os.path.join(directory, name)
+            if os.path.normcase(os.path.abspath(path)) in keep_keys:
+                continue
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+                removed.append(path)
+            except OSError:
+                continue
+    return removed
 
 
 def macos_app_path(isdir=os.path.isdir):
@@ -444,12 +601,11 @@ def macos_installed_version(app_path):
 
 def write_version_sidecar(exe_path, version):
     """Remember which release is installed next to a Windows exe."""
-    for sidecar in (exe_path + ".version", os.path.join(os.path.dirname(exe_path), ".version")):
-        try:
-            with open(sidecar, "w", encoding="utf-8") as handle:
-                handle.write(str(version).strip() + "\n")
-        except OSError:
-            continue
+    try:
+        with open(exe_path + ".version", "w", encoding="utf-8") as handle:
+            handle.write(str(version).strip() + "\n")
+    except OSError:
+        pass
 
 
 def installed_app(system=None, folder=None):
@@ -613,11 +769,30 @@ def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, r
         url = ZIP_URL
         expected = ZIP_SHA256
     exe = windows_exe(folder)
+    old_exe_dir = os.path.dirname(exe) if exe else ""
+    target = folder or windows_install_dir()
     if exe:
         current = windows_installed_version(exe)
         if not has_release or not version_is_newer(version, current):
+            canonical = os.path.join(target, EXE_NAME)
+            if os.path.normcase(os.path.abspath(exe)) != os.path.normcase(
+                os.path.abspath(canonical)
+            ):
+                try:
+                    os.makedirs(target, exist_ok=True)
+                    temp_copy = canonical + ".new"
+                    shutil.copy2(exe, temp_copy)
+                    os.replace(temp_copy, canonical)
+                    write_version_sidecar(canonical, current or version)
+                    cleanup_windows_installs(
+                        keep={canonical, canonical + ".version"},
+                        folder=folder,
+                        extra_dirs=(os.path.dirname(exe),),
+                    )
+                    return canonical, True
+                except OSError:
+                    pass
             return exe, False
-    target = folder or windows_install_dir()
     os.makedirs(target, exist_ok=True)
     archive = os.path.join(target, DOWNLOAD_PREFIX + "-" + version + ".zip")
 
@@ -639,9 +814,7 @@ def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, r
 
     if on_stage:
         on_stage("install")
-    # An install that still runs the old name keeps its own file name.
-    exe_name = os.path.basename(exe) if exe else EXE_NAME
-    temp_exe = os.path.join(target, exe_name + ".new")
+    temp_exe = os.path.join(target, EXE_NAME + ".new")
     try:
         try:
             extract_exe(
@@ -650,7 +823,7 @@ def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, r
                 report_range(on_progress, 86, 99),
                 exe_name=os.path.basename(temp_exe),
             )
-            os.replace(temp_exe, os.path.join(target, exe_name))
+            os.replace(temp_exe, os.path.join(target, EXE_NAME))
         except PermissionError as error:
             raise InstallError(T["close_app"]) from error
         except OSError as error:
@@ -662,8 +835,13 @@ def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, r
             os.remove(temp_exe)
         except OSError:
             pass
-    exe = os.path.join(target, exe_name)
+    exe = os.path.join(target, EXE_NAME)
     write_version_sidecar(exe, version)
+    cleanup_windows_installs(
+        keep={exe, exe + ".version"},
+        folder=folder,
+        extra_dirs=(old_exe_dir,),
+    )
     try:
         os.remove(archive)
     except OSError:
@@ -707,6 +885,9 @@ def copy_app(mount, destination, on_progress=None, on_stage=None, popen=subproce
         shutil.rmtree(staging, ignore_errors=True)
         raise InstallError(T["copy"])
     shutil.rmtree(previous, ignore_errors=True)
+    cleanup_macos_installs(
+        keep=destination, directories=[os.path.dirname(destination)]
+    )
     return destination
 
 
@@ -762,8 +943,7 @@ def install_macos(on_progress=None, on_stage=None, opener=None, target_dir=None,
         shutil.rmtree(workroom, ignore_errors=True)
         raise InstallError(T["mount"])
 
-    # An install that still carries the old bundle name keeps it.
-    app_name = os.path.basename(app) if app else MAC_APP_NAME
+    app_name = MAC_APP_NAME
     destination = os.path.join(target_dir or macos_target_dir(), app_name)
     try:
         try:
@@ -777,6 +957,7 @@ def install_macos(on_progress=None, on_stage=None, opener=None, target_dir=None,
             os.makedirs(os.path.dirname(fallback), exist_ok=True)
             copy_app(mount, fallback, on_progress, on_stage)
             destination = fallback
+        cleanup_macos_installs(keep=destination)
     finally:
         subprocess.run(
             ["hdiutil", "detach", mount, "-quiet"],

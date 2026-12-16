@@ -43,7 +43,8 @@ MANIFEST_URLS = (
 )
 EXE = "Global Exam Bot.exe"
 APP_NAME = "Global Exam Bot.app"
-# Installs made before the rename keep working.
+INSTALL_FOLDER = "Global Exam Bot"
+# Installs made before the rename keep working and are removed on upgrade.
 LEGACY_EXE = "OrbitAutoPilot.exe"
 LEGACY_APP_NAME = "OrbitAutoPilot.app"
 DOWNLOAD_PREFIX = "Global-Exam-Bot"
@@ -133,19 +134,122 @@ def _validate_release(manifest, platform_key):
 
 
 def _write_windows_version(exe, version):
-    for sidecar in (exe + ".version", os.path.join(os.path.dirname(exe), ".version")):
+    try:
+        with open(exe + ".version", "w", encoding="utf-8") as handle:
+            handle.write(version + "\n")
+    except OSError:
+        pass
+
+
+def windows_install_dir(environ=None):
+    environ = os.environ if environ is None else environ
+    base = environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, INSTALL_FOLDER)
+
+
+def windows_legacy_install_dirs(environ=None):
+    environ = os.environ if environ is None else environ
+    base = environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    canonical = os.path.normcase(os.path.abspath(windows_install_dir(environ)))
+    result = []
+    for directory in (
+        os.path.join(base, "OrbitAutoPilot"),
+        os.path.join(base, "Programs", "OrbitAutoPilot"),
+        os.path.join(base, "Programs", INSTALL_FOLDER),
+    ):
+        if os.path.normcase(os.path.abspath(directory)) != canonical:
+            result.append(directory)
+    return result
+
+
+def _is_windows_program_file(name):
+    lower = str(name or "").lower()
+    if lower == ".version":
+        return True
+    for exe in (EXE.lower(), LEGACY_EXE.lower()):
+        if lower == exe:
+            return True
+        if lower.startswith(exe + ".") and lower[len(exe):] in (
+            ".version",
+            ".previous",
+            ".previous.version",
+            ".new",
+            ".old",
+            ".bak",
+        ):
+            return True
+    return lower.endswith(".zip") and lower.startswith(
+        ("global-exam-bot-", "orbitautopilot-")
+    )
+
+
+def _is_windows_obsolete_dir(name):
+    lower = str(name or "").lower()
+    return (
+        lower.startswith(".orbit-update.")
+        or lower.startswith(("global-exam-bot-", "orbitautopilot-"))
+        or lower in (
+            EXE.lower() + ".new",
+            EXE.lower() + ".old",
+            LEGACY_EXE.lower() + ".new",
+            LEGACY_EXE.lower() + ".old",
+        )
+    )
+
+
+def cleanup_windows_install_root(root, keep=()):
+    removed = []
+    if not root or not os.path.isdir(root):
+        return removed
+    kept = {os.path.normcase(os.path.abspath(str(path))) for path in keep if path}
+    try:
+        entries = list(os.listdir(root))
+    except OSError:
+        return removed
+    for name in entries:
+        path = os.path.join(root, name)
+        if os.path.normcase(os.path.abspath(path)) in kept:
+            continue
+        is_dir = os.path.isdir(path) and not os.path.islink(path)
+        remove = _is_windows_obsolete_dir(name) if is_dir else _is_windows_program_file(name)
+        if not remove:
+            continue
         try:
-            with open(sidecar, "w", encoding="utf-8") as handle:
-                handle.write(version + "\n")
+            if is_dir:
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+            removed.append(path)
         except OSError:
             continue
+    try:
+        if not os.listdir(root):
+            os.rmdir(root)
+            removed.append(root)
+    except OSError:
+        pass
+    return removed
+
+
+def cleanup_windows_installs(keep=(), extra_dirs=()):
+    kept = {keep} if isinstance(keep, str) else set(keep or ())
+    roots = [windows_install_dir()] + windows_legacy_install_dirs()
+    roots.extend(directory for directory in extra_dirs if directory)
+    removed = []
+    seen = set()
+    for root in roots:
+        key = os.path.normcase(os.path.abspath(root))
+        if key in seen:
+            continue
+        seen.add(key)
+        removed.extend(cleanup_windows_install_root(root, keep=kept))
+    return removed
 
 
 def windows_exe(here):
-    install_dir = os.path.join(
-        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "OrbitAutoPilot"
-    )
-    for folder in (here, install_dir):
+    canonical = os.path.join(windows_install_dir(), EXE)
+    folders = [windows_install_dir()] + windows_legacy_install_dirs() + [here]
+    for folder in folders:
         for name in (EXE, LEGACY_EXE):
             candidate = os.path.join(folder, name)
             try:
@@ -153,7 +257,7 @@ def windows_exe(here):
                     return candidate
             except OSError:
                 continue
-    return os.path.join(install_dir, EXE)
+    return canonical
 
 
 def windows_installed_version(exe):
@@ -184,9 +288,27 @@ def _replace_with_retry(source, target, attempts=30):
 
 def install_windows(manifest, here, opener=urllib.request.urlopen):
     version, url, expected = _validate_release(manifest, "windows")
-    exe = windows_exe(here)
-    if not version_is_newer(version, windows_installed_version(exe)):
-        return exe, False
+    existing = windows_exe(here)
+    exe = os.path.join(windows_install_dir(), EXE)
+    current = windows_installed_version(existing)
+    if not version_is_newer(version, current):
+        if os.path.normcase(os.path.abspath(existing)) != os.path.normcase(
+            os.path.abspath(exe)
+        ):
+            try:
+                os.makedirs(os.path.dirname(exe), exist_ok=True)
+                temp_copy = exe + ".new"
+                shutil.copy2(existing, temp_copy)
+                os.replace(temp_copy, exe)
+                _write_windows_version(exe, current or version)
+                cleanup_windows_installs(
+                    keep={exe, exe + ".version"},
+                    extra_dirs=(os.path.dirname(existing), here),
+                )
+                return exe, True
+            except OSError:
+                pass
+        return existing, False
     destination_dir = os.path.dirname(exe)
     os.makedirs(destination_dir, exist_ok=True)
     workroom = tempfile.mkdtemp(prefix="orbit-install-")
@@ -208,6 +330,10 @@ def install_windows(manifest, here, opener=urllib.request.urlopen):
                 raise RuntimeError("The download has no Global Exam Bot.exe.")
         _replace_with_retry(new_exe, exe)
         _write_windows_version(exe, version)
+        cleanup_windows_installs(
+            keep={exe, exe + ".version"},
+            extra_dirs=(os.path.dirname(existing), here),
+        )
         print("Global Exam Bot " + version + " is installed.", flush=True)
     finally:
         shutil.rmtree(workroom, ignore_errors=True)
@@ -242,6 +368,50 @@ def macos_app_path():
     return None
 
 
+def cleanup_macos_installs(keep=None, directories=None):
+    keep_keys = (
+        {os.path.normcase(os.path.abspath(str(keep)))} if keep else set()
+    )
+    if directories is None:
+        directories = ["/Applications", os.path.expanduser("~/Applications")]
+        if keep:
+            parent = os.path.dirname(os.path.normpath(str(keep)))
+            if parent not in directories:
+                directories.append(parent)
+    names = []
+    for base in ("Global Exam Bot", "OrbitAutoPilot"):
+        names.extend(
+            [
+                base + ".app",
+                base + ".app.previous",
+                base + ".app.new",
+            ]
+        )
+    removed = []
+    for directory in directories:
+        if not os.path.isdir(directory):
+            continue
+        try:
+            entries = list(os.listdir(directory))
+        except OSError:
+            continue
+        for name in entries:
+            if name not in names and not name.startswith(".orbit-update."):
+                continue
+            path = os.path.join(directory, name)
+            if os.path.normcase(os.path.abspath(path)) in keep_keys:
+                continue
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+                removed.append(path)
+            except OSError:
+                continue
+    return removed
+
+
 def _macos_copy(source_app, target_app):
     os.makedirs(os.path.dirname(target_app), exist_ok=True)
     staging = target_app + ".new"
@@ -262,6 +432,9 @@ def _macos_copy(source_app, target_app):
         ["xattr", "-dr", "com.apple.quarantine", target_app],
         check=False,
         capture_output=True,
+    )
+    cleanup_macos_installs(
+        keep=target_app, directories=[os.path.dirname(target_app)]
     )
 
 
@@ -306,7 +479,7 @@ def install_macos(manifest, opener=urllib.request.urlopen):
             if not bundles:
                 raise RuntimeError("The disk image has no Global Exam Bot.app.")
             source = os.path.join(mount, bundles[0])
-        app_name = os.path.basename(existing) if existing else APP_NAME
+        app_name = APP_NAME
         target_dir = (
             "/Applications"
             if os.access("/Applications", os.W_OK)
@@ -322,6 +495,7 @@ def install_macos(manifest, opener=urllib.request.urlopen):
                 )
             target = os.path.join(os.path.expanduser("~/Applications"), app_name)
             _macos_copy(source, target)
+        cleanup_macos_installs(keep=target)
         print("Global Exam Bot " + version + " is installed.", flush=True)
         return target, True
     finally:

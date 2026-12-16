@@ -569,9 +569,11 @@ def test_helper_script_keeps_a_rollback_copy():
     assert f'rm -rf "{target}.previous"' in script
     assert f'ditto "{target}" "{target}.previous"' in script
     assert script.index("kill -0") < script.index(f'if ! rm -rf "{target}.previous"')
-    assert ".previous" not in launcher.build_helper_script(
+    assert "orbit_cleanup_obsolete" in script
+    no_backup = launcher.build_helper_script(
         "/tmp/a.app", "/tmp/b.app", 1, backup=False
     )
+    assert f'ditto "{target}" "{target}.previous"' not in no_backup
 
 
 def test_rollback_paths_and_scripts():
@@ -1273,7 +1275,7 @@ def test_helper_script_verifies_after_swap_and_restores_on_mismatch(tmp_path):
     assert completed.returncode == 0, completed.stderr
     assert (installed / "marker.txt").read_text() == "new"
     assert launcher.read_update_result(str(result))["status"] == "success"
-    assert (tmp_path / "installed" / "OrbitAutoPilot.app.previous" / "marker.txt").read_text() == "old"
+    assert not (tmp_path / "installed" / "OrbitAutoPilot.app.previous").exists()
 
     # The helper copies a wrong version, detects it after the swap, restores
     # the previous build and records a failure instead of claiming success.

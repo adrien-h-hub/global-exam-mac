@@ -1,8 +1,9 @@
 """Exercise the real Windows update helper against temporary files.
 
 Windows CI only: hold an exclusive lock on a temp app exe, start
-the generated PowerShell helper, release the lock, then check the swap and the
-rollback. This covers the one-file bootloader file lock that unit tests cannot.
+the generated PowerShell helper, release the lock, then check the swap and that
+old copies/backups are removed. The rollback helper is checked with a saved
+backup file. This covers the one-file bootloader lock that unit tests cannot.
 """
 
 import ctypes
@@ -113,13 +114,15 @@ def main():
             )
         if target.read_bytes() != b"new-build":
             raise SystemExit("the update helper did not install the staged exe")
-        if previous.read_bytes() != b"old-build":
-            raise SystemExit("the update helper did not keep the rollback copy")
+        if previous.exists():
+            raise SystemExit("the update helper left an old rollback copy behind")
         if target_sidecar.read_text(encoding="ascii").strip() != "new-version":
             raise SystemExit("the update helper did not write the new version sidecar")
-        if previous_sidecar.read_text(encoding="ascii").strip() != "old-version":
-            raise SystemExit("the update helper did not keep the rollback sidecar")
+        if previous_sidecar.exists():
+            raise SystemExit("the update helper left an old version sidecar behind")
 
+        previous.write_bytes(b"old-build")
+        previous_sidecar.write_text("old-version\n", encoding="ascii")
         rollback_script = launcher.build_windows_rollback_script(
             str(previous), str(target), 999999, relaunch=False
         )
@@ -142,7 +145,7 @@ def main():
         if target_sidecar.read_text(encoding="ascii").strip() != "old-version":
             raise SystemExit("the rollback helper did not restore the version sidecar")
 
-    print("Windows update helper: locked-exe swap and rollback OK.")
+    print("Windows update helper: locked-exe swap, old-copy cleanup and rollback OK.")
     return 0
 
 

@@ -1,6 +1,6 @@
 # OrbitAutoPilot security and data note
 
-Last updated: 2026-12-16 · Current release: 3.7.11
+Last updated: 2026-12-16 · Current release: 3.7.12
 
 OrbitAutoPilot (published as **Global Exam Bot**) is a desktop application for
 macOS 11 or newer (Universal2) and Windows 10 or newer (x64). This document
@@ -53,10 +53,11 @@ system supports it. Sensitive files use `0600`.
   `diagnostics.json`, `diagnostics.txt` and a redacted log tail. The full
   hardware id is masked (prefix/suffix only); no licence key, password or
   session token is read into the bundle.
-- **Update files.** `update_result.json` records the last update result. The
-  installed app may keep a `.previous` rollback copy beside it, and Windows keeps
-  a `.version` sidecar beside the executable. Downloaded update archives stay
-  in a temporary folder until the update helper removes them.
+- **Update files.** `update_result.json` records the last update result. A
+  temporary `.previous` copy may exist only while a swap is in progress and is
+  removed after success or a restored failure; Windows keeps a `.version` sidecar
+  beside the executable. Downloaded update archives stay in a temporary folder
+  until the update helper removes them.
 
 ## What the app sends over the network
 
@@ -156,6 +157,7 @@ confirmation.
 - The distributed macOS and Windows builds are unsigned unless the signing
   secrets are configured. The updater relies on HTTPS and the manifest SHA-256
   digest, and reports `signed` and `notarized` from the manifest.
-- Supported installs are 3.6.0 and newer. The current release is 3.7.11, which
-  includes the verified macOS and Windows updater paths. Versions 3.5.6 and
-  older cannot sign in and should not be distributed.
+- Supported installs are 3.6.0 and newer. The current release is 3.7.12, which
+  includes the verified macOS and Windows updater paths and removes old program
+  copies on update/install. Versions 3.5.6 and older cannot sign in and should
+  not be distributed.

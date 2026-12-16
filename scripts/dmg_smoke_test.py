@@ -8,7 +8,7 @@ workflow can prove that the published DMG updates an installed app:
 2. hash the new DMG, reject a tampered digest, mount it and stage the new app;
 3. run the generated ``apply-update.sh`` helper against the installed old app,
    exactly as a real update replaces it, and check its result marker;
-4. verify the replaced bundle has the new version and the previous copy exists;
+4. verify the replaced bundle has the new version and old copies are removed;
 5. relaunch the replaced app through ``open`` with ``--smoke-test`` and check
    that the running version is the new one.
 
@@ -140,6 +140,18 @@ def main(argv=None):
             previous_version = "0.0.0"
             installed = make_installed_app(applications, previous_version)
             print("previous_source=synthetic")
+        legacy_copy = os.path.join(
+            applications, launcher.LEGACY_APP_BUNDLE_NAME + ".app"
+        )
+        if os.path.isdir(installed) and os.path.basename(installed) != os.path.basename(
+            legacy_copy
+        ):
+            subprocess.run(
+                ["ditto", installed, legacy_copy],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
         if launcher.installed_version_at(installed) != previous_version:
             raise SystemExit("error: the simulated installed app has the wrong version")
         print(f"previous_version={previous_version}")
@@ -180,12 +192,18 @@ def main(argv=None):
         ):
             raise SystemExit("error: the replaced bundle has no executable")
         previous_copy = installed + launcher.PREVIOUS_SUFFIX
-        if launcher.installed_version_at(previous_copy) != previous_version:
-            raise SystemExit("error: the previous bundle backup is missing or wrong")
+        if os.path.exists(previous_copy):
+            raise SystemExit("error: the previous bundle backup was not removed")
         leftovers = [
             name
             for name in os.listdir(applications)
             if name.startswith(".orbit-update.")
+            or name.endswith(launcher.PREVIOUS_SUFFIX)
+            or name.endswith(".app.new")
+            or (
+                name == launcher.LEGACY_APP_BUNDLE_NAME + ".app"
+                and name != os.path.basename(installed)
+            )
         ]
         if leftovers:
             raise SystemExit(

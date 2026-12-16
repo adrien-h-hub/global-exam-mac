@@ -1,5 +1,27 @@
 # OrbitAutoPilot release notes
 
+## 3.7.12
+
+### Français
+
+Cette version fait en sorte qu’une mise à jour ou une nouvelle installation remplace ou supprime l’ancienne version sur Windows et macOS. Les réglages, l’historique, la session de licence et les journaux sont conservés.
+
+- **Mise à jour Windows.** Le nouvel exe remplace l’ancienne installation dans `%LOCALAPPDATA%\Global Exam Bot`. Les anciens exe, fichiers `.version`, copies `.previous`, archives et dossiers de version sont supprimés, y compris les anciens dossiers `OrbitAutoPilot` et `Global Exam Bot` de `%LOCALAPPDATA%` et `%LOCALAPPDATA%\Programs`. Les fichiers de données inconnus restent en place.
+- **Installation manuelle depuis le ZIP Windows.** Si l’utilisateur décompresse le nouveau ZIP et lance l’exe, l’application copie la nouvelle version dans le dossier standard, supprime l’ancienne copie et tous les anciens dossiers de programme, puis redémarre le nouvel exe. L’ancien exe décompressé est supprimé après la fermeture.
+- **Installateur Gist et lanceur Windows.** `scripts/gist_installer.py` et le lanceur installent dans `%LOCALAPPDATA%\Global Exam Bot` et nettoient les anciens dossiers et fichiers.
+- **Mise à jour et DMG macOS.** Le nouveau bundle remplace l’ancien dans `/Applications` ou `~/Applications`, dans le dossier `Global Exam Bot.app`. L’ancien bundle `OrbitAutoPilot.app`, les copies en double, les sauvegardes `.previous`, les dossiers `.new` et les dossiers temporaires `.orbit-update.*` sont supprimés. Au démarrage, l’application nettoie aussi les anciennes copies.
+- **Fichiers de version.** `Global-Exam-Bot-3.7.12-windows-x64.zip` et `Global-Exam-Bot-3.7.12-macOS.dmg`.
+
+### English
+
+This release makes an update or a new installation replace or remove the old version on Windows and macOS. Settings, history, the licence session and logs are kept.
+
+- **Windows update.** The new exe replaces the old install in `%LOCALAPPDATA%\Global Exam Bot`. Old exe files, `.version` files, `.previous` copies, archives and version folders are removed, including old `OrbitAutoPilot` and `Global Exam Bot` folders under `%LOCALAPPDATA%` and `%LOCALAPPDATA%\Programs`. Unknown user data files stay in place.
+- **Windows manual ZIP install.** If the user unzips the new ZIP and runs the exe, the app copies the new version into the canonical folder, removes the old copy and old program folders, and restarts the new exe. The old extracted exe is deleted after it exits.
+- **Gist installer and Windows launcher.** `scripts/gist_installer.py` and the launcher install into `%LOCALAPPDATA%\Global Exam Bot` and clean old folders and files.
+- **macOS update and DMG install.** The new bundle replaces the old one in `/Applications` or `~/Applications` as `Global Exam Bot.app`. The old `OrbitAutoPilot.app` bundle, duplicate copies, `.previous` backups, `.new` copies and `.orbit-update.*` staging folders are removed. Startup also cleans old copies.
+- **Release files.** `Global-Exam-Bot-3.7.12-windows-x64.zip` and `Global-Exam-Bot-3.7.12-macOS.dmg`.
+
 ## 3.7.11
 
 ### Français
