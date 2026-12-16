@@ -446,6 +446,7 @@ def test_dashboard_logs_and_closes_with_batch_done_code_in_24_7_mode(monkeypatch
     dashboard._tr = lambda key, **kwargs: i18n.t(key, **kwargs)
     dashboard._refresh_history_window = lambda: None
     dashboard._refresh_next_step = lambda: None
+    dashboard._sync_action_buttons = lambda: None
     dashboard._send_notification = lambda *args: None
     dashboard.after = lambda delay, callback: callback()
     dashboard.on_close = lambda: closed.append(True)
@@ -453,6 +454,9 @@ def test_dashboard_logs_and_closes_with_batch_done_code_in_24_7_mode(monkeypatch
     app.GlobalExamDashboard.on_engine_event(
         dashboard, "batch_complete", {"target": 5, "completed": 5}
     )
+    from client.tests.test_app import _flush_ui_queue
+
+    _flush_ui_queue()
     assert dashboard.exit_code == keepalive.EXIT_BATCH_DONE
     assert closed == [True]
     assert "batch is finished" in dashboard.logs[-1].lower()
@@ -472,6 +476,7 @@ def test_main_resumes_without_login_when_session_and_batch_are_valid(monkeypatch
         "username": "student",
         "db_connected": True,
         "license_key": "key",
+        "license_data": {"is_owner": True},
     }))
 
     class DummyLock:
@@ -498,8 +503,8 @@ def test_main_resumes_without_login_when_session_and_batch_are_valid(monkeypatch
     class FakeDashboard:
         exit_code = keepalive.EXIT_BATCH_DONE
 
-        def __init__(self, email, supabase, username, db_connected, license_key=""):
-            events.append((username, license_key))
+        def __init__(self, email, supabase, username, db_connected, license_key="", license_data=None):
+            events.append((username, license_key, license_data))
 
         def mainloop(self):
             events.append("mainloop")
@@ -509,7 +514,7 @@ def test_main_resumes_without_login_when_session_and_batch_are_valid(monkeypatch
     monkeypatch.setattr(app, "GlobalExamDashboard", FakeDashboard)
 
     assert app.main([]) == keepalive.EXIT_BATCH_DONE
-    assert events == [("student", "key"), "mainloop"]
+    assert events == [("student", "key", {"is_owner": True}), "mainloop"]
 
 
 def test_main_stops_with_licence_exit_code_when_saved_licence_is_invalid(monkeypatch, tmp_path, capsys):

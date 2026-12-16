@@ -90,6 +90,19 @@ def _parse_timestamp(value):
         return None
 
 
+def _replaces(existing, record):
+    """True when a same-id record is newer or the newer completed record."""
+    old_at = _parse_timestamp(existing.get("finished_at"))
+    new_at = _parse_timestamp(record.get("finished_at"))
+    if new_at is None:
+        return False
+    if record.get("status") == "completed":
+        return True
+    if old_at is None:
+        return True
+    return new_at > old_at
+
+
 def normalise_record(raw):
     """Return a clean six-field legacy record, or ``None`` when invalid."""
     if not isinstance(raw, dict):
@@ -364,14 +377,18 @@ def record_entry(path, entry):
             if oldest_at is not None and oldest_at >= cutoff:
                 return _append_line(path, record)
     entries, is_jsonl = _read_raw(path)
-    if record["batch_id"] and any(
-        existing["batch_id"] == record["batch_id"] for existing in entries
-    ):
-        return False
+    batch_id = record["batch_id"]
+    if batch_id:
+        same_id = [
+            existing for existing in entries if existing["batch_id"] == batch_id
+        ]
+        if same_id and not any(_replaces(existing, record) for existing in same_id):
+            return False
     fresh = [
         existing
         for existing in entries
         if (_parse_timestamp(existing["finished_at"]) or cutoff) >= cutoff
+        and not (batch_id and existing["batch_id"] == batch_id)
     ]
     fresh.append(record)
     if len(fresh) > MAX_LINES:
@@ -441,6 +458,78 @@ def clear_history(path):
     except OSError:
         return False
     return True
+
+
+ACCOUNT_FILTERS = ("all", "1", "2")
+
+
+def _normalise_account(value):
+    text = str(value or "").strip().lower()
+    if text in ("", "all", "tous", "*"):
+        return ""
+    for prefix in ("account ", "compte ", "compte"):
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+            break
+    return text
+
+
+def filter_entries(entries, account="all"):
+    """Valid history entries for one account, or all accounts for 'all'."""
+    wanted = _normalise_account(account)
+    selected = []
+    for raw in entries or ():
+        entry = normalise_entry(raw)
+        if entry is None:
+            continue
+        if wanted and _normalise_account(entry.get("account")) != wanted:
+            continue
+        selected.append(entry)
+    return selected
+
+
+def account_totals(entries):
+    """Batches, activities, answers and time for all, account 1 and account 2."""
+    totals = {
+        key: {
+            "batches": 0,
+            "activities": 0,
+            "answers": 0,
+            "minutes": 0,
+            "duration": 0,
+            "scores": [],
+        }
+        for key in ACCOUNT_FILTERS
+    }
+    for raw in entries or ():
+        entry = normalise_entry(raw)
+        if entry is None:
+            continue
+        keys = ["all"]
+        account = _normalise_account(entry.get("account"))
+        if account in ("1", "2"):
+            keys.append(account)
+        for key in keys:
+            bucket = totals[key]
+            bucket["batches"] += 1
+            bucket["activities"] += entry["completed"]
+            bucket["answers"] += entry["answers"]
+            bucket["minutes"] += entry["completed"] * entry["minutes"]
+            bucket["duration"] += entry["duration"]
+            if entry["score"] is not None:
+                bucket["scores"].append(entry["score"])
+    result = {}
+    for key, bucket in totals.items():
+        scores = bucket["scores"]
+        result[key] = {
+            "batches": bucket["batches"],
+            "activities": bucket["activities"],
+            "answers": bucket["answers"],
+            "minutes": bucket["minutes"],
+            "duration": bucket["duration"],
+            "score": round(sum(scores) / len(scores)) if scores else None,
+        }
+    return result
 
 
 def summary(records):

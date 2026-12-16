@@ -83,50 +83,87 @@ def test_dispatch_virtual_event_tolerates_a_dead_widget():
     assert app.dispatch_virtual_event(Root(), "<<Copy>>") is False
 
 
+def _reset_ui_queue():
+    while True:
+        try:
+            app._UI_QUEUE.get_nowait()
+        except Exception:
+            break
+    app._UI_PUMP_ROOT = None
+    app._UI_PUMP_ACTIVE = False
+
+
+def _flush_ui_queue():
+    while True:
+        try:
+            widget, callback, args = app._UI_QUEUE.get_nowait()
+        except Exception:
+            break
+        if not getattr(widget, "_closed", False):
+            callback(*args)
+
+
 def test_schedule_ui_defers_the_callback_until_the_ui_thread_runs():
+    _reset_ui_queue()
     widget = FakeWidget()
     calls = []
     app.schedule_ui(widget, calls.append, "done")
     assert calls == []
-    assert len(widget.pending) == 1
-    widget.pending[0]()
+    assert widget.pending == []
+    assert app._UI_QUEUE.qsize() == 1
+    app._UI_PUMP_ROOT = widget
+    app._UI_PUMP_ACTIVE = True
+    app._drain_ui_queue()
     assert calls == ["done"]
+    assert widget.pending[0] is app._drain_ui_queue
+    _reset_ui_queue()
 
 
 def test_schedule_ui_skips_a_closed_window():
+    _reset_ui_queue()
     widget = FakeWidget()
     widget._closed = True
     app.schedule_ui(widget, lambda: pytest.fail("should not run"))
-    assert widget.pending == []
+    assert app._UI_QUEUE.empty()
 
 
 def test_schedule_ui_skips_when_closed_before_the_callback_runs():
+    _reset_ui_queue()
     widget = FakeWidget()
     calls = []
     app.schedule_ui(widget, calls.append, 1)
     widget._closed = True
-    widget.pending[0]()
+    app._UI_PUMP_ROOT = widget
+    app._UI_PUMP_ACTIVE = True
+    app._drain_ui_queue()
     assert calls == []
+    _reset_ui_queue()
 
 
 def test_schedule_ui_swallows_a_destroyed_root():
+    _reset_ui_queue()
+
     class Broken:
         _closed = False
 
         def after(self, *args):
             raise tkinter.TclError("main thread is not in main loop")
 
-    app.schedule_ui(Broken(), lambda: pytest.fail("should not run"))
+    app.start_ui_pump(Broken())
+    assert app._UI_PUMP_ACTIVE is False
 
 
 def test_schedule_ui_swallows_a_runtime_error():
+    _reset_ui_queue()
+
     class Broken:
         _closed = False
 
         def after(self, *args):
             raise RuntimeError("no main loop")
 
-    app.schedule_ui(Broken(), lambda: pytest.fail("should not run"))
+    app.start_ui_pump(Broken())
+    assert app._UI_PUMP_ACTIVE is False
 
 
 def test_main_version_returns_zero(capsys):
@@ -211,6 +248,7 @@ def test_main_runs_loading_splash_then_login_and_dashboard(monkeypatch):
         licensed_key = "key"
         db_connected = True
         supabase = object()
+        license_data = {"is_owner": True, "plan": "owner"}
 
         def __init__(self, url, key, appearance=None):
             events.append(("login", url, appearance))
@@ -219,8 +257,12 @@ def test_main_runs_loading_splash_then_login_and_dashboard(monkeypatch):
             events.append(("login.mainloop",))
 
     class FakeDashboard:
-        def __init__(self, email, supabase, username, db_connected, license_key=""):
-            events.append(("dashboard", email, username))
+        def __init__(self, email, supabase, username, db_connected, license_key="", license_data=None):
+            events.append(("dashboard", email, username, license_data))
+            self._refresh_called = False
+
+        def _refresh_licence_plan(self):
+            events.append(("dashboard.refresh_plan",))
 
         def mainloop(self):
             events.append(("dashboard.mainloop",))
@@ -236,8 +278,14 @@ def test_main_runs_loading_splash_then_login_and_dashboard(monkeypatch):
     assert events[2] == ("loading.run",)
     assert events[3][:2] == ("login", "https://example.test")
     assert events[4] == ("login.mainloop",)
-    assert events[5] == ("dashboard", "student@example.com", "student")
-    assert events[6] == ("dashboard.mainloop",)
+    assert events[5] == (
+        "dashboard",
+        "student@example.com",
+        "student",
+        {"is_owner": True, "plan": "owner"},
+    )
+    assert events[6] == ("dashboard.refresh_plan",)
+    assert events[7] == ("dashboard.mainloop",)
 
 
 def test_main_loading_splash_cancel_skips_login(monkeypatch):
@@ -756,6 +804,7 @@ def test_engine_paused_validation_updates_next_step_card(tmp_path, monkeypatch):
     app.GlobalExamDashboard.on_engine_event(
         dashboard, "engine_paused", {"reason": "validation"}
     )
+    _flush_ui_queue()
 
     assert dashboard.bot.running is False
     assert dashboard.countdown_active is False
@@ -1196,11 +1245,13 @@ def test_accepted_update_downloads_during_a_batch_and_restarts_later(monkeypatch
     assert dashboard.progress[0][0] == "Preparing update v9.9.9..."
 
 
-@pytest.mark.parametrize("busy_attribute", ["running", "queued"])
+@pytest.mark.parametrize("busy_attribute", ["running", "queued", "multi"])
 def test_update_ready_restarts_after_an_active_batch_finishes(busy_attribute):
     dashboard = update_dashboard()
     if busy_attribute == "running":
         dashboard.bot.running = True
+    elif busy_attribute == "multi":
+        dashboard._multi_bot = SimpleNamespace(running=True)
     else:
         dashboard._start_when_ready = True
     bind_update_methods(
@@ -1233,6 +1284,8 @@ def test_update_ready_restarts_after_an_active_batch_finishes(busy_attribute):
     # Work ended: the app shows the ready message, notifies and closes.
     dashboard.bot.running = False
     dashboard._start_when_ready = False
+    if busy_attribute == "multi":
+        dashboard._multi_bot.running = False
     dashboard.after_calls[-1][1]()
     assert dashboard._update_restart_pending is False
     assert dashboard.progress[-1] == ("v3.6.0 staged — restarting to install...", 1.0)
@@ -1381,8 +1434,7 @@ def test_update_check_worker_reports_unexpected_errors(monkeypatch):
     )
 
     app.GlobalExamDashboard.check_for_updates(dashboard, silent=True)
-    assert len(dashboard.after_calls) == 1
-    dashboard.after_calls[-1][1]()
+    _flush_ui_queue()
 
     assert dashboard._update_checking is False
     assert dashboard._update_installing is False
@@ -1419,7 +1471,7 @@ def test_manual_update_check_shows_checking_then_french_latest_version(monkeypat
         assert dashboard.update_btn.kwargs["text"] == "Vérification…"
         assert dashboard.update_btn.kwargs["width"] == 160
         started[0]()
-        dashboard.after_calls[-1][1]()
+        _flush_ui_queue()
         assert dashboard.update_btn.kwargs["state"] == "normal"
         assert dashboard.update_btn.kwargs["text"] == f"Version {app.CURRENT_VERSION}"
         assert prompts[-1][1] == f"Vous avez la dernière version ({app.CURRENT_VERSION})"
@@ -1503,8 +1555,7 @@ def test_install_worker_reports_unexpected_errors(monkeypatch):
     )
 
     app.GlobalExamDashboard._install_update(dashboard)
-    assert len(dashboard.after_calls) == 1
-    dashboard.after_calls[-1][1]()
+    _flush_ui_queue()
 
     assert dashboard._update_installing is False
     assert dashboard.update_btn.kwargs["state"] == "normal"

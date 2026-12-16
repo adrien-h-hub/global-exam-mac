@@ -10,6 +10,7 @@ import pytest
 from client.orbit import i18n, preflight
 
 VALID = {
+    "license_key": "key",
     "plan": "month",
     "start_date": "2026-12-01",
     "end_date": "2999-12-31",
@@ -48,7 +49,7 @@ def test_valid_licence_passes_and_is_cached(tmp_path):
     assert check["offline"] is False
     assert check["licence"] == VALID
     assert calls == [("client", "user", "key", "hwid")]
-    cache = preflight.load_licence_cache(path)
+    cache = preflight.load_licence_cache(path, licence_key="key")
     assert cache["checked_at"] == 1000.0
     assert cache["licence"] == VALID
 
@@ -56,8 +57,8 @@ def test_valid_licence_passes_and_is_cached(tmp_path):
 @pytest.mark.parametrize("status", ["blocked", "expired", "invalid"])
 def test_refused_licence_clears_a_previous_good_cache(tmp_path, status):
     path = tmp_path / "licence_cache.json"
-    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path))
-    assert preflight.load_licence_cache(path) is not None
+    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path), licence_key="key")
+    assert preflight.load_licence_cache(path, licence_key="key") is not None
 
     check = preflight.check_licence(
         "client",
@@ -71,18 +72,20 @@ def test_refused_licence_clears_a_previous_good_cache(tmp_path, status):
 
     assert check["status"] == "fail"
     assert check["reason"] == status
-    assert preflight.load_licence_cache(path) is None
+    assert preflight.load_licence_cache(path, licence_key="key") is None
 
 
 def test_blocked_or_expired_payloads_are_never_saved(tmp_path):
     path = tmp_path / "licence_cache.json"
-    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path))
+    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path), licence_key="key")
     assert not preflight.save_licence_cache(
-        {"status": "blocked", "end_date": "2999-12-31"}, path=str(path)
+        {"status": "blocked", "end_date": "2999-12-31"},
+        path=str(path),
+        licence_key="key",
     )
-    assert preflight.load_licence_cache(path) is None
+    assert preflight.load_licence_cache(path, licence_key="key") is None
 
-    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path))
+    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path), licence_key="key")
     check = preflight.check_licence(
         "client",
         "user",
@@ -94,12 +97,12 @@ def test_blocked_or_expired_payloads_are_never_saved(tmp_path):
     )
     assert check["status"] == "fail"
     assert check["reason"] == "expired"
-    assert preflight.load_licence_cache(path) is None
+    assert preflight.load_licence_cache(path, licence_key="key") is None
 
 
 def test_offline_grace_allows_the_last_good_check_for_twelve_hours(tmp_path):
     path = tmp_path / "licence_cache.json"
-    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path))
+    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path), licence_key="key")
 
     check = preflight.check_licence(
         "client",
@@ -118,7 +121,7 @@ def test_offline_grace_allows_the_last_good_check_for_twelve_hours(tmp_path):
     assert check["remaining_seconds"] == 7 * HOUR
     assert check["licence"] == VALID
     # The cached timestamp is not refreshed while offline.
-    assert preflight.load_licence_cache(path)["checked_at"] == 1000.0
+    assert preflight.load_licence_cache(path, licence_key="key")["checked_at"] == 1000.0
 
     still_allowed = preflight.check_licence(
         "client",
@@ -134,7 +137,7 @@ def test_offline_grace_allows_the_last_good_check_for_twelve_hours(tmp_path):
 
 def test_offline_grace_stops_after_twelve_hours(tmp_path):
     path = tmp_path / "licence_cache.json"
-    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path))
+    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path), licence_key="key")
 
     check = preflight.check_licence(
         "client",
@@ -150,7 +153,7 @@ def test_offline_grace_stops_after_twelve_hours(tmp_path):
     assert check["reason"] == "offline_grace_expired"
     assert check["offline"] is True
     assert check["age_seconds"] == 12 * HOUR + 1
-    assert preflight.load_licence_cache(path) is None
+    assert preflight.load_licence_cache(path, licence_key="key") is None
 
 
 def test_offline_checker_exception_uses_grace_or_fails_without_cache(tmp_path):
@@ -167,7 +170,7 @@ def test_offline_checker_exception_uses_grace_or_fails_without_cache(tmp_path):
     assert without_cache["status"] == "fail"
     assert without_cache["reason"] == "offline_no_cache"
 
-    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path))
+    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path), licence_key="key")
     with_grace = preflight.check_licence(
         "client",
         "user",
@@ -183,7 +186,7 @@ def test_offline_checker_exception_uses_grace_or_fails_without_cache(tmp_path):
 
 def test_a_slow_licence_server_falls_back_to_the_grace_window(tmp_path):
     path = tmp_path / "licence_cache.json"
-    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path))
+    assert preflight.save_licence_cache(VALID, checked_at=1000.0, path=str(path), licence_key="key")
 
     def slow(*args):
         time.sleep(0.2)
@@ -220,8 +223,89 @@ def test_offline_grace_rejects_crafted_blocked_or_expired_cache(tmp_path):
             checker=_checker("unavailable", None),
         )
         assert check["status"] == "fail"
-        assert check["reason"] == status
+        assert check["reason"] == "offline_no_cache"
         assert not path.exists()
+
+
+def test_cache_is_bound_to_the_licence_key_hash(tmp_path):
+    path = tmp_path / "licence_cache.json"
+    assert preflight.save_licence_cache(
+        VALID, checked_at=1000.0, path=str(path), licence_key="key"
+    )
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload.get("licence_key_hash")
+    assert "key" not in json.dumps(payload.get("licence_key_hash"))
+    assert preflight.load_licence_cache(path, licence_key="key") is not None
+    assert preflight.load_licence_cache(path, licence_key="other") is None
+    check = preflight.check_licence(
+        "client",
+        "user",
+        "other",
+        "hwid",
+        cache_path=str(path),
+        now=1000.0 + HOUR,
+        checker=_checker("unavailable", None),
+    )
+    assert check["status"] == "fail"
+    assert check["reason"] == "offline_no_cache"
+    assert not path.exists()
+
+
+def test_cache_rejects_future_and_non_finite_timestamps(tmp_path):
+    path = tmp_path / "licence_cache.json"
+    assert preflight.save_licence_cache(
+        VALID, checked_at=1000.0, path=str(path), licence_key="key"
+    )
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["checked_at"] = 1000.0 + 24 * HOUR
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    check = preflight.check_licence(
+        "client",
+        "user",
+        "key",
+        "hwid",
+        cache_path=str(path),
+        now=1000.0 + HOUR,
+        checker=_checker("unavailable", None),
+    )
+    assert check["status"] == "fail"
+    assert check["reason"] == "offline_grace_expired"
+    assert not path.exists()
+
+    assert preflight.offline_grace(1000.0 + 61, now=1000.0)["allowed"] is False
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        assert preflight.offline_grace(bad, now=1000.0)["allowed"] is False
+        assert preflight.save_licence_cache(
+            VALID, checked_at=bad, path=str(path), licence_key="key"
+        ) is False
+    assert preflight.save_licence_cache(
+        VALID, checked_at=1000.0, path=str(path), licence_key="key"
+    )
+    raw = path.read_text(encoding="utf-8")
+    path.write_text(raw.replace("1000.0", "NaN"), encoding="utf-8")
+    assert preflight.load_licence_cache(path, licence_key="key") is None
+
+
+def test_cache_rejects_missing_or_malformed_licence_fields(tmp_path):
+    path = tmp_path / "licence_cache.json"
+    assert preflight.save_licence_cache(
+        VALID, checked_at=1000.0, path=str(path), licence_key="key"
+    )
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["licence"] = {"status": "active", "license_key": "key"}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert preflight.load_licence_cache(path, licence_key="key") is None
+    check = preflight.check_licence(
+        "client",
+        "user",
+        "key",
+        "hwid",
+        cache_path=str(path),
+        now=1000.0 + HOUR,
+        checker=_checker("unavailable", None),
+    )
+    assert check["status"] == "fail"
+    assert check["reason"] == "offline_no_cache"
 
 
 def test_offline_grace_helper_handles_bad_timestamps():

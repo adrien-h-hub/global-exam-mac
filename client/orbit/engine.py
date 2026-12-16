@@ -1315,8 +1315,11 @@ class BotController:
         self._last_resolution = None
         self._last_change_report = {}
         self._validation_click_failed = False
+        self._validation_before_url = ""
         # True after a confirmed answer, False after a failed solve, None before.
         self._answer_registered = None
+        # Stop, do not skip guard (default on, copied from Réglages).
+        self.stop_on_missing_answer = True
 
     def set_rhythm(self, name):
         """Change the human rhythm; the next pause uses it at once."""
@@ -2157,12 +2160,16 @@ class BotController:
         twice, so the two methods are never fired together.
         """
         self._validation_click_failed = False
+        self._validation_before_url = ""
         await self.dismiss_cookie_popup()
         candidate = await self.wait_for_clickable_validation()
         if candidate is None:
             return None
         text = str(candidate.get("text") or VALIDATION_BUTTON_LABELS[0])[:40]
         before = await self._page_signature()
+        self._validation_before_url = str(
+            before.get("url") or getattr(self.page, "url", "") or ""
+        )
         mouse_changed = await self._click_candidate(candidate, "mouse")
         if mouse_changed:
             mouse_changed = await self._wait_for_answer_change(before)
@@ -2252,14 +2259,29 @@ class BotController:
         self.resume_slide_attempts = 0
         self._persist_position()
 
-    async def _slide_advanced(self, part_id, q_num, timeout):
+    async def _slide_advanced(self, part_id, q_num, timeout, before_url=None):
         """True when the page moved, either by Inertia state or by URL."""
         changed = await self.wait_for_slide_change(
             part_id, timeout=timeout, old_question=q_num
         )
-        if not changed:
-            changed = "/correction" in self.page.url or "/result" in self.page.url
+        if not changed and before_url is not None:
+            current_url = str(getattr(self.page, "url", "") or "")
+            changed = (
+                current_url != str(before_url)
+                and ("/correction" in current_url or "/result" in current_url)
+            )
         return changed
+
+    async def _advance_special_slide(self, part_id, labels, step, allow_links=False):
+        """Click an intro/correction next control, retry once, then report failure."""
+        for _attempt in range(2):
+            clicked = await self.real_click_button_or_link(
+                labels, allow_links=allow_links
+            )
+            if clicked and await self.wait_for_slide_change(part_id, timeout=6.0):
+                return True
+        await self._page_changed_failure(step, labels)
+        return False
 
     async def _page_changed_failure(self, step="control", labels=(), tried=None):
         """Save a screenshot/report and stop the batch without crashing."""
@@ -2319,7 +2341,10 @@ class BotController:
             and not await self.has_answer_controls()
         )
         if not already_validated_page and await self.answer_is_registered() is False:
-            await self._stop_missing_answer(q_num)
+            if getattr(self, "stop_on_missing_answer", True):
+                await self._stop_missing_answer(q_num)
+            else:
+                self.log("[ANSWER] " + i18n.t("engine.answer_not_registered"))
             return False
         for attempt in range(1, VALIDATION_MAX_ATTEMPTS + 1):
             # A correction URL already shows the result of the last validation,
@@ -2331,7 +2356,9 @@ class BotController:
                 and not await self.has_answer_controls()
             )
             last_already_validated = already_validated
+            before_validation_url = str(getattr(self.page, "url", "") or "")
             clicked = await self.click_validation_control()
+            validation_before_url = self._validation_before_url or before_validation_url
             last_clicked = clicked
             if clicked is None and self._validation_click_failed:
                 # The button was found and clicked twice, and the page did not
@@ -2347,6 +2374,7 @@ class BotController:
                 await self._record_score(q_num)
 
             next_clicked = None
+            before_next_url = str(getattr(self.page, "url", "") or "")
             if validation_clicked or already_validated:
                 next_clicked = await self.real_click_button_or_link(
                     NEXT_BUTTON_LABELS, allow_links=True
@@ -2359,7 +2387,9 @@ class BotController:
                     self.log(
                         f"[VALIDATE] Clicked '{next_clicked}' on a correction page."
                     )
-                if await self._slide_advanced(part_id, q_num, timeout=7.0):
+                if await self._slide_advanced(
+                    part_id, q_num, timeout=7.0, before_url=before_next_url
+                ):
                     self.log("[VALIDATE] Slide advanced.")
                     self._mark_validated(q_num)
                     await self._record_score(q_num)
@@ -2373,7 +2403,9 @@ class BotController:
             elif clicked:
                 # Validation can be slow: give the correction or the next step
                 # time to appear before clicking the same control again.
-                if await self._slide_advanced(part_id, q_num, timeout=3.0):
+                if await self._slide_advanced(
+                    part_id, q_num, timeout=3.0, before_url=validation_before_url
+                ):
                     self.log("[VALIDATE] Validation advanced the slide.")
                     self._mark_validated(q_num)
                     await self._record_score(q_num)
@@ -2436,8 +2468,15 @@ class BotController:
 
     @staticmethod
     def is_right_flag(a):
-        val = a.get("is_right_answer")
-        return val is True or val == 1 or str(val).lower() == "true"
+        if not isinstance(a, dict):
+            return False
+        for key in ("is_right_answer", "is_correct", "correct"):
+            if key not in a:
+                continue
+            val = a.get(key)
+            if val is True or val == 1 or str(val).strip().lower() in ("true", "1", "yes"):
+                return True
+        return False
 
     @staticmethod
     def extract_image_slug(ans_dict):
@@ -2865,6 +2904,19 @@ class BotController:
         await self.dismiss_cookie_popup()
         self._answer_registered = False
         q_type = (q.get("exam_question_type_code") or "").upper()
+        raw_answers = q.get("exam_answers", [])
+        if (
+            not sabotage
+            and isinstance(raw_answers, list)
+            and raw_answers
+            and not any(self.is_right_flag(item) for item in raw_answers)
+        ):
+            self.log(
+                "   [ANSWER] No correct answer is marked on this question; "
+                "pausing instead of guessing."
+            )
+            self.running = False
+            return False
         total_options = len(q.get("exam_answers", []))
         ans_objects = self.extract_answer_objects(q, sabotage=sabotage)
         mode_tag = "SABOTAGE (Intentional Error)" if sabotage else "ACCURATE"
@@ -3482,27 +3534,17 @@ class BotController:
                         ("/correction" in self.current_url or "/correction" in self.page.url)
                         and not await self.has_answer_controls()
                     ):
-                        clicked = await self.real_click_button_or_link(
-                            NEXT_BUTTON_LABELS, allow_links=True
+                        await self._advance_special_slide(
+                            part_id, NEXT_BUTTON_LABELS, "next", allow_links=True
                         )
-                        if clicked:
-                            await self.wait_for_slide_change(part_id, timeout=6.0)
-                        else:
-                            await self._page_changed_failure(
-                                "next", NEXT_BUTTON_LABELS
-                            )
                         continue
 
                     if not is_scorable and len(questions) == 0:
                         self.log(f"[INTRO SLIDE] Advancing past intro ({part_id})...")
                         intro_labels = ["Suivant", "Passage", "Continuer", "Commencer", "Démarrer"]
-                        clicked = await self.real_click_button_or_link(intro_labels)
-                        if clicked:
-                            await self.wait_for_slide_change(part_id, timeout=6.0)
-                        else:
-                            await self._page_changed_failure(
-                                "intro_next", intro_labels
-                            )
+                        await self._advance_special_slide(
+                            part_id, intro_labels, "intro_next"
+                        )
                         continue
 
                     if len(questions) > 0:
@@ -3609,7 +3651,10 @@ class BotController:
                             if not all_handled:
                                 self.log(i18n.t("engine.validation_partial"))
                             if not all_handled or await self.answer_is_registered() is False:
-                                await self._stop_missing_answer(q_num)
+                                if getattr(self, "stop_on_missing_answer", True):
+                                    await self._stop_missing_answer(q_num)
+                                else:
+                                    self.log("[ANSWER] " + i18n.t("engine.answer_not_registered"))
                                 break
                             self._emit_progress("running", total_q=total_q)
                             if not await self.validate_and_advance(part_id, q_num):

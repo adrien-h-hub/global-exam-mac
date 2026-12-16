@@ -61,11 +61,48 @@ def test_record_entry_accepts_a_minimal_new_entry(tmp_path):
     assert entry["minutes"] == 3
 
 
-def test_record_entry_skips_a_resumed_batch(tmp_path):
+def test_record_entry_replaces_a_same_batch_with_a_newer_or_completed_row(tmp_path):
     path = tmp_path / "history.jsonl"
-    assert history.record_entry(str(path), make_entry()) is True
-    assert history.record_entry(str(path), make_entry(finished_at="2026-12-15T11:00:00Z")) is False
-    assert len(history.load_entries(str(path))) == 1
+    assert history.record_entry(
+        str(path),
+        make_entry(status="stopped", finished_at="2026-12-15T10:00:00Z", answers=10),
+    ) is True
+    assert history.record_entry(
+        str(path),
+        make_entry(status="stopped", finished_at="2026-12-15T10:30:00Z", answers=20),
+    ) is True
+    assert history.record_entry(
+        str(path),
+        make_entry(status="completed", finished_at="2026-12-15T11:00:00Z", answers=40),
+    ) is True
+    entries = history.load_entries(str(path))
+    assert len(entries) == 1
+    assert entries[0]["status"] == "completed"
+    assert entries[0]["answers"] == 40
+    assert entries[0]["finished_at"] == "2026-12-15T11:00:00Z"
+    # An older stopped row for the same batch does not replace a completed row.
+    assert history.record_entry(
+        str(path),
+        make_entry(status="stopped", finished_at="2026-12-15T09:00:00Z", answers=1),
+    ) is False
+    assert history.load_entries(str(path))[0]["status"] == "completed"
+
+
+def test_record_entry_stop_resume_complete_keeps_the_completed_row(tmp_path):
+    path = tmp_path / "history.jsonl"
+    assert history.record_entry(
+        str(path),
+        make_entry(status="stopped", finished_at="2026-12-15T10:00:00Z", completed=2, answers=8),
+    )
+    assert history.record_entry(
+        str(path),
+        make_entry(status="completed", finished_at="2026-12-15T11:00:00Z", completed=5, answers=40),
+    )
+    entries = history.load_entries(str(path))
+    assert len(entries) == 1
+    assert entries[0]["status"] == "completed"
+    assert entries[0]["completed"] == 5
+    assert entries[0]["answers"] == 40
 
 
 def test_record_entry_caps_lines_and_drops_old_entries(tmp_path, monkeypatch):

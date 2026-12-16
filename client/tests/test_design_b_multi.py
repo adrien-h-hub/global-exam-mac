@@ -285,7 +285,8 @@ def test_dashboard_uses_grid_widths_and_rail_icons(monkeypatch, tmp_path):
     assert dashboard.nav_buttons["history"].kwargs["text"] == "◷"
     assert dashboard.nav_buttons["multi"].kwargs["text"] == "⧉"
     assert dashboard.nav_buttons["update"].kwargs["text"] == "↻"
-    assert dashboard.owner_btn is None
+    assert dashboard.owner_btn is not None
+    assert dashboard.owner_btn.winfo_manager() == ""
     assert dashboard.questions_frame.kwargs["width"] == 600
     assert dashboard.questions_frame.kwargs["corner_radius"] == 14
     assert dashboard.etat_card.kwargs["width"] == 340

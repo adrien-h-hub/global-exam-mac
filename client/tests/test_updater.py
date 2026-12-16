@@ -677,6 +677,23 @@ def test_windows_helper_script_waits_and_keeps_a_rollback_copy(tmp_path):
     assert "Start-Process" not in headless
 
 
+def test_windows_helper_waits_without_a_parent_timeout():
+    script = launcher.build_windows_helper_script(
+        r"C:\tmp\Global Exam Bot.exe",
+        r"C:\Apps\Global Exam Bot.exe",
+        4242,
+        result_path=r"C:\tmp\result.json",
+    )
+    assert "AddSeconds(180)" not in script
+    assert "parentDeadline" not in script
+    assert "the app did not close" not in script
+    assert (
+        "while (Get-Process -Id 4242 -ErrorAction SilentlyContinue) "
+        "{ Start-Sleep -Milliseconds 250 }" in script
+    )
+    assert script.index("Get-Process -Id 4242") < script.index("Copy-Item")
+
+
 def test_windows_rollback_waits_for_the_file_lock_and_retries():
     script = launcher.build_windows_rollback_script(
         r"C:\Apps\OrbitAutoPilot.exe.previous", r"C:\Apps\OrbitAutoPilot.exe", 7

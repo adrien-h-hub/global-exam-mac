@@ -7,7 +7,10 @@ activity log.
 """
 
 import asyncio
+import hashlib
+import hmac
 import json
+import math
 import os
 import tempfile
 import threading
@@ -17,6 +20,7 @@ from urllib.parse import urlparse
 from . import auth, config, plans
 
 OFFLINE_GRACE_SECONDS = 12 * 60 * 60
+OFFLINE_FUTURE_SKEW_SECONDS = 60.0
 PREFLIGHT_IDS = ("licence", "browser", "globalexam")
 STATUSES = ("ok", "warn", "fail", "unknown")
 
@@ -140,25 +144,107 @@ def _cache_path(cache_path=None):
     return config.LICENCE_CACHE_PATH if cache_path is None else cache_path
 
 
-def load_licence_cache(path=None):
+def _reject_json_constant(value):
+    raise ValueError("non-finite JSON number: " + str(value))
+
+
+def _licence_fingerprint(licence_key):
+    text = str(licence_key or "").strip()
+    if not text:
+        return ""
+    return hashlib.sha256(("orbit-licence-key:" + text).encode("utf-8")).hexdigest()
+
+
+def _validate_cached_licence(licence, licence_key):
+    """Validate and sanitise a cached licence payload, or return ``None``."""
+    if not isinstance(licence, dict) or not str(licence_key or "").strip():
+        return None
+    stored_key = licence.get("license_key")
+    if stored_key is not None:
+        if not isinstance(stored_key, str) or stored_key.strip() != str(licence_key).strip():
+            return None
+    status = licence.get("status")
+    if not isinstance(status, str) or status.strip().lower() != "active":
+        return None
+    if licence.get("banned") is True:
+        return None
+    plan = plans.normalise_plan(licence.get("plan"))
+    if plan is None:
+        return None
+    if plans.parse_date(licence.get("start_date")) is None:
+        return None
+    end_raw = licence.get("end_date") or licence.get("expires_at")
+    if plans.parse_date(end_raw) is None:
+        return None
+    clean = {}
+    text_fields = (
+        "license_key",
+        "status",
+        "plan",
+        "start_date",
+        "end_date",
+        "expires_at",
+        "ge_email",
+        "app_username",
+        "hwid",
+        "renew_url",
+        "renew_message",
+    )
+    for field in text_fields:
+        value = licence.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, str) or len(value) > 2000:
+            return None
+        clean[field] = value.strip()
+    for field in ("is_owner", "banned"):
+        value = licence.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, bool):
+            return None
+        clean[field] = value
+    if "days_left" in licence and licence.get("days_left") is not None:
+        value = licence.get("days_left")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        if not math.isfinite(float(value)) or float(value) < 0:
+            return None
+        clean["days_left"] = value
+    # Re-check the sanitised payload with the central licence rule.
+    if plans.licence_status(clean) != "active":
+        return None
+    return clean
+
+
+def load_licence_cache(path=None, licence_key=None):
     """Read the last good licence result, or ``None`` when absent/invalid."""
+    expected_key = str(licence_key or "").strip()
+    if not expected_key:
+        return None
     try:
         with open(_cache_path(path), "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
+            data = json.load(handle, parse_constant=_reject_json_constant)
+    except (OSError, ValueError, TypeError, OverflowError):
         return None
     if not isinstance(data, dict):
         return None
-    licence = data.get("licence")
-    if not isinstance(licence, dict):
+    stored_hash = data.get("licence_key_hash")
+    expected_hash = _licence_fingerprint(expected_key)
+    if not isinstance(stored_hash, str) or not stored_hash:
+        return None
+    if not hmac.compare_digest(stored_hash, expected_hash):
+        return None
+    licence = _validate_cached_licence(data.get("licence"), expected_key)
+    if licence is None:
         return None
     try:
         checked_at = float(data.get("checked_at"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    if checked_at <= 0:
+    if not math.isfinite(checked_at) or checked_at <= 0:
         return None
-    return {"checked_at": checked_at, "licence": dict(licence)}
+    return {"checked_at": checked_at, "licence": licence}
 
 
 def clear_licence_cache(path=None):
@@ -170,16 +256,28 @@ def clear_licence_cache(path=None):
     return True
 
 
-def save_licence_cache(licence, checked_at=None, path=None):
+def save_licence_cache(licence, checked_at=None, path=None, licence_key=""):
     """Cache only a valid licence result; blocked and expired are never saved."""
     data = dict(licence) if isinstance(licence, dict) else {}
-    if plans.licence_status(data) != "active":
+    key = str(licence_key or data.get("license_key") or "").strip()
+    clean = _validate_cached_licence(data, key)
+    if clean is None:
         clear_licence_cache(path)
         return False
-    stamp = time.time() if checked_at is None else float(checked_at)
+    try:
+        stamp = time.time() if checked_at is None else float(checked_at)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not math.isfinite(stamp) or stamp <= 0:
+        return False
     return _atomic_write_json(
         _cache_path(path),
-        {"checked_at": stamp, "licence": data},
+        {
+            "format": 2,
+            "checked_at": stamp,
+            "licence_key_hash": _licence_fingerprint(key),
+            "licence": clean,
+        },
     )
 
 
@@ -187,10 +285,15 @@ def offline_grace(checked_at, now=None):
     """Age and remaining time of a saved licence check for the 12-hour grace."""
     try:
         checked = float(checked_at)
-    except (TypeError, ValueError):
+        current = time.time() if now is None else float(now)
+    except (TypeError, ValueError, OverflowError):
         return {"allowed": False, "age_seconds": None, "remaining_seconds": 0.0}
-    current = time.time() if now is None else float(now)
-    age = max(0.0, current - checked)
+    if not math.isfinite(checked) or not math.isfinite(current) or checked <= 0:
+        return {"allowed": False, "age_seconds": None, "remaining_seconds": 0.0}
+    delta = current - checked
+    if delta < -OFFLINE_FUTURE_SKEW_SECONDS:
+        return {"allowed": False, "age_seconds": 0.0, "remaining_seconds": 0.0}
+    age = max(0.0, delta)
     remaining = max(0.0, OFFLINE_GRACE_SECONDS - age)
     return {
         "allowed": age <= OFFLINE_GRACE_SECONDS,
@@ -199,9 +302,11 @@ def offline_grace(checked_at, now=None):
     }
 
 
-def _offline_licence(cache_path, now, detail=""):
-    cached = load_licence_cache(cache_path)
+def _offline_licence(cache_path, now, detail="", licence_key=""):
+    cached = load_licence_cache(cache_path, licence_key=licence_key)
     if cached is None:
+        if os.path.exists(_cache_path(cache_path)):
+            clear_licence_cache(cache_path)
         return _check("licence", "fail", "offline_no_cache", detail or "unreachable")
     licence = cached["licence"]
     local_status = plans.licence_status(licence)
@@ -267,7 +372,9 @@ def check_licence(
         )
         status, license_data = result if isinstance(result, tuple) else (result, None)
     except Exception as exc:
-        return _offline_licence(path, current, _first_line(exc))
+        return _offline_licence(
+            path, current, _first_line(exc), licence_key=license_key
+        )
 
     status = str(status or "").strip().lower()
     data = dict(license_data) if isinstance(license_data, dict) else {}
@@ -278,7 +385,9 @@ def check_licence(
             return _check(
                 "licence", "fail", local_status, "server payload", offline=False
             )
-        save_licence_cache(data, checked_at=current, path=path)
+        save_licence_cache(
+            data, checked_at=current, path=path, licence_key=license_key
+        )
         return _check("licence", "ok", "valid", offline=False, licence=data)
     if status in (
         "blocked",
@@ -293,7 +402,12 @@ def check_licence(
         return _check(
             "licence", "fail", status, str(data.get("error") or status), offline=False
         )
-    return _offline_licence(path, current, str(data.get("error") or "unavailable"))
+    return _offline_licence(
+        path,
+        current,
+        str(data.get("error") or "unavailable"),
+        licence_key=license_key,
+    )
 
 
 async def _launch_probe_async(installed, chromium_ready, timeout):

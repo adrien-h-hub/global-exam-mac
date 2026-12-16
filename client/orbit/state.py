@@ -6,6 +6,7 @@ they are corrupt. Nothing here imports Tk, so the behaviour is testable.
 """
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -25,6 +26,7 @@ SETTINGS_DEFAULTS = {
     "channel": "stable",
     "notifications": True,
     "reduce_motion": False,
+    "stop_on_missing_answer": True,
     # 24-7 mode: start at login, restart after a crash and resume the batch.
     "auto_start": False,
     "onboarded": False,
@@ -46,7 +48,14 @@ SETTINGS_LIMITS = {
 }
 QUESTION_CHOICES = {"short": 10, "normal": 20, "all": 0}
 DEFAULT_QUESTIONS = 20
-BOOL_SETTINGS = ("auto_chain", "notifications", "reduce_motion", "auto_start", "onboarded")
+BOOL_SETTINGS = (
+    "auto_chain",
+    "notifications",
+    "reduce_motion",
+    "stop_on_missing_answer",
+    "auto_start",
+    "onboarded",
+)
 TEXT_SETTINGS = ("update_url",)
 CHOICES = {
     "rhythm": ("fast", "normal", "prudent"),
@@ -77,10 +86,23 @@ DEFAULT_BATCH = {
 }
 
 
+def _finite_float(value, default=None):
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return number
+
+
 def _clamp_int(value, default, low, high):
     try:
-        number = int(round(float(value)))
-    except (TypeError, ValueError):
+        number = _finite_float(value)
+        if number is None:
+            number = default
+        number = int(round(number))
+    except (TypeError, ValueError, OverflowError):
         number = default
     return max(low, min(high, number))
 
@@ -108,10 +130,11 @@ def normalise_settings(raw):
             text = str(value or "").strip()
             result[key] = text if _UPDATE_VERSION_RE.match(text) else ""
         elif key == "update_snooze_until":
-            try:
-                stamp = int(float(value or 0))
-            except (TypeError, ValueError):
+            number = _finite_float(value or 0)
+            if number is None or number <= 0:
                 stamp = 0
+            else:
+                stamp = int(min(number, 10**11))
             result[key] = max(0, min(stamp, 10**11))
         else:
             low, high = SETTINGS_LIMITS[key]
@@ -155,9 +178,16 @@ def update_prompt_decision(remote_version, local_version, settings, now=None):
 def snooze_update_settings(settings, version, now=None, hours=24):
     """Return settings that hide this version's popup for 24 hours by default."""
     values = normalise_settings(settings)
-    current = float(now if now is not None else __import__("time").time())
+    current = _finite_float(
+        now if now is not None else __import__("time").time()
+    )
+    if current is None or current < 0:
+        return values
+    span = _finite_float(hours, 24.0)
     values["update_snooze_version"] = str(version or "").strip()
-    values["update_snooze_until"] = int(current + float(hours) * 3600)
+    values["update_snooze_until"] = int(
+        max(0.0, min(current + max(0.0, span) * 3600, 1e11))
+    )
     return normalise_settings(values)
 
 
@@ -199,7 +229,7 @@ def _atomic_write(path, payload):
         )
         try:
             with handle:
-                json.dump(payload, handle, indent=2, sort_keys=True)
+                json.dump(payload, handle, indent=2, sort_keys=True, allow_nan=False)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.chmod(handle.name, 0o600)
@@ -215,12 +245,16 @@ def _atomic_write(path, payload):
     return True
 
 
+def _reject_json_constant(value):
+    raise ValueError("non-finite JSON number: " + str(value))
+
+
 def load_settings(path):
     """Load settings; a missing or broken file gives the defaults."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
+            raw = json.load(handle, parse_constant=_reject_json_constant)
+    except (OSError, ValueError, TypeError, OverflowError):
         return dict(SETTINGS_DEFAULTS)
     if isinstance(raw, dict) and "settings" in raw:
         raw = raw["settings"]
@@ -260,15 +294,15 @@ def load_batch(path):
     """Return a resumable batch, including its last page and slide."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
+            raw = json.load(handle, parse_constant=_reject_json_constant)
+    except (OSError, ValueError, TypeError, OverflowError):
         return None
     if not isinstance(raw, dict):
         return None
     try:
         target = int(raw.get("target"))
         completed = int(raw.get("completed"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if target < 1 or completed < 0 or completed >= target:
         return None
@@ -294,7 +328,7 @@ def save_batch(
     try:
         target = int(target)
         completed = int(completed)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     if target < 1 or completed < 0 or completed >= target:
         return False
@@ -328,7 +362,7 @@ def clear_batch(path):
 def _int_value(value, default=0):
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -477,6 +511,8 @@ def resolve_next_step(
             category = "selector"
         elif paused_reason == "login":
             category = "login"
+        elif paused_reason == "answer":
+            category = "answer"
         elif paused_reason:
             category = "validation"
         else:
@@ -500,7 +536,9 @@ def resolve_next_step(
             "tone": "danger",
             "title_key": "next.title.error",
             "body_key": "next.error." + category,
-            "body_params": {"slide": slide} if category == "validation" else {},
+            "body_params": {"slide": slide}
+            if category in ("validation", "answer")
+            else {},
             "primary_action": "retry",
             "primary_key": retry_key,
             "actions": actions,
@@ -516,10 +554,7 @@ def resolve_next_step(
         left = saved_target - saved_completed
         minute_count = max(0, _int_value(minutes, 15))
         question_count = max(0, _int_value(questions, 0))
-        try:
-            pause_value = max(0.0, float(pause_seconds or 0.0))
-        except (TypeError, ValueError):
-            pause_value = 0.0
+        pause_value = max(0.0, _finite_float(pause_seconds or 0.0, 0.0))
         extra_pause = pause_value * question_count
         suffix = "one" if left == 1 else "many"
         body_key = (
@@ -549,10 +584,7 @@ def resolve_next_step(
     activity_count = max(1, _int_value(activities, 5))
     minute_count = max(1, _int_value(minutes, 15))
     question_count = max(0, _int_value(questions, 0))
-    try:
-        pause_value = max(0.0, float(pause_seconds or 0.0))
-    except (TypeError, ValueError):
-        pause_value = 0.0
+    pause_value = max(0.0, _finite_float(pause_seconds or 0.0, 0.0))
     extra_pause = pause_value * question_count
     label = str(preset_label or preset or "custom").strip()
     if not label:

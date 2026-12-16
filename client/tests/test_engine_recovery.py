@@ -921,6 +921,152 @@ def test_validate_and_advance_advances_a_correction_page_without_valider():
     assert controller.resume_question == 4
 
 
+def test_slide_advanced_rejects_a_preexisting_correction_url():
+    controller = make_controller()
+    url = "https://app.global-exam.com/activity/7/content/9/correction"
+    controller.page = SimpleNamespace(url=url)
+
+    async def no_change(part_id, timeout=6.5, old_question=None):
+        return False
+
+    controller.wait_for_slide_change = no_change
+    assert asyncio.run(
+        controller._slide_advanced(42, 3, timeout=1.0, before_url=url)
+    ) is False
+
+
+async def _no_change(part_id, timeout=6.5, old_question=None):
+    return False
+
+
+def test_slide_advanced_accepts_a_new_correction_url():
+    controller = make_controller()
+    controller.page = SimpleNamespace(
+        url="https://app.global-exam.com/activity/7/content/9/correction"
+    )
+    controller.wait_for_slide_change = _no_change
+    assert asyncio.run(
+        controller._slide_advanced(
+            42,
+            3,
+            timeout=1.0,
+            before_url="https://app.global-exam.com/activity/7/content/9",
+        )
+    ) is True
+
+
+def test_a_preexisting_correction_url_alone_does_not_mark_a_slide_done():
+    controller = make_controller()
+    url = "https://app.global-exam.com/activity/7/content/9/correction"
+    controller.page = SimpleNamespace(url=url)
+    persisted = []
+
+    async def no_validation():
+        return None
+
+    async def fake_next(labels, allow_links=False):
+        return "Suivant"
+
+    async def fake_sleep(delay):
+        pass
+
+    controller.click_validation_control = no_validation
+    controller.real_click_button_or_link = fake_next
+    controller.wait_for_slide_change = _no_change
+    controller._sleep = fake_sleep
+    controller._persist_position = lambda: persisted.append(True)
+
+    assert asyncio.run(controller.validate_and_advance(42, 3)) is False
+    assert persisted == []
+
+
+def test_advance_special_slide_retries_once_then_succeeds():
+    controller = make_controller()
+    clicks = []
+    waits = iter([False, True])
+
+    async def fake_click(labels, allow_links=False):
+        clicks.append((tuple(labels), allow_links))
+        return "Suivant"
+
+    async def fake_wait(part_id, timeout=6.0, old_question=None):
+        return next(waits)
+
+    async def should_not_fail(*args, **kwargs):
+        raise AssertionError("failure must not run after a successful retry")
+
+    controller.real_click_button_or_link = fake_click
+    controller.wait_for_slide_change = fake_wait
+    controller._page_changed_failure = should_not_fail
+
+    assert asyncio.run(
+        controller._advance_special_slide(
+            42, ["Suivant", "Continuer"], "intro_next"
+        )
+    ) is True
+    assert len(clicks) == 2
+    assert clicks[0] == (("Suivant", "Continuer"), False)
+
+
+def test_advance_special_slide_fails_after_two_tries():
+    controller = make_controller()
+    clicks = []
+    failures = []
+
+    async def fake_click(labels, allow_links=False):
+        clicks.append(labels)
+        return "Suivant"
+
+    async def fake_wait(part_id, timeout=6.0, old_question=None):
+        return False
+
+    async def fake_failure(step="control", labels=(), tried=None):
+        failures.append((step, labels))
+
+    controller.real_click_button_or_link = fake_click
+    controller.wait_for_slide_change = fake_wait
+    controller._page_changed_failure = fake_failure
+
+    assert asyncio.run(
+        controller._advance_special_slide(42, engine.NEXT_BUTTON_LABELS, "next", allow_links=True)
+    ) is False
+    assert len(clicks) == 2
+    assert failures == [("next", engine.NEXT_BUTTON_LABELS)]
+
+
+def test_is_right_flag_accepts_all_known_right_markers():
+    assert engine.BotController.is_right_flag({"is_right_answer": True}) is True
+    assert engine.BotController.is_right_flag({"is_correct": True}) is True
+    assert engine.BotController.is_right_flag({"correct": "true"}) is True
+    assert engine.BotController.is_right_flag({"correct": 1}) is True
+    assert engine.BotController.is_right_flag({"is_correct": False}) is False
+    assert engine.BotController.is_right_flag({}) is False
+
+
+def test_an_unmarked_question_pauses_instead_of_clicking_every_option():
+    logs = []
+    controller = make_controller(logs=logs)
+    clicks = []
+
+    async def fake_click(text):
+        clicks.append(text)
+        return True
+
+    controller.real_click_word_on_screen = fake_click
+    question = {
+        "exam_question_type_code": "SINGLE_CHOICE",
+        "exam_answers": [
+            {"id": 1, "name": "A"},
+            {"id": 2, "name": "B"},
+        ],
+    }
+
+    assert asyncio.run(controller.solve_question(question)) is False
+    assert clicks == []
+    assert controller._answer_registered is False
+    assert any("No correct answer is marked" in line for line in logs)
+
+
 def test_visible_button_texts_shortens_and_deduplicates():
     controller = make_controller()
 

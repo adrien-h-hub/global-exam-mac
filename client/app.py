@@ -360,25 +360,77 @@ def _prepare_ctk_trackers(root):
                 pass
 
 
-def schedule_ui(widget, callback, *args):
-    """Run callback on the Tk thread, tolerating a window that is already gone.
+_UI_QUEUE = queue.Queue()
+_UI_PUMP_ROOT = None
+_UI_PUMP_ACTIVE = False
 
-    The browser engine and the heartbeat run in daemon threads and keep notifying
-    the UI while the window closes, which raised TclError / "main thread is not in
-    main loop" tracebacks on macOS.
+
+def _drain_ui_queue():
+    """Run queued UI callbacks on the one Tk thread loop."""
+    global _UI_PUMP_ACTIVE
+    root = _UI_PUMP_ROOT
+    if root is None or getattr(root, "_closed", False):
+        _UI_PUMP_ACTIVE = False
+        return
+    while True:
+        try:
+            widget, callback, args = _UI_QUEUE.get_nowait()
+        except queue.Empty:
+            break
+        if getattr(widget, "_closed", False):
+            continue
+        try:
+            callback(*args)
+        except Exception:
+            continue
+    if root is not _UI_PUMP_ROOT or getattr(root, "_closed", False):
+        _UI_PUMP_ACTIVE = False
+        return
+    try:
+        root.after(50, _drain_ui_queue)
+    except (tk.TclError, RuntimeError):
+        _UI_PUMP_ACTIVE = False
+
+
+def start_ui_pump(root):
+    """Start the single main-thread queue drain for a Tk window."""
+    global _UI_PUMP_ROOT, _UI_PUMP_ACTIVE
+    if root is None or getattr(root, "_closed", False):
+        return
+    if _UI_PUMP_ACTIVE and _UI_PUMP_ROOT is root:
+        return
+    _UI_PUMP_ROOT = root
+    _UI_PUMP_ACTIVE = True
+    try:
+        root.after(50, _drain_ui_queue)
+    except (tk.TclError, RuntimeError):
+        _UI_PUMP_ACTIVE = False
+
+
+def schedule_ui(widget, callback, *args):
+    """Queue a callback for the single main-thread Tk pump.
+
+    Worker threads never call widget.after() themselves. The queue is drained
+    every 50 ms by one main-thread loop, and closed windows are skipped.
     """
     if getattr(widget, "_closed", False):
         return
+    _UI_QUEUE.put((widget, callback, args))
 
-    def runner():
-        if getattr(widget, "_closed", False):
-            return
-        callback(*args)
 
-    try:
-        widget.after(0, runner)
-    except (tk.TclError, RuntimeError):
-        pass
+def dashboard_geometry(screen_width, screen_height, saved=None):
+    """Window size and clamped geometry from the shared design constants."""
+    full_size = fit_window_size(
+        design_b.WINDOW_WIDTH, design_b.WINDOW_HEIGHT, screen_width, screen_height
+    )
+    minimum = ui.window_minimums(
+        *full_size,
+        min_width=design_b.WINDOW_MIN_WIDTH,
+        min_height=design_b.WINDOW_MIN_HEIGHT,
+    )
+    remembered = ui.clamp_geometry(saved, screen_width, screen_height, *minimum)
+    normal = remembered or ui.center_geometry(*full_size, screen_width, screen_height)
+    return full_size, minimum, normal
 
 
 def dispatch_virtual_event(root, virtual, focus_getter=None):
@@ -936,6 +988,7 @@ class LoadingWindow(ctk.CTk):
         self.minsize(720, 520)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self._build_ui()
+        start_ui_pump(self)
         apply_scaling(tk, self)
 
     def _build_ui(self):
@@ -1206,6 +1259,7 @@ class LoginWindow(ctk.CTk):
         self.license_data = {}
         self.show_pass = False
         self._closed = False
+        start_ui_pump(self)
         self._verify_inflight = False
         self._approval_inflight = False
         self._renew_url = ""
@@ -1836,6 +1890,7 @@ class AccountRequestWindow(ctk.CTkToplevel):
         self.appearance = appearance
         self.on_sent = on_sent
         self._closed = False
+        start_ui_pump(self)
         self._inflight = False
         self.title(i18n.t("account.window_title"))
         screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
@@ -1898,9 +1953,9 @@ class AccountRequestWindow(ctk.CTkToplevel):
                 "corner_radius": ui.INPUT_RADIUS,
                 "border_width": 1,
                 "border_color": style["line"],
-                "fg_color": style["rail"],
+                "fg_color": style["surface"],
                 "text_color": style["text"],
-                "placeholder_text_color": style["faint"],
+                "placeholder_text_color": style["muted"],
                 "font": _font("body", 11),
             }
 
@@ -2225,32 +2280,31 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.bot.authorized_email = authorized_email
         self.bot.set_rhythm(self.rhythm_name)
+        self.bot.stop_on_missing_answer = bool(
+            self.settings.get("stop_on_missing_answer", True)
+        )
         if self.license_data:
             try:
-                preflight.save_licence_cache(self.license_data)
+                preflight.save_licence_cache(
+                    self.license_data, licence_key=self.license_key
+                )
             except Exception:
                 pass
 
         self._closed = False
+        start_ui_pump(self)
         self.appearance = ui.resolve_appearance(
             self.settings.get("appearance", "system"), is_mac=IS_MAC
         )
         _refresh_font_family(self)
         screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
-        self._full_size = fit_window_size(920, 900, screen_width, screen_height)
-        minimum = ui.window_minimums(*self._full_size, min_width=780, min_height=700)
-        self._minimum_size = minimum
+        saved_geometry = ui.load_window_geometry(config.WINDOW_STATE_PATH)
+        self._full_size, self._minimum_size, self._normal_geometry = dashboard_geometry(
+            screen_width, screen_height, saved_geometry
+        )
+        minimum = self._minimum_size
         self.resizable(True, True)
         self.minsize(*minimum)
-        remembered = ui.clamp_geometry(
-            ui.load_window_geometry(config.WINDOW_STATE_PATH),
-            screen_width,
-            screen_height,
-            *minimum,
-        )
-        self._normal_geometry = remembered or ui.center_geometry(
-            *self._full_size, screen_width, screen_height
-        )
         self.geometry(self._normal_geometry)
         # Keep the log readable without pushing the plan card off a 13" screen.
         self._log_box_height = min(150, max(44, self._full_size[1] - 760))
@@ -2337,8 +2391,25 @@ class GlobalExamDashboard(ctk.CTk):
         text = str(getattr(self.bot, "authorized_email", "") or "")
         return text if len(text) <= 34 else text[:33] + "…"
 
+    def _sync_owner_button(self):
+        """Show the owner star only when the signed-in licence is an owner."""
+        button = getattr(self, "owner_btn", None)
+        if button is None:
+            return
+        try:
+            if plans.is_owner(getattr(self, "license_data", {}) or {}):
+                if not button.winfo_manager():
+                    button.pack(pady=(0, design_b.STRIP_GAP))
+            elif button.winfo_manager():
+                button.pack_forget()
+        except (tk.TclError, AttributeError):
+            pass
+
     def _refresh_licence_plan(self):
         """Show the plan name and days left in the licence column."""
+        sync_owner = getattr(self, "_sync_owner_button", None)
+        if callable(sync_owner):
+            sync_owner()
         label = getattr(self, "licence_plan_lbl", None)
         if label is None:
             refresh = getattr(self, "_refresh_renew_banner", None)
@@ -2926,27 +2997,27 @@ class GlobalExamDashboard(ctk.CTk):
 
         self.rail_footer = ctk.CTkFrame(self.rail_frame, fg_color="transparent")
         self.rail_footer.pack(side="bottom", fill="x", pady=(0, design_b.STRIP_PADDING))
-        self.owner_btn = None
-        if plans.is_owner(getattr(self, "license_data", {})):
-            self.owner_btn = ctk.CTkButton(
-                self.rail_footer,
-                text=design_b.RAIL_ICONS["owner"],
-                width=36,
-                height=36,
-                corner_radius=10,
-                fg_color="transparent",
-                hover_color="#1d2c38",
-                text_color=design_b.STRIP_ORANGE,
-                border_width=0,
-                font=_font("body", 17, "bold"),
-                command=lambda: getattr(self, "open_owner_panel")(),
-            )
-            self.owner_btn.pack(pady=(0, design_b.STRIP_GAP))
-            ui.describe_widget(
-                self.owner_btn,
-                self._tr("nav.owner"),
-                self._tr("nav.owner"),
-            )
+        self.owner_btn = ctk.CTkButton(
+            self.rail_footer,
+            text=design_b.RAIL_ICONS["owner"],
+            width=36,
+            height=36,
+            corner_radius=10,
+            fg_color="transparent",
+            hover_color="#1d2c38",
+            text_color=design_b.STRIP_ORANGE,
+            border_width=0,
+            font=_font("body", 17, "bold"),
+            command=lambda: getattr(self, "open_owner_panel")(),
+        )
+        ui.describe_widget(
+            self.owner_btn,
+            self._tr("nav.owner"),
+            self._tr("nav.owner"),
+        )
+        sync_owner = getattr(self, "_sync_owner_button", None)
+        if callable(sync_owner):
+            sync_owner()
 
         # -- main column and shared header ----------------------------------
         self.main_frame = ctk.CTkFrame(self, fg_color=colors["bg"], corner_radius=0)
@@ -3228,6 +3299,11 @@ class GlobalExamDashboard(ctk.CTk):
         self.action_area = ctk.CTkFrame(q_inner, fg_color="transparent")
         self.action_area.pack(fill="x", pady=(6, 0))
         self._build_next_step_card(colors)
+        self.summary_slot = ctk.CTkFrame(q_inner, fg_color="transparent")
+        self.summary_slot.pack(fill="x", pady=(10, 0))
+        summary_builder = getattr(self, "_build_summary_card", None)
+        if callable(summary_builder):
+            summary_builder(colors, self.summary_slot)
 
         # Right column: État and Licence cards, 340 px wide.
         console_side = ctk.CTkFrame(
@@ -3591,6 +3667,30 @@ class GlobalExamDashboard(ctk.CTk):
         auto_body = settings_card("settings.auto_start")
         auto_row = ctk.CTkFrame(auto_body, fg_color="transparent")
         auto_row.pack(fill="x")
+        self._stop_guard_switch = ctk.CTkSwitch(
+            auto_body,
+            text=self._tr("prefs.stop_guard"),
+            font=_font("body", 9),
+            text_color=colors["muted"],
+            fg_color=colors["track"],
+            progress_color=colors["accent"],
+            button_color=colors["text"],
+            button_hover_color=colors["text"],
+            corner_radius=9,
+            border_width=0,
+            command=lambda: self.on_preferences_toggle(),
+        )
+        if self.settings.get("stop_on_missing_answer", True):
+            self._stop_guard_switch.select()
+        else:
+            self._stop_guard_switch.deselect()
+        self._stop_guard_switch.pack(anchor="w", pady=(12, 0))
+        self._appearance_switches.append(self._stop_guard_switch)
+        ui.describe_widget(
+            self._stop_guard_switch,
+            self._tr("prefs.stop_guard"),
+            self._tr("prefs.stop_guard"),
+        )
         self.auto_start_status_lbl = ctk.CTkLabel(
             auto_row,
             text="",
@@ -3908,6 +4008,36 @@ class GlobalExamDashboard(ctk.CTk):
         self.history_page, history_inner = page_inner("history")
         stats_row = ctk.CTkFrame(history_inner, fg_color="transparent")
         stats_row.pack(anchor="w")
+        self._history_account_filter = "all"
+        history_filter_row = ctk.CTkFrame(history_inner, fg_color="transparent")
+        history_filter_row.pack(anchor="w", pady=(10, 0))
+        self.history_filter_buttons = {}
+        for filter_key in history.ACCOUNT_FILTERS:
+            button = self._static(
+                self._button(
+                    history_filter_row,
+                    role="outline",
+                    text="",
+                    width=120,
+                    height=32,
+                    corner_radius=10,
+                    font=_font("body", 9, "bold"),
+                    command=lambda value=filter_key: self._set_history_filter(value),
+                ),
+                "history.filter." + ("all" if filter_key == "all" else "account_" + filter_key),
+            )
+            button.pack(side="left", padx=(0, 8))
+            self.history_filter_buttons[filter_key] = button
+        self.history_account_totals_lbl = ctk.CTkLabel(
+            history_inner,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=660,
+        )
+        self.history_account_totals_lbl.pack(anchor="w", pady=(8, 0))
         stat_specs = (
             ("history.today", "_history_today_value_lbl"),
             ("history.answers", "_history_answers_value_lbl"),
@@ -4552,19 +4682,48 @@ class GlobalExamDashboard(ctk.CTk):
         self._refresh_activity_rows()
 
     # -- history page and real in-window chart --------------------------
+    def _set_history_filter(self, account):
+        """Filter the history page by account (all, account 1 or account 2)."""
+        self._history_account_filter = str(account or "all")
+        self._refresh_history_page()
+
     def _refresh_history_page(self):
         """Update the 200 px stat cards and the 14-day chart card."""
         if getattr(self, "history_page", None) is None:
             return
         loader = getattr(self, "_history_entries", None)
-        entries = (
+        all_entries = (
             loader()
             if callable(loader)
             else history.load_entries(config.HISTORY_PATH)
         )
+        active = getattr(self, "_history_account_filter", "all")
+        entries = history.filter_entries(all_entries, active)
         totals = history.totals(entries)
         series = history.daily_series(entries, design_b.HISTORY_CHART_DAYS)
         self._history_series = series
+        account_totals = history.account_totals(all_entries)
+        totals_label = getattr(self, "history_account_totals_lbl", None)
+        if totals_label is not None:
+            try:
+                totals_label.configure(
+                    text=self._tr(
+                        "history.account_totals",
+                        all_batches=account_totals["all"]["batches"],
+                        all_answers=account_totals["all"]["answers"],
+                        account1_batches=account_totals["1"]["batches"],
+                        account1_answers=account_totals["1"]["answers"],
+                        account2_batches=account_totals["2"]["batches"],
+                        account2_answers=account_totals["2"]["answers"],
+                    )
+                )
+            except (tk.TclError, AttributeError):
+                pass
+        for filter_key, button in (getattr(self, "history_filter_buttons", {}) or {}).items():
+            try:
+                button.configure(state="disabled" if filter_key == active else "normal")
+            except (tk.TclError, AttributeError):
+                pass
         today = totals["today"]
         for attribute, value in (
             ("_history_today_value_lbl", str(today["batches"])),
@@ -5030,12 +5189,24 @@ class GlobalExamDashboard(ctk.CTk):
         multi_mode.set_enabled(True)
         self._configure_multi_account_bot(self.bot, 1, config1)
         launch1 = self._launch_multi_browser(1, config1["browser_candidate"])
-        reset = getattr(self.bot, "reset_for_restart", None)
-        if callable(reset):
-            reset()
-        starter = getattr(self, "_start_background_thread", None)
-        if callable(starter):
-            starter()
+        thread = getattr(self, "_engine_thread", None)
+        thread_alive = bool(thread is not None and thread.is_alive())
+        request_restart = getattr(self.bot, "request_restart", None)
+        if thread_alive:
+            if getattr(self.bot, "engine_alive", False) and callable(request_restart):
+                request_restart()
+            else:
+                # The old loop is still closing; let its own retry start cleanly.
+                starter = getattr(self, "_start_background_thread", None)
+                if callable(starter):
+                    starter()
+        else:
+            reset = getattr(self.bot, "reset_for_restart", None)
+            if callable(reset):
+                reset()
+            starter = getattr(self, "_start_background_thread", None)
+            if callable(starter):
+                starter()
         launch2 = self._launch_multi_browser(2, config2["browser_candidate"])
         self._start_multi_account_two(config2)
         self.append_log(
@@ -5191,8 +5362,15 @@ class GlobalExamDashboard(ctk.CTk):
             if bot is not None:
                 bot.running = False
             self.append_log(f"[ACCOUNT {number}] Engine paused.")
+        elif name == "engine_stopped":
+            if bot is not None:
+                bot.running = False
+            self.append_log(f"[ACCOUNT {number}] Engine stopped.")
         elif name == "licence_invalid":
             self.append_log(f"[ACCOUNT {number}] Licence invalid.")
+        sync = getattr(self, "_sync_action_buttons", None)
+        if callable(sync):
+            sync()
 
     # -- presets, language and live retranslation -----------------------
     def _preset_menu_values(self):
@@ -7296,7 +7474,13 @@ class GlobalExamDashboard(ctk.CTk):
         auto_start_switch = getattr(self, "_auto_start_switch", None)
         if auto_start_switch is not None:
             self.settings["auto_start"] = bool(auto_start_switch.get())
+        guard_switch = getattr(self, "_stop_guard_switch", None)
+        if guard_switch is not None:
+            self.settings["stop_on_missing_answer"] = bool(guard_switch.get())
         self._save_settings_now()
+        guard_sync = getattr(self, "_sync_answer_guard", None)
+        if callable(guard_sync):
+            guard_sync()
         updater = getattr(self, "_update_auto_start_label", None)
         if callable(updater):
             updater()
@@ -7635,6 +7819,155 @@ class GlobalExamDashboard(ctk.CTk):
             except (tk.TclError, AttributeError, TypeError, ValueError):
                 continue
 
+    def _sync_answer_guard(self):
+        """Copy the Stop, do not skip setting to both engine controllers."""
+        enabled = bool(self.settings.get("stop_on_missing_answer", True))
+        for bot in (getattr(self, "bot", None), getattr(self, "_multi_bot", None)):
+            if bot is not None:
+                try:
+                    bot.stop_on_missing_answer = enabled
+                except Exception:
+                    pass
+
+    def _build_summary_card(self, colors, parent):
+        """Build the hidden post-batch summary card on the Console page."""
+        self.summary_card = ctk.CTkFrame(
+            parent,
+            fg_color=colors["surface"],
+            border_width=1,
+            border_color=colors["line"],
+            corner_radius=12,
+        )
+        inner = ctk.CTkFrame(self.summary_card, fg_color="transparent")
+        inner.pack(fill="x", padx=16, pady=14)
+        self._static(
+            ctk.CTkLabel(
+                inner,
+                text="",
+                text_color=colors["muted"],
+                font=_font("mono", 8, "bold"),
+                anchor="w",
+            ),
+            "summary.kicker",
+        ).pack(anchor="w")
+        self.summary_title_lbl = ctk.CTkLabel(
+            inner,
+            text="",
+            text_color=colors["text"],
+            font=_font("display", 16, "bold"),
+            anchor="w",
+            justify="left",
+        )
+        self.summary_title_lbl.pack(anchor="w", pady=(4, 0))
+        self.summary_stats_lbl = ctk.CTkLabel(
+            inner,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=420,
+        )
+        self.summary_stats_lbl.pack(anchor="w", pady=(4, 0))
+        actions = ctk.CTkFrame(inner, fg_color="transparent")
+        actions.pack(anchor="w", pady=(10, 0))
+        self.summary_history_btn = self._static(
+            self._button(
+                actions,
+                role="outline",
+                text="",
+                width=150,
+                height=34,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: getattr(self, "open_history")(),
+            ),
+            "summary.history",
+        )
+        self.summary_history_btn.pack(side="left", padx=(0, 8))
+        self.summary_again_btn = self._static(
+            self._button(
+                actions,
+                role="primary",
+                text="",
+                width=180,
+                height=34,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: getattr(self, "start_bot")(),
+            ),
+            "summary.again",
+        )
+        self.summary_again_btn.pack(side="left")
+
+    def _show_batch_summary(self, status, payload=None):
+        """Fill and show the post-batch summary card."""
+        payload = payload or {}
+        bot = getattr(self, "bot", None)
+        completed = payload.get("completed", getattr(bot, "completed_activities", 0))
+        target = payload.get("target", getattr(bot, "target_activities", 0))
+        answers = payload.get("answers", getattr(bot, "answers_given", 0))
+        score = payload.get("score")
+        if score is None:
+            score = progress.score_percentage(
+                getattr(bot, "score_correct", 0),
+                getattr(bot, "score_total", 0),
+                getattr(bot, "score_available", False),
+            )
+        duration = payload.get("duration")
+        if duration is None:
+            started = getattr(bot, "_progress_started_at", None)
+            duration = max(0, int(time.monotonic() - started)) if started else 0
+        reason = str(payload.get("reason") or status or "stopped")
+        title_key = (
+            "summary.title.completed" if status == "completed" else "summary.title.stopped"
+        )
+        reason_key = (
+            "summary.reason." + reason
+            if reason in ("completed", "stopped", "answer", "validation", "selector")
+            else "summary.reason.other"
+        )
+        score_text = f"{score}%" if score is not None else "—"
+        self._last_batch_summary = {
+            "status": status,
+            "completed": completed,
+            "target": target,
+            "answers": answers,
+            "score": score,
+            "duration": duration,
+            "reason": reason,
+        }
+        labels = (
+            ("summary_title_lbl", self._tr(title_key)),
+            (
+                "summary_stats_lbl",
+                self._tr(
+                    "summary.stats",
+                    completed=completed,
+                    target=target,
+                    answers=answers,
+                    score=score_text,
+                    duration=ui.format_duration(duration),
+                    reason=self._tr(reason_key),
+                ),
+            ),
+        )
+        for attribute, text in labels:
+            label = getattr(self, attribute, None)
+            if label is None:
+                continue
+            try:
+                label.configure(text=text)
+            except (tk.TclError, AttributeError):
+                pass
+        card = getattr(self, "summary_card", None)
+        if card is not None:
+            try:
+                if not card.winfo_manager():
+                    card.pack(fill="x")
+            except (tk.TclError, AttributeError):
+                pass
+
     def _history_entries(self):
         """Load the JSONL history, migrating the old JSON list once."""
         entries = history.load_entries(config.HISTORY_PATH)
@@ -7655,7 +7988,10 @@ class GlobalExamDashboard(ctk.CTk):
         if self._history_window is None or not self._history_window.winfo_exists():
             return
         loader = getattr(self, "_history_entries", None)
-        entries = loader() if callable(loader) else history.load_entries(config.HISTORY_PATH)
+        all_entries = loader() if callable(loader) else history.load_entries(config.HISTORY_PATH)
+        entries = history.filter_entries(
+            all_entries, getattr(self, "_history_account_filter", "all")
+        )
         totals = history.totals(entries)
         series = history.daily_series(entries, 14)
         self._history_series = series
@@ -7820,6 +8156,10 @@ class GlobalExamDashboard(ctk.CTk):
                         },
                     )
                 self._refresh_next_step()
+                self._sync_action_buttons()
+                show_summary = getattr(self, "_show_batch_summary", None)
+                if callable(show_summary):
+                    show_summary("completed", payload)
                 if self.settings.get("auto_start"):
                     # 24-7 mode: a finished batch is a planned stop, so close
                     # the app and let the supervisor stop retrying.
@@ -7834,6 +8174,8 @@ class GlobalExamDashboard(ctk.CTk):
                     except Exception:
                         pass
             elif name == "engine_stopped":
+                self.bot.running = False
+                self.countdown_active = False
                 try:
                     stored = read_engine_error()
                 except Exception:
@@ -7847,18 +8189,29 @@ class GlobalExamDashboard(ctk.CTk):
                 if callable(setter):
                     setter(progress.STATE_PAUSED)
                 self._refresh_next_step()
+                self._sync_action_buttons()
+                show_summary = getattr(self, "_show_batch_summary", None)
+                if callable(show_summary):
+                    show_summary("stopped", payload)
                 self._start_next_step_setup_check()
             elif name == "engine_paused":
                 # The engine stops its own loop on a stuck slide. Sync the
                 # buttons so START is enabled again and the user can retry.
                 self.bot.running = False
                 self.countdown_active = False
-                if payload.get("reason") == "validation":
+                if payload.get("reason") in ("validation", "answer"):
                     try:
-                        slide = int(getattr(self.bot, "current_question", 0) or 0)
+                        slide = int(
+                            payload.get("slide")
+                            or getattr(self.bot, "current_question", 0)
+                            or 0
+                        )
                     except (TypeError, ValueError):
                         slide = 0
-                    self._paused_error = {"reason": "validation", "slide": slide}
+                    self._paused_error = {
+                        "reason": payload.get("reason"),
+                        "slide": slide,
+                    }
                 elif payload.get("reason") == "selector":
                     self._paused_error = {
                         "reason": "selector",
@@ -9226,7 +9579,14 @@ class GlobalExamDashboard(ctk.CTk):
                     path=applied["staged"],
                 )
             )
-        if self.bot.running or getattr(self, "_start_when_ready", False):
+        multi_busy = bool(
+            getattr(getattr(self, "_multi_bot", None), "running", False)
+        )
+        if (
+            self.bot.running
+            or getattr(self, "_start_when_ready", False)
+            or multi_busy
+        ):
             # Never cut off a batch or a queued start. Close the app as soon as
             # the batch ends, and keep the ready message visible meanwhile.
             self._show_update_progress(
@@ -9244,7 +9604,14 @@ class GlobalExamDashboard(ctk.CTk):
         self._update_restart_job = None
         if self._closed or not self._update_restart_pending:
             return
-        if self.bot.running or getattr(self, "_start_when_ready", False):
+        multi_busy = bool(
+            getattr(getattr(self, "_multi_bot", None), "running", False)
+        )
+        if (
+            self.bot.running
+            or getattr(self, "_start_when_ready", False)
+            or multi_busy
+        ):
             try:
                 self._update_restart_job = self.after(1000, self._wait_for_update_idle)
             except tk.TclError:
@@ -10167,6 +10534,16 @@ class GlobalExamDashboard(ctk.CTk):
         if self.bot.running or getattr(self, "_preflight_running", False):
             return
         self._clear_engine_failure()
+        guard_sync = getattr(self, "_sync_answer_guard", None)
+        if callable(guard_sync):
+            guard_sync()
+        summary = getattr(self, "summary_card", None)
+        if summary is not None:
+            try:
+                if summary.winfo_manager():
+                    summary.pack_forget()
+            except (tk.TclError, AttributeError):
+                pass
         if not self.bot.browser_ready:
             # START is never a dead end: queue it and let the engine recover.
             self._start_when_ready = True
@@ -11097,7 +11474,8 @@ class GlobalExamDashboard(ctk.CTk):
                             schedule_ui(self, self._refresh_licence_plan)
                         try:
                             preflight.save_licence_cache(
-                                license_data or getattr(self, "license_data", {})
+                                license_data or getattr(self, "license_data", {}),
+                                licence_key=self.license_key,
                             )
                         except Exception:
                             pass
@@ -11768,14 +12146,15 @@ def _run_gui(saved_settings, argv):
                         slide=saved_batch.get("question") or 0,
                     )
                 )
+                resumed_license_data = resumed.get("license_data") or {}
                 dashboard = GlobalExamDashboard(
                     resumed["email"],
                     resumed["supabase"],
                     resumed["username"],
                     resumed["db_connected"],
                     license_key=resumed["license_key"],
+                    license_data=resumed_license_data,
                 )
-                dashboard.license_data = resumed.get("license_data") or {}
                 refresh_plan = getattr(dashboard, "_refresh_licence_plan", None)
                 if callable(refresh_plan):
                     refresh_plan()
@@ -11811,8 +12190,8 @@ def _run_gui(saved_settings, argv):
         login.logged_username,
         login.db_connected,
         license_key=login.licensed_key,
+        license_data=dict(getattr(login, "license_data", {}) or {}),
     )
-    dashboard.license_data = dict(getattr(login, "license_data", {}) or {})
     refresh_plan = getattr(dashboard, "_refresh_licence_plan", None)
     if callable(refresh_plan):
         refresh_plan()

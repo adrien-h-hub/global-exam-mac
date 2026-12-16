@@ -44,6 +44,7 @@ def test_settings_roundtrip_and_owner_permissions(tmp_path):
         "channel": "beta",
         "notifications": False,
         "reduce_motion": True,
+        "stop_on_missing_answer": True,
         "auto_start": True,
         "onboarded": True,
         "update_url": "",
@@ -184,6 +185,50 @@ def test_an_old_settings_file_gets_the_new_defaults(tmp_path):
     assert loaded["reduce_motion"] is False
     assert loaded["auto_start"] is False
     assert loaded["onboarded"] is False
+
+
+def test_non_finite_settings_values_do_not_crash(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(
+        '{"settings": {"activities": Infinity, "minutes": -Infinity, '
+        '"accuracy": NaN, "update_snooze_until": Infinity}}',
+        encoding="utf-8",
+    )
+    loaded = state.load_settings(str(path))
+    assert loaded == state.SETTINGS_DEFAULTS
+    for bad in (float("inf"), float("-inf"), float("nan"), "Infinity", "NaN"):
+        values = state.normalise_settings(
+            {
+                "activities": bad,
+                "minutes": bad,
+                "accuracy": bad,
+                "update_snooze_until": bad,
+            }
+        )
+        assert values["activities"] == state.SETTINGS_DEFAULTS["activities"]
+        assert values["minutes"] == state.SETTINGS_DEFAULTS["minutes"]
+        assert values["accuracy"] == state.SETTINGS_DEFAULTS["accuracy"]
+        assert values["update_snooze_until"] == 0
+    result = state.resolve_next_step(pause_seconds=float("inf"), questions=20)
+    assert isinstance(result["duration_seconds"], int)
+    snoozed = state.snooze_update_settings({}, "9.9.9", now=float("inf"), hours=float("nan"))
+    assert snoozed["update_snooze_until"] == 0
+
+
+def test_non_finite_batch_values_are_rejected(tmp_path):
+    path = tmp_path / "batch.json"
+    for raw in (
+        '{"target": Infinity, "completed": 1, "question": 1}',
+        '{"target": 5, "completed": NaN, "question": 1}',
+        '{"target": 5, "completed": 1, "question": Infinity}',
+        '{"target": 5, "completed": 1, "question": -Infinity}',
+    ):
+        path.write_text(raw, encoding="utf-8")
+        assert state.load_batch(str(path)) is None
+    path.write_text('{"target": 5, "completed": 1, "question": 1e309}', encoding="utf-8")
+    assert state.load_batch(str(path))["question"] == 0
+    assert state.save_batch(str(path), float("inf"), 0) is False
+    assert state.save_batch(str(path), 5, float("nan")) is False
 
 
 def test_batch_remembers_the_exact_slide(tmp_path):

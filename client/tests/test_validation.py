@@ -117,8 +117,14 @@ def test_answer_accepted_reads_the_page_change():
     assert validation.answer_accepted(before, {**before, "question": "2"}) is True
     assert validation.answer_accepted(before, {**before, "url": "v"}) is True
     assert validation.answer_accepted(before, {**before, "part": "43"}) is True
-    assert validation.answer_accepted(before, {**before, "validation": False}) is True
+    assert validation.answer_accepted(before, {**before, "validation": False}) is False
     assert validation.answer_accepted(None, before) is False
+
+
+def test_a_vanished_valider_button_alone_is_not_accepted():
+    before = {"url": "u", "part": "42", "question": "1", "validation": True}
+    after = {**before, "validation": False}
+    assert validation.answer_accepted(before, after) is False
 
 
 def test_describe_reports_the_frame_the_box_and_the_state():

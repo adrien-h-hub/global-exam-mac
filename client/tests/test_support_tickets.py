@@ -430,7 +430,10 @@ def test_support_report_offline_failure_keeps_zip_and_retries_to_ticket_number(
     )
     dashboard._support_ticket_entry.value = "Écran bloqué"
 
+    from client.tests.test_app import _flush_ui_queue
+
     app.GlobalExamDashboard._support_ticket_send(dashboard)
+    _flush_ui_queue()
     assert len(calls) == 1
     assert Path(archive).is_file()
     assert dashboard._support_ticket_sending is False
@@ -445,6 +448,7 @@ def test_support_report_offline_failure_keeps_zip_and_retries_to_ticket_number(
     assert dashboard._support_ticket_send_btn.kwargs["state"] == "normal"
 
     app.GlobalExamDashboard._support_ticket_send(dashboard)
+    _flush_ui_queue()
     assert len(calls) == 2
     client, kwargs = calls[0]
     assert client is dashboard.supabase
@@ -487,6 +491,9 @@ def test_support_report_ticket_rate_limit_shows_reason_and_english_success(
     monkeypatch.setattr(app.support, "create_ticket", fake_create)
     app.GlobalExamDashboard._support_report_ready(dashboard, archive, "report")
     app.GlobalExamDashboard._support_ticket_send(dashboard)
+    from client.tests.test_app import _flush_ui_queue
+
+    _flush_ui_queue()
     assert dashboard._support_ticket_status_lbl.kwargs["text"] == i18n.t(
         "support.ticket.error.rate_limited"
     )
@@ -494,6 +501,7 @@ def test_support_report_ticket_rate_limit_shows_reason_and_english_success(
     assert Path(archive).is_file()
 
     app.GlobalExamDashboard._support_ticket_send(dashboard)
+    _flush_ui_queue()
     expected = "Ticket #1234 created. The owner received it."
     assert i18n.t("support.ticket.created", number=1234) == expected
     assert dashboard._support_ticket_result_lbl.kwargs["text"] == expected

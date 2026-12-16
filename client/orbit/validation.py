@@ -149,7 +149,7 @@ def answer_accepted(before, after):
         return True
     if before.get("part") != after.get("part"):
         return True
-    return bool(before.get("validation")) and not after.get("validation")
+    return False
 
 
 def describe(candidate):

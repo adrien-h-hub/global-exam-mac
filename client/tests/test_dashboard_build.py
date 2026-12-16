@@ -220,6 +220,7 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
     ):
         setattr(dashboard, name, lambda *args, **kwargs: None)
     _bind(dashboard, "_build_next_step_card")
+    _bind(dashboard, "_build_summary_card")
     for name in (
         "on_settings_change",
         "on_preset_change",
@@ -273,7 +274,12 @@ def test_dashboard_builds_all_widgets_without_a_display(monkeypatch):
     for button in dashboard.question_buttons.values():
         assert button.kwargs["width"] == dashboard.QUESTION_BUTTON_WIDTH
     assert dashboard.questions_frame.kwargs["corner_radius"] == app.ui.CARD_RADIUS
-    assert dashboard.owner_btn is None
+    assert dashboard.owner_btn is not None
+    assert dashboard.owner_btn.winfo_manager() == ""
+    assert dashboard.summary_card is not None
+    assert dashboard.summary_card.winfo_manager() == ""
+    assert dashboard._stop_guard_switch is not None
+    assert dashboard.history_filter_buttons.keys() == {"all", "1", "2"}
 
     dashboard.license_data = {"is_owner": True}
     dashboard.open_owner_panel = lambda: None

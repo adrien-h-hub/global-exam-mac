@@ -970,14 +970,9 @@ def build_windows_helper_script(
             "}",
         ]
     lines += [
-        "$parentDeadline = (Get-Date).AddSeconds(180)",
-        f"while ((Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $parentDeadline)) "
+        f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
         "{ Start-Sleep -Milliseconds 250 }",
-        f"if (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) {{",
     ]
-    if result_path:
-        lines.append("  Write-OrbitUpdateResult 'failed' 'the app did not close'")
-    lines += ["  exit 1", "}"]
     lines += [
         f"Wait-OrbitFileUnlocked -Path {target} -Seconds 60",
     ]

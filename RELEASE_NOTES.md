@@ -1,5 +1,55 @@
 # OrbitAutoPilot release notes
 
+## 3.7.5
+
+### Français
+
+Cette version corrige les points remontés par la revue de code de la 3.7.3 et ajoute trois petits outils gratuits.
+
+- **Mise à jour Windows plus fiable.** Le programme d’installation caché n’abandonne plus après 180 s quand un lot tourne encore. Il attend la fermeture réelle de l’application. L’attente couvre aussi le mode multi.
+- **Intégration Windows sans version figée.** Le test de mise à jour réelle Windows choisit tout seul la version actuelle et la version publiée précédente, et se saute proprement s’il n’y a pas de version précédente.
+- **Bouton propriétaire visible tout de suite.** Le bouton étoile est créé pour tout le monde puis affiché dès que la licence propriétaire est connue, y compris après une connexion ou une reprise automatique.
+- **Mode multi sans blocage.** Activer le mode multi redémarre le moteur en place au lieu de réinitialiser un moteur encore actif.
+- **Cache de licence hors ligne protégé.** Le cache est lié à une empreinte de la clé de licence, vérifie tous ses champs et refuse les dates futures, `NaN` et `Infinity`.
+- **Validation plus stricte.** Un bouton Valider disparu ne compte plus comme accepté, et une page de correction ou de résultat déjà ouverte ne compte pas comme un passage. Les pages de correction et d’introduction réessaient une fois avant de s’arrêter.
+- **Bonnes réponses reconnues.** Les options marquées `is_correct` ou `correct` sont acceptées. Si aucune option n’est marquée correcte et que le mode erreur volontaire est désactivé, le bot s’arrête avec un message clair au lieu de cliquer partout.
+- **Boutons Démarrer et Pause synchronisés.** Ils se remettent à jour à la fin d’un lot, à l’arrêt du moteur et dans le mode multi.
+- **Interface sans appels Tk depuis les fils de fond.** Les mises à jour passent par une seule file lue par la boucle principale.
+- **Fenêtre adaptée à la grille.** La taille vient des constantes du design (1120 × 760, minimum 1080 × 620) et une géométrie mémorisée est ramenée dans l’écran.
+- **Historique fidèle.** Une ligne arrêtée est remplacée par la version reprise puis terminée du même lot.
+- **Fichiers de réglages et de lot protégés.** `NaN` et `Infinity` ne bloquent plus le démarrage.
+- **Formulaire de compte lisible.** Le thème clair utilise le fond des champs et la couleur discrète du design.
+- **Garde « Arrêter, ne pas passer ».** Activée par défaut dans **Réglages**, elle refuse Valider et tout bouton suivant sans réponse confirmée, met le lot en pause sur la question avec un message clair et un bouton **Réessayer**.
+- **Résumé de fin de lot.** Une carte montre les activités terminées, les réponses, le score, la durée et la raison de l’arrêt, avec **Voir l’historique** et **Lancer un autre lot**.
+- **Filtre de compte dans l’historique.** En mode multi, l’historique propose **Tous / Compte 1 / Compte 2** et affiche les totaux par compte.
+- **Fichiers de version.** `Global-Exam-Bot-3.7.5-windows-x64.zip` et `Global-Exam-Bot-3.7.5-macOS.dmg` quand elle est publiée.
+
+**Mise à jour depuis la 3.7.4.** Cliquez sur **Mettre à jour maintenant** dans l’onglet **Mise à jour**. Sur Windows, le programme d’installation caché remplace le fichier et redémarre la nouvelle version.
+
+### English
+
+This release fixes the points from the v3.7.3 code review and adds three small free tools.
+
+- **More reliable Windows update.** The hidden installer no longer gives up after 180 s while a batch is still running. It waits until the app really exits. The busy check now includes multi mode.
+- **Windows CI without a fixed version.** The real Windows update check picks the current and previous published versions by itself and skips cleanly when no previous release exists.
+- **Owner button shown on handoff.** The star button is created for everyone and packed as soon as an owner licence is known, including after sign-in and automatic resume.
+- **Multi mode no longer wedges account 1.** Turning it on asks a live engine to restart in place instead of resetting a controller that is still running.
+- **Offline licence cache hardened.** The cache is bound to a hash of the licence key, validates every field and rejects future times, `NaN` and `Infinity`.
+- **Stricter validation.** A vanished Valider button no longer counts as accepted, and an already-open correction or result page does not count as advancing. Correction and intro pages retry once before stopping.
+- **More right-answer fields.** `is_correct` and `correct` are accepted. When no option is marked right and sabotage is off, the bot stops with a clear message instead of clicking every option.
+- **Start and Pause stay in sync.** Buttons refresh at batch completion, engine stop and in multi mode.
+- **No Tk calls from worker threads.** UI updates go through one queue drained by the main thread.
+- **Window fits the grid.** Size comes from the design constants (1120 × 760, minimum 1080 × 620) and remembered geometry is clamped on screen.
+- **History keeps completed row.** A stopped row is replaced by the resumed and completed row with the same batch id.
+- **Settings and batch files hardened.** `NaN` and `Infinity` no longer crash startup.
+- **Account request form readable.** The light theme uses the surface field colour and muted placeholder colour.
+- **Stop, do not skip guard.** On by default in **Settings**. It refuses Valider and any next control without a confirmed answer, pauses on the current slide with a clear message and a **Retry** button.
+- **Post-batch summary card.** Shows activities completed, answers given, score, duration and stop reason, with **View history** and **Start another batch**.
+- **History account filter.** In multi mode, **All / Account 1 / Account 2** filters the history and shows totals per account.
+- **Release files.** `Global-Exam-Bot-3.7.5-windows-x64.zip` and `Global-Exam-Bot-3.7.5-macOS.dmg` when published.
+
+**Update from 3.7.4.** Click **Update now** in the **Update** tab. On Windows, the hidden installer replaces the file and restarts the new version.
+
 ## 3.7.4
 
 ### Français

@@ -58,6 +58,28 @@ def test_normalise_record_rejects_bad_values():
     assert history.normalise_record(make_record(target=True)) is None
 
 
+def test_filter_entries_by_account_and_totals_per_account():
+    entries = [
+        {"finished_at": "2026-12-15T10:00:00Z", "target": 5, "activities": 5, "completed": 5, "answers": 40, "minutes": 15, "score": 80, "duration": 900, "account": "1"},
+        {"finished_at": "2026-12-15T10:05:00Z", "target": 3, "activities": 3, "completed": 3, "answers": 24, "minutes": 10, "score": 60, "duration": 600, "account": "2"},
+        {"finished_at": "2026-12-15T10:10:00Z", "target": 2, "activities": 2, "completed": 2, "answers": 10, "minutes": 5, "duration": 300},
+    ]
+    assert len(history.filter_entries(entries, "all")) == 3
+    assert len(history.filter_entries(entries, "1")) == 1
+    assert [e["account"] for e in history.filter_entries(entries, "2")] == ["2"]
+    assert history.filter_entries(entries, "3") == []
+    totals = history.account_totals(entries)
+    assert totals["all"]["batches"] == 3
+    assert totals["all"]["activities"] == 10
+    assert totals["all"]["answers"] == 74
+    assert totals["all"]["duration"] == 1800
+    assert totals["all"]["score"] == 70
+    assert totals["1"]["batches"] == 1
+    assert totals["1"]["answers"] == 40
+    assert totals["2"]["batches"] == 1
+    assert totals["2"]["answers"] == 24
+
+
 def test_record_batch_keeps_newest_first_and_permissions(tmp_path):
     path = tmp_path / "history.json"
     assert history.record_batch(

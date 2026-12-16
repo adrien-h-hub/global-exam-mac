@@ -545,9 +545,9 @@ def test_windows_helper_script_waits_restarts_and_reports_failures(tmp_path):
         result_path=result,
     )
     assert "[Console]" not in script
-    assert "AddSeconds(180)" in script
+    assert "AddSeconds(180)" not in script
+    assert "the app did not close" not in script
     assert "Get-Process -Id 4321" in script
-    assert "Write-OrbitUpdateResult 'failed' 'the app did not close'" in script
     assert (
         "Write-OrbitUpdateResult 'failed' ('could not replace the installed file: ' + $copyError)"
         in script
