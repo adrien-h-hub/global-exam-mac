@@ -1442,6 +1442,9 @@ def _windows_cleanup_function_lines(target_exe, old_exe="", roots=None):
     target = _powershell_quote(target_exe)
     sidecar = _powershell_quote(str(target_exe) + ".version")
     old = _powershell_quote(old_exe or "")
+    keep_dir = _powershell_quote(ntpath.dirname(str(target_exe)) or ".")
+    keep_name = _powershell_quote(ntpath.basename(str(target_exe)))
+    keep_sidecar_name = _powershell_quote(ntpath.basename(str(target_exe) + ".version"))
     root_items = "@(" + ",".join(
         _powershell_quote(root) for root in (roots or [])
     ) + ")"
@@ -1449,15 +1452,19 @@ def _windows_cleanup_function_lines(target_exe, old_exe="", roots=None):
         "function Remove-OrbitObsolete {",
         f"  $orbitKeep = {target}",
         f"  $orbitKeepSidecar = {sidecar}",
+        f"  $orbitKeepDir = {keep_dir}",
+        f"  $orbitKeepName = {keep_name}",
+        f"  $orbitKeepSidecarName = {keep_sidecar_name}",
         f"  foreach ($orbitRoot in {root_items}) {{",
         "    if (-not $orbitRoot -or -not (Test-Path -LiteralPath $orbitRoot)) { continue }",
         "    Get-ChildItem -LiteralPath $orbitRoot -Force -ErrorAction SilentlyContinue | ForEach-Object {",
         "      $orbitFull = $_.FullName",
-        "      if ($orbitFull -ieq $orbitKeep -or $orbitFull -ieq $orbitKeepSidecar) { }",
+        "      $orbitName = $_.Name",
+        "      $orbitInKeepDir = ($orbitRoot -eq $orbitKeepDir)",
+        "      if ($orbitInKeepDir -and ($orbitName -eq $orbitKeepName -or $orbitName -eq $orbitKeepSidecarName)) { }",
         "      else {",
-        "        $orbitName = $_.Name",
-        "        $orbitOldDir = $_.PSIsContainer -and ($orbitName -like '.orbit-update.*' -or $orbitName -imatch '^(Global-Exam-Bot|OrbitAutoPilot)-' -or $orbitName -imatch '^(Global Exam Bot|OrbitAutoPilot)\\.exe\\.(new|old)$')",
-        "        $orbitOldFile = (-not $_.PSIsContainer) -and ($orbitName -ieq '.version' -or $orbitName -ieq 'Global Exam Bot.exe' -or $orbitName -ieq 'OrbitAutoPilot.exe' -or $orbitName -imatch '^(Global Exam Bot|OrbitAutoPilot)\\.exe\\.(version|previous|previous\\.version|new|old|bak)$' -or $orbitName -imatch '^(Global-Exam-Bot|OrbitAutoPilot)-.*\\.zip$')",
+        "        $orbitOldDir = $_.PSIsContainer -and ($orbitName -like '.orbit-update.*' -or $orbitName -match '^(Global-Exam-Bot|OrbitAutoPilot)-' -or $orbitName -match '^(Global Exam Bot|OrbitAutoPilot)\\.exe\\.(new|old)$')",
+        "        $orbitOldFile = (-not $_.PSIsContainer) -and ($orbitName -eq '.version' -or $orbitName -eq 'Global Exam Bot.exe' -or $orbitName -eq 'OrbitAutoPilot.exe' -or $orbitName -match '^(Global Exam Bot|OrbitAutoPilot)\\.exe\\.(version|previous|previous\\.version|new|old|bak)$' -or $orbitName -match '^(Global-Exam-Bot|OrbitAutoPilot)-.*\\.zip$')",
         "        if ($orbitOldDir -or $orbitOldFile) {",
         "          try { Remove-Item -LiteralPath $orbitFull -Recurse -Force -ErrorAction SilentlyContinue } catch { }",
         "        }",
@@ -1472,13 +1479,12 @@ def _windows_cleanup_function_lines(target_exe, old_exe="", roots=None):
         f"  $orbitOld = {old}",
         "  if ($orbitOld) {",
         "    foreach ($orbitPath in @($orbitOld, ($orbitOld + '.version'), ($orbitOld + '.previous'), ($orbitOld + '.previous.version'), ($orbitOld + '.new'))) {",
-        "      if (-not $orbitPath -or $orbitPath -ieq $orbitKeep -or $orbitPath -ieq $orbitKeepSidecar) { continue }",
+        "      if (-not $orbitPath -or $orbitPath -eq $orbitKeep -or $orbitPath -eq $orbitKeepSidecar) { continue }",
         "      try { if (Test-Path -LiteralPath $orbitPath) { Remove-Item -LiteralPath $orbitPath -Recurse -Force -ErrorAction SilentlyContinue } } catch { }",
         "    }",
         "    try {",
         "      $orbitOldDir = Split-Path -Path $orbitOld -Parent",
-        "      $orbitKeepDir = Split-Path -Path $orbitKeep -Parent",
-        "      if ($orbitOldDir -and ($orbitOldDir -ine $orbitKeepDir) -and (Test-Path -LiteralPath $orbitOldDir)) {",
+        "      if ($orbitOldDir -and ($orbitOldDir -ne $orbitKeepDir) -and (Test-Path -LiteralPath $orbitOldDir)) {",
         "        if (@(Get-ChildItem -LiteralPath $orbitOldDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {",
         "          Remove-Item -LiteralPath $orbitOldDir -Force -ErrorAction SilentlyContinue",
         "        }",
