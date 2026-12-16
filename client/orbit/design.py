@@ -47,6 +47,11 @@ LOGIN_GAP = 14
 UPDATE_CARD_WIDTH = 620
 UPDATE_CARD_PADDING = 26
 UPDATE_GAP = 12
+UPDATE_LEFT_WIDTH = 600
+UPDATE_RIGHT_WIDTH = 340
+UPDATE_ROW_GAP = 16
+UPDATE_STEP_ROW_WIDTH = 560
+UPDATE_BAR_HEIGHT = 14
 
 # Screen card widths.
 CONSOLE_LEFT_WIDTH = 600
@@ -90,15 +95,17 @@ RAIL_ICONS = {
     "settings": "⚙",
     "history": "◷",
     "multi": "⧉",
+    "update": "↻",
     "owner": "★",
 }
-RAIL_PAGES = ("console", "activities", "settings", "history", "multi")
+RAIL_PAGES = ("console", "activities", "settings", "history", "multi", "update")
 RAIL_LABEL_KEYS = {
     "console": "nav.console",
     "activities": "nav.activities",
     "settings": "nav.settings",
     "history": "nav.history",
     "multi": "nav.multi",
+    "update": "nav.update",
     "owner": "nav.owner",
 }
 

@@ -1,0 +1,308 @@
+"""Exercise the hidden Windows updater with real 3.7.2 and 3.7.3 files.
+
+Windows CI only: download the published 3.7.2 ZIP, extract its real exe, take
+the freshly built 3.7.3 exe, run the generated hidden PowerShell helper through
+``launcher.apply_update`` and verify that it swaps the file, keeps a rollback
+copy, writes the sidecar and result marker, never shows a window, and starts the
+new exe automatically.  The relaunched app is stopped after its process is seen
+so the CI runner does not keep a GUI app open.
+"""
+
+import ctypes
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import zipfile
+from ctypes import wintypes
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from client import launcher  # noqa: E402
+from client.orbit import proc  # noqa: E402
+
+OLD_VERSION = "3.7.2"
+OLD_ZIP_URL = (
+    "https://github.com/adrien-h-hub/global-exam-mac/releases/download/"
+    f"v{OLD_VERSION}/Global-Exam-Bot-{OLD_VERSION}-windows-x64.zip"
+)
+OLD_MANIFEST_URL = (
+    "https://github.com/adrien-h-hub/global-exam-mac/releases/download/"
+    f"v{OLD_VERSION}/manifest.json"
+)
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download(url, destination):
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "OrbitAutoPilotUpdater/3",
+            "Cache-Control": "no-cache",
+        },
+    )
+    print(f"Downloading {url} -> {destination}")
+    with urllib.request.urlopen(request, timeout=120) as response, open(destination, "wb") as output:
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            output.write(chunk)
+
+
+def lock_file(path):
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.CreateFileW(
+        str(path),
+        0xC0000000,
+        0,
+        None,
+        3,
+        0x80,
+        None,
+    )
+    if handle == wintypes.HANDLE(-1).value:
+        raise SystemExit("could not lock the installed exe")
+    return kernel32, handle
+
+
+def visible_windows_for_pid(pid):
+    user32 = ctypes.windll.user32
+    hits = []
+    callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def callback(hwnd, _lparam):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == int(pid) and user32.IsWindowVisible(hwnd):
+            length = user32.GetWindowTextLengthW(hwnd)
+            buffer = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buffer, length + 1)
+            hits.append(buffer.value)
+        return True
+
+    user32.EnumWindows(callback_type(callback), 0)
+    return hits
+
+
+def processes_for_exe(executable):
+    """Return PIDs of processes whose executable path matches ``executable``."""
+    escaped = str(executable).replace("'", "''")
+    command = (
+        "Get-CimInstance Win32_Process | "
+        f"Where-Object {{ $_.ExecutablePath -ieq '{escaped}' }} | "
+        "Select-Object -ExpandProperty ProcessId"
+    )
+    completed = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        **proc.hidden_kwargs(is_windows=True),
+    )
+    pids = []
+    for line in (completed.stdout or "").splitlines():
+        try:
+            pids.append(int(line.strip()))
+        except ValueError:
+            continue
+    return pids
+
+
+def stop_processes(pids):
+    for pid in pids:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/F", "/T"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            **proc.hidden_kwargs(is_windows=True),
+        )
+
+
+def main():
+    if not sys.platform.startswith("win"):
+        print("Windows real-update check skipped on this platform.")
+        return 0
+    new_version = Path("client/VERSION").read_text(encoding="utf-8").strip()
+    if new_version != "3.7.3":
+        raise SystemExit(f"expected client/VERSION 3.7.3, got {new_version}")
+    new_exe_source = Path(sys.argv[1] if len(sys.argv) > 1 else "dist/Global Exam Bot.exe")
+    if not new_exe_source.is_file():
+        raise SystemExit(f"built 3.7.3 exe not found: {new_exe_source}")
+
+    with tempfile.TemporaryDirectory(prefix="orbit-real-update-") as temporary:
+        root = Path(temporary)
+        old_manifest_path = root / "old-manifest.json"
+        download(OLD_MANIFEST_URL, old_manifest_path)
+        old_manifest = json.loads(old_manifest_path.read_text(encoding="utf-8"))
+        old_zip = root / f"Global-Exam-Bot-{OLD_VERSION}-windows-x64.zip"
+        old_zip_override = os.environ.get("ORBIT_OLD_ZIP", "").strip()
+        if old_zip_override:
+            old_zip = Path(old_zip_override)
+        else:
+            download(OLD_ZIP_URL, old_zip)
+        old_zip_hash = sha256_of(old_zip)
+        expected_old_hash = str(old_manifest.get("windows_sha256") or "").lower()
+        if not expected_old_hash or old_zip_hash != expected_old_hash:
+            raise SystemExit(
+                "3.7.2 ZIP sha256 mismatch: "
+                f"got {old_zip_hash}, manifest has {expected_old_hash}"
+            )
+
+        install_dir = root / "install"
+        install_dir.mkdir()
+        target = install_dir / launcher.APP_EXE_NAME
+        with zipfile.ZipFile(old_zip) as archive:
+            member = next(
+                (
+                    name
+                    for name in archive.namelist()
+                    if Path(name).name.lower() == launcher.APP_EXE_NAME.lower()
+                ),
+                None,
+            )
+            if member is None:
+                raise SystemExit("the 3.7.2 ZIP contains no Global Exam Bot.exe")
+            target.write_bytes(archive.read(member))
+        old_hash = sha256_of(target)
+
+        staged_dir = root / "staged"
+        staged_dir.mkdir()
+        staged = staged_dir / launcher.APP_EXE_NAME
+        staged.write_bytes(new_exe_source.read_bytes())
+        new_hash = sha256_of(staged)
+        if old_hash == new_hash:
+            raise SystemExit("the 3.7.2 and 3.7.3 exes are identical")
+
+        result_path = root / "update-result.json"
+        workdir = root / "helper"
+        workdir.mkdir()
+
+        # A dummy parent stands in for the running app; the helper must wait
+        # for it to exit before touching the locked exe.
+        parent = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(2.5)"],
+            **proc.hidden_kwargs(is_windows=True),
+        )
+        kernel32, lock_handle = lock_file(target)
+        lock_closed = False
+        helper_proc = None
+        try:
+            helper_path, helper_proc = launcher.apply_update(
+                str(staged),
+                str(target),
+                parent_pid=parent.pid,
+                workdir=str(workdir),
+                spawn=subprocess.Popen,
+                is_windows=True,
+                expected_version=new_version,
+                result_path=str(result_path),
+            )
+            visible = []
+            started_at = time.time()
+            deadline = started_at + 120
+            lock_released = False
+            while helper_proc.poll() is None and time.time() < deadline:
+                visible.extend(visible_windows_for_pid(helper_proc.pid))
+                # Hold the exe locked for one second while the dummy app is
+                # still running, then let the helper wait for the parent PID
+                # and the unlocked file before swapping.
+                if not lock_released and time.time() - started_at >= 1.0:
+                    kernel32.CloseHandle(lock_handle)
+                    lock_closed = True
+                    lock_released = True
+                time.sleep(0.2)
+            if not lock_released:
+                kernel32.CloseHandle(lock_handle)
+                lock_closed = True
+                lock_released = True
+            if visible:
+                raise SystemExit(f"the helper showed a visible window: {visible}")
+            parent.wait(timeout=10)
+            helper_proc.wait(timeout=30)
+            if helper_proc.returncode != 0:
+                raise SystemExit(f"the hidden helper failed with exit code {helper_proc.returncode}")
+        finally:
+            if not lock_closed:
+                try:
+                    kernel32.CloseHandle(lock_handle)
+                except Exception:
+                    pass
+            if parent.poll() is None:
+                parent.kill()
+            if helper_proc is not None and helper_proc.poll() is None:
+                helper_proc.kill()
+
+        installed_hash = sha256_of(target)
+        if installed_hash != new_hash:
+            raise SystemExit("the hidden helper did not install the 3.7.3 exe")
+        previous = Path(str(target) + launcher.PREVIOUS_SUFFIX)
+        if not previous.is_file() or sha256_of(previous) != old_hash:
+            raise SystemExit("the helper did not keep the 3.7.2 rollback copy")
+        sidecar = Path(str(target) + ".version")
+        if not sidecar.is_file() or sidecar.read_text(encoding="utf-8").strip() != new_version:
+            raise SystemExit("the helper did not write the 3.7.3 version sidecar")
+        result = json.loads(result_path.read_text(encoding="utf-8-sig"))
+        if result.get("status") != "success" or result.get("version") != new_version:
+            raise SystemExit(f"unexpected update result marker: {result}")
+        if result.get("detail"):
+            raise SystemExit(f"success result should have no error detail: {result}")
+
+        # The helper starts the new exe itself with its own working directory.
+        launched = []
+        relaunch_deadline = time.time() + 30
+        while time.time() < relaunch_deadline and not launched:
+            launched = [pid for pid in processes_for_exe(target) if pid != os.getpid()]
+            if not launched:
+                time.sleep(0.5)
+        if not launched:
+            raise SystemExit("the helper did not start the new 3.7.3 exe automatically")
+        print(f"Relaunched 3.7.3 exe process(es): {launched}")
+        stop_processes(launched)
+        time.sleep(1)
+
+        smoke = subprocess.run(
+            [str(target), "--self-test"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            **proc.hidden_kwargs(is_windows=True),
+        )
+        if smoke.returncode != 0:
+            raise SystemExit(
+                f"the installed 3.7.3 exe self-test failed ({smoke.returncode}): "
+                f"{smoke.stdout} {smoke.stderr}"
+            )
+        print(
+            "Windows real update OK: 3.7.2 -> 3.7.3 hidden swap, hash, rollback "
+            f"copy, sidecar, result marker and automatic relaunch verified ({new_hash})."
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

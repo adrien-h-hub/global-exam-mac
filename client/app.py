@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import queue
 import platform
 import plistlib
 import shutil
@@ -2157,12 +2158,25 @@ class GlobalExamDashboard(ctk.CTk):
         self._update_installing = False
         self._update_restart_pending = False
         self._update_restart_job = None
+        self._update_poll_job = None
+        self._update_events = None
+        self._update_exit_started = False
         self._update_prompt_window = None
         self._available_update = None
         self._update_release_url = RELEASE_PAGE_URL
         self._update_logged_percent = None
         self._update_step_sha_logged = False
         self._update_step_helper_logged = False
+        self._update_view = {
+            "state": "idle",
+            "version": CURRENT_VERSION,
+            "ratio": 0.0,
+            "received": 0,
+            "total": 0,
+            "step": 1,
+            "error": "",
+            "percent": 0,
+        }
         self._static_texts = []
         self._updating_controls = False
         self._batch_paused_recorded = False
@@ -2970,6 +2984,23 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.language_switch.pack(side="right")
         self.language_switch.set("FR" if i18n.get_language() == "fr" else "EN")
+        self.update_pill = ctk.CTkFrame(
+            self.tools_row,
+            fg_color=colors["surface"],
+            corner_radius=12,
+            border_width=0,
+            height=28,
+        )
+        self._appearance_frames.append((self.update_pill, "surface", None))
+        self.update_pill_lbl = ctk.CTkLabel(
+            self.update_pill,
+            text="",
+            text_color=colors["muted"],
+            font=_font("mono", 8, "bold"),
+            height=24,
+            padx=8,
+        )
+        self.update_pill_lbl.pack(padx=8, pady=2)
 
         self.page_scroll = ctk.CTkScrollableFrame(
             self.main_frame,
@@ -4061,6 +4092,193 @@ class GlobalExamDashboard(ctk.CTk):
         )
 
         # ==================================================================
+        # 6b -- MISE À JOUR (600 px card + 340 px column)
+        # ==================================================================
+        self.update_page, self.update_inner = page_inner("update")
+        update_row = ctk.CTkFrame(self.update_inner, fg_color="transparent")
+        update_row.pack(anchor="w")
+        update_row.grid_columnconfigure(0, minsize=design_b.UPDATE_LEFT_WIDTH)
+        update_row.grid_columnconfigure(1, minsize=design_b.UPDATE_RIGHT_WIDTH)
+
+        self.update_left_card = card_frame(
+            update_row, width=design_b.UPDATE_LEFT_WIDTH
+        )
+        self.update_left_card.grid(row=0, column=0, sticky="nw")
+        update_left_body = ctk.CTkFrame(
+            self.update_left_card, fg_color="transparent"
+        )
+        update_left_body.pack(fill="both", expand=True, padx=20, pady=20)
+        self.update_caption_lbl = ctk.CTkLabel(
+            update_left_body,
+            text="",
+            text_color=colors["muted"],
+            font=_font("mono", 8, "bold"),
+            anchor="w",
+            height=14,
+        )
+        self.update_caption_lbl.pack(anchor="w")
+        self.update_version_lbl = ctk.CTkLabel(
+            update_left_body,
+            text="",
+            text_color=colors["text"],
+            font=_font("display", 21, "bold"),
+            anchor="w",
+            height=28,
+        )
+        self.update_version_lbl.pack(anchor="w", pady=(6, 0))
+        self.update_line_lbl = ctk.CTkLabel(
+            update_left_body,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+            height=16,
+        )
+        self.update_line_lbl.pack(anchor="w", pady=(2, 0))
+        self.update_bar = SegmentBar(
+            update_left_body,
+            segments=10,
+            height=design_b.UPDATE_BAR_HEIGHT,
+            appearance="light",
+            gap=0,
+        )
+        self.update_bar.set(0.0)
+        self.update_bar.pack(fill="x", pady=(14, 0))
+        self._appearance_bars.append(self.update_bar)
+        self.update_percent_lbl = ctk.CTkLabel(
+            update_left_body,
+            text="",
+            text_color=colors["text"],
+            font=_font("mono", 10, "bold"),
+            anchor="e",
+            height=16,
+        )
+        self.update_percent_lbl.pack(anchor="e", pady=(6, 10))
+        self.update_step_keys = (
+            "update.screen.step.verify",
+            "update.screen.step.download",
+            "update.screen.step.install",
+            "update.screen.step.restart",
+        )
+        self.update_step_rows = []
+        self.update_step_labels = []
+        for key in self.update_step_keys:
+            row = ctk.CTkFrame(
+                update_left_body,
+                fg_color=design_b.FIELD,
+                corner_radius=10,
+                width=design_b.UPDATE_STEP_ROW_WIDTH,
+            )
+            row.pack(anchor="w", fill="x", pady=(0, 8))
+            label = ctk.CTkLabel(
+                row,
+                text="",
+                text_color=colors["muted"],
+                font=_font("body", 10),
+                anchor="w",
+                height=22,
+                padx=12,
+                pady=6,
+            )
+            label.pack(fill="x")
+            self.update_step_rows.append(row)
+            self.update_step_labels.append(label)
+        self.update_now_btn = self._static(
+            self._button(
+                update_left_body,
+                role="primary",
+                text="",
+                width=design_b.UPDATE_NOW_WIDTH,
+                height=44,
+                corner_radius=10,
+                font=_font("body", 10, "bold"),
+                command=lambda: getattr(self, "start_update_from_screen")(),
+            ),
+            "update.prompt.now",
+        )
+
+        update_right = ctk.CTkFrame(update_row, fg_color="transparent")
+        update_right.grid(
+            row=0,
+            column=1,
+            sticky="nw",
+            padx=(design_b.UPDATE_ROW_GAP, 0),
+        )
+        self.update_state_card = card_frame(
+            update_right, width=design_b.UPDATE_RIGHT_WIDTH
+        )
+        self.update_state_card.pack(fill="x")
+        update_state_body = ctk.CTkFrame(
+            self.update_state_card, fg_color="transparent"
+        )
+        update_state_body.pack(fill="both", expand=True, padx=18, pady=18)
+        kicker(update_state_body, "update.screen.state_title").pack(anchor="w")
+        self.update_state_lbl = ctk.CTkLabel(
+            update_state_body,
+            text="",
+            text_color=colors["text"],
+            font=_font("body", 11, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=290,
+        )
+        self.update_state_lbl.pack(anchor="w", pady=(8, 0))
+        self.update_error_lbl = ctk.CTkLabel(
+            update_state_body,
+            text="",
+            text_color=colors["danger"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=290,
+        )
+        self._static(
+            ctk.CTkLabel(
+                update_state_body,
+                text="",
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                anchor="w",
+                justify="left",
+                wraplength=290,
+            ),
+            "update.screen.dont_close",
+        ).pack(anchor="w", pady=(8, 0))
+
+        self.update_failure_card = card_frame(
+            update_right, width=design_b.UPDATE_RIGHT_WIDTH
+        )
+        self.update_failure_card.pack(fill="x", pady=(14, 0))
+        update_failure_body = ctk.CTkFrame(
+            self.update_failure_card, fg_color="transparent"
+        )
+        update_failure_body.pack(fill="both", expand=True, padx=18, pady=18)
+        kicker(update_failure_body, "update.screen.failure_title").pack(anchor="w")
+        self.update_failure_lbl = ctk.CTkLabel(
+            update_failure_body,
+            text="",
+            text_color=colors["text"],
+            font=_font("body", 10),
+            anchor="w",
+            justify="left",
+            wraplength=290,
+        )
+        self.update_failure_lbl.pack(anchor="w", pady=(8, 12))
+        self.update_screen_download_btn = self._button(
+            update_failure_body,
+            role="secondary",
+            text="",
+            width=_stable_width_for(
+                ["update.download_release"], minimum=200, padding=28, version="0.0.0"
+            ),
+            height=38,
+            corner_radius=10,
+            font=_font("body", 9, "bold"),
+            command=lambda: getattr(self, "open_update_release_page")(),
+        )
+        self.update_screen_download_btn.pack(anchor="w")
+
+        # ==================================================================
         # 7 -- ESPACE PROPRIÉTAIRE (tabs + 600 px request row)
         # ==================================================================
         self.owner_page, owner_inner = page_inner("owner")
@@ -4140,6 +4358,7 @@ class GlobalExamDashboard(ctk.CTk):
             ("_refresh_licence_plan", ()),
             ("_refresh_activity_rows", ()),
             ("_sync_question_buttons", ()),
+            ("_refresh_update_view", ()),
             ("_reset_update_button", ()),
             ("on_settings_change", ()),
             ("_update_auto_start_label", ()),
@@ -4215,6 +4434,13 @@ class GlobalExamDashboard(ctk.CTk):
             self._refresh_activity_rows()
         elif name == "owner":
             self._owner_refresh_tab_counts()
+        elif name == "update":
+            refresh = getattr(self, "_refresh_update_view", None)
+            if callable(refresh):
+                refresh()
+        refresh_pill = getattr(self, "_refresh_update_pill", None)
+        if callable(refresh_pill):
+            refresh_pill()
 
     def _sync_nav_icons(self, active):
         for page_name, button in (getattr(self, "nav_buttons", None) or {}).items():
@@ -5091,6 +5317,9 @@ class GlobalExamDashboard(ctk.CTk):
                     text=self._tr(design_b.RAIL_LABEL_KEYS.get(page, "nav.console"))
                 )
             self._sync_nav_icons(getattr(self, "current_page", "console"))
+            refresh_update = getattr(self, "_refresh_update_view", None)
+            if callable(refresh_update):
+                refresh_update()
             self._draw_history_chart()
         except (tk.TclError, AttributeError, TypeError):
             pass
@@ -8050,7 +8279,10 @@ class GlobalExamDashboard(ctk.CTk):
             pass
 
     def on_update_press(self):
-        """The one update control: offer an available update, else check."""
+        """The one update control: open the update screen, offer or check."""
+        show_page = getattr(self, "show_page", None)
+        if callable(show_page):
+            show_page("update")
         if self._update_locked():
             return
         manifest = getattr(self, "_available_update", None)
@@ -8079,6 +8311,24 @@ class GlobalExamDashboard(ctk.CTk):
             )
         )
 
+    def start_update_from_screen(self):
+        """The update screen's main action: start the found update now."""
+        if getattr(self, "_update_locked", lambda: False)():
+            return
+        manifest = getattr(self, "_available_update", None)
+        if not manifest:
+            run_check = getattr(self, "check_for_updates", None)
+            if callable(run_check):
+                run_check()
+            return
+        version = str(manifest.get("version") or "")
+        self._save_update_settings(
+            orbit_state.accept_update_settings(self.settings, version)
+        )
+        begin = getattr(self, "_begin_update_install", None)
+        if callable(begin):
+            begin(manifest)
+
     def check_for_updates(self, silent=False):
         """Query the signed manifest without blocking the Tk thread.
 
@@ -8092,6 +8342,22 @@ class GlobalExamDashboard(ctk.CTk):
         self._updating_version = ""
         self._update_logged_percent = None
         self._update_release_url = RELEASE_PAGE_URL
+        if isinstance(getattr(self, "_update_view", None), dict):
+            self._update_view.update(
+                {
+                    "state": "checking",
+                    "version": CURRENT_VERSION,
+                    "ratio": 0.0,
+                    "received": 0,
+                    "total": 0,
+                    "step": 1,
+                    "error": "",
+                    "percent": 0,
+                }
+            )
+            refresh = getattr(self, "_refresh_update_view", None)
+            if callable(refresh):
+                refresh()
         self.append_log(self._tr("update.checking"))
         self.set_badge("NET", "busy", "CHECK")
         try:
@@ -8203,11 +8469,169 @@ class GlobalExamDashboard(ctk.CTk):
         except Exception:
             pass
 
+    def _refresh_update_pill(self):
+        """Show the small available-version pill in the update header only."""
+        pill = getattr(self, "update_pill", None)
+        label = getattr(self, "update_pill_lbl", None)
+        if pill is None or label is None:
+            return
+        manifest = getattr(self, "_available_update", None) or {}
+        version = str(manifest.get("version") or "")
+        try:
+            if getattr(self, "current_page", "console") == "update" and version and version != CURRENT_VERSION:
+                label.configure(text=self._tr("update.pill", version=version))
+                if not pill.winfo_manager():
+                    pill.pack(side="right", padx=(8, 0))
+            elif pill.winfo_manager():
+                pill.pack_forget()
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _refresh_update_view(self):
+        """Paint the approved update screen from the real update state."""
+        view = getattr(self, "_update_view", None)
+        version_lbl = getattr(self, "update_version_lbl", None)
+        if not isinstance(view, dict) or version_lbl is None:
+            return
+        colors = getattr(self, "_design_colors", None) or ui.design_b_style()
+        state = str(view.get("state") or "idle")
+        if state not in (
+            "idle",
+            "checking",
+            "available",
+            "downloading",
+            "installing",
+            "restarting",
+            "up_to_date",
+            "failed",
+        ):
+            state = "idle"
+        manifest = getattr(self, "_available_update", None) or {}
+        target_version = str(
+            view.get("version")
+            or manifest.get("version")
+            or getattr(self, "_updating_version", "")
+            or CURRENT_VERSION
+        )
+        shown_version = CURRENT_VERSION if state == "up_to_date" else target_version
+        try:
+            self.update_caption_lbl.configure(
+                text=self._tr("update.screen.caption." + state)
+            )
+            version_lbl.configure(
+                text=self._tr("update.screen.title", version=shown_version)
+            )
+            ratio = max(0.0, min(1.0, float(view.get("ratio") or 0.0)))
+            self.update_bar.set(ratio)
+            percent = int(view.get("percent") or round(ratio * 100))
+            self.update_percent_lbl.configure(
+                text=self._tr("update.screen.percent", percent=percent)
+            )
+            step = max(1, min(4, int(view.get("step") or 1)))
+            if state == "downloading":
+                total = int(view.get("total") or 0)
+                received = int(view.get("received") or 0)
+                if total:
+                    detail = self._tr(
+                        "update.screen.detail.download",
+                        received=int(round(received / (1024 * 1024))),
+                        total=int(round(total / (1024 * 1024))),
+                    )
+                else:
+                    detail = self._tr(
+                        "update.screen.detail.download_unknown",
+                        received=int(round(received / (1024 * 1024))),
+                    )
+            elif state == "installing":
+                detail = self._tr("update.screen.detail.install")
+            elif state == "restarting":
+                detail = self._tr("update.screen.detail.restart")
+            elif state == "available":
+                detail = self._tr("update.screen.detail.ready")
+            elif state == "up_to_date" and ratio >= 1.0:
+                detail = self._tr("update.screen.detail.done")
+            else:
+                detail = self._tr("update.screen.detail.verify")
+            self.update_line_lbl.configure(
+                text=self._tr("update.screen.line", step=step, detail=detail)
+            )
+            if state == "up_to_date" and ratio >= 1.0:
+                statuses = ["done", "done", "done", "done"]
+            elif state in ("available", "up_to_date"):
+                statuses = ["done", "pending", "pending", "pending"]
+            else:
+                statuses = []
+                for index in range(4):
+                    if index < step - 1:
+                        statuses.append("done")
+                    elif index == step - 1:
+                        statuses.append("current")
+                    else:
+                        statuses.append("pending")
+            marks = {"done": "✓", "current": "…", "pending": "○"}
+            step_colors = {
+                "done": colors["accent"],
+                "current": colors["text"],
+                "pending": colors["muted"],
+            }
+            for index, label in enumerate(self.update_step_labels):
+                status = statuses[index]
+                label.configure(
+                    text=f"{marks[status]} {self._tr(self.update_step_keys[index])}",
+                    text_color=step_colors[status],
+                )
+            if state == "up_to_date":
+                state_text = self._tr(
+                    "update.screen.state.up_to_date", version=CURRENT_VERSION
+                )
+            else:
+                state_text = self._tr("update.screen.state." + state)
+            self.update_state_lbl.configure(text=state_text)
+            error = str(view.get("error") or "")
+            if error and state == "failed":
+                self.update_error_lbl.configure(text=error)
+                if not self.update_error_lbl.winfo_manager():
+                    self.update_error_lbl.pack(anchor="w", pady=(6, 0))
+            else:
+                self.update_error_lbl.configure(text="")
+                if self.update_error_lbl.winfo_manager():
+                    self.update_error_lbl.pack_forget()
+            self.update_failure_lbl.configure(
+                text=self._tr("update.screen.failure_body", version=target_version)
+            )
+            self.update_screen_download_btn.configure(
+                text=self._tr("update.download_release", version=target_version)
+            )
+            if state in ("available", "failed") and manifest:
+                if not self.update_now_btn.winfo_manager():
+                    self.update_now_btn.pack(anchor="w", pady=(6, 0))
+            elif self.update_now_btn.winfo_manager():
+                self.update_now_btn.pack_forget()
+            refresh_pill = getattr(self, "_refresh_update_pill", None)
+            if callable(refresh_pill):
+                refresh_pill()
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            pass
+
     def _update_step(self, step, **details):
         """Write one update-log line per stage so a remote failure is visible."""
         version = str(details.get("version") or self._updating_version or "update")
         if step == "verified":
             self._update_step_sha_logged = True
+            if isinstance(getattr(self, "_update_view", None), dict):
+                self._update_view.update(
+                    {
+                        "state": "installing",
+                        "version": self._updating_version or self._update_view.get("version") or CURRENT_VERSION,
+                        "ratio": 1.0,
+                        "percent": 100,
+                        "step": 3,
+                        "error": "",
+                    }
+                )
+                refresh = getattr(self, "_refresh_update_view", None)
+                if callable(refresh):
+                    refresh()
             self.append_log(
                 self._tr(
                     "update.log_sha_verified",
@@ -8217,6 +8641,20 @@ class GlobalExamDashboard(ctk.CTk):
             )
         elif step == "helper_started":
             self._update_step_helper_logged = True
+            if isinstance(getattr(self, "_update_view", None), dict):
+                self._update_view.update(
+                    {
+                        "state": "restarting",
+                        "version": self._updating_version or self._update_view.get("version") or CURRENT_VERSION,
+                        "ratio": 1.0,
+                        "percent": 100,
+                        "step": 4,
+                        "error": "",
+                    }
+                )
+                refresh = getattr(self, "_refresh_update_view", None)
+                if callable(refresh):
+                    refresh()
             self.append_log(
                 self._tr(
                     "update.log_helper_started",
@@ -8229,6 +8667,7 @@ class GlobalExamDashboard(ctk.CTk):
 
     def _apply_update_progress(self, received, total):
         version = self._updating_version or "update"
+        percent = 0
         megabytes = received / (1024 * 1024)
         if total:
             ratio = received / total
@@ -8268,12 +8707,45 @@ class GlobalExamDashboard(ctk.CTk):
                         done=megabytes,
                     )
                 )
+        if isinstance(getattr(self, "_update_view", None), dict):
+            self._update_view.update(
+                {
+                    "state": "downloading",
+                    "version": self._updating_version or self._update_view.get("version") or CURRENT_VERSION,
+                    "ratio": ratio,
+                    "received": int(received or 0),
+                    "total": int(total or 0),
+                    "step": 2,
+                    "error": "",
+                    "percent": percent if total else 0,
+                }
+            )
+            refresh = getattr(self, "_refresh_update_view", None)
+            if callable(refresh):
+                refresh()
         self._show_update_progress(text, ratio)
 
     def _update_failed(self, message, silent=None, kind="check"):
         self._update_checking = False
         self._update_installing = False
         self._update_restart_pending = False
+        if isinstance(getattr(self, "_update_view", None), dict):
+            failing_version = str(
+                (getattr(self, "_available_update", None) or {}).get("version")
+                or getattr(self, "_updating_version", "")
+                or CURRENT_VERSION
+            )
+            view = self._update_view
+            view.update(
+                {
+                    "state": "failed",
+                    "version": failing_version,
+                    "error": str(message or ""),
+                }
+            )
+            refresh = getattr(self, "_refresh_update_view", None)
+            if callable(refresh):
+                refresh()
         if getattr(self, "_update_restart_job", None) is not None:
             try:
                 self.after_cancel(self._update_restart_job)
@@ -8487,6 +8959,36 @@ class GlobalExamDashboard(ctk.CTk):
         self._reset_update_button()
         self.set_badge("NET", "ok", "ONLINE")
         silent = getattr(self, "_silent_update_check", False) if silent is None else silent
+        if isinstance(getattr(self, "_update_view", None), dict):
+            if manifest:
+                self._update_view.update(
+                    {
+                        "state": "available",
+                        "version": manifest.get("version", CURRENT_VERSION),
+                        "ratio": 0.0,
+                        "received": 0,
+                        "total": 0,
+                        "step": 1,
+                        "error": "",
+                        "percent": 0,
+                    }
+                )
+            else:
+                self._update_view.update(
+                    {
+                        "state": "up_to_date",
+                        "version": CURRENT_VERSION,
+                        "ratio": 0.0,
+                        "received": 0,
+                        "total": 0,
+                        "step": 1,
+                        "error": "",
+                        "percent": 0,
+                    }
+                )
+            refresh = getattr(self, "_refresh_update_view", None)
+            if callable(refresh):
+                refresh()
         if not manifest:
             self._hide_update_progress()
             self.append_log(self._tr("update.log_up_to_date", version=CURRENT_VERSION))
@@ -8553,6 +9055,25 @@ class GlobalExamDashboard(ctk.CTk):
         self._update_step_sha_logged = False
         self._update_step_helper_logged = False
         self.set_badge("NET", "busy", "UPDATE")
+        if isinstance(getattr(self, "_update_view", None), dict):
+            self._update_view.update(
+                {
+                    "state": "downloading",
+                    "version": manifest["version"],
+                    "ratio": 0.0,
+                    "received": 0,
+                    "total": 0,
+                    "step": 2,
+                    "error": "",
+                    "percent": 0,
+                }
+            )
+            refresh = getattr(self, "_refresh_update_view", None)
+            if callable(refresh):
+                refresh()
+        show_page = getattr(self, "show_page", None)
+        if callable(show_page):
+            show_page("update")
         try:
             target_info = update_target_info(is_windows=IS_WINDOWS)
             self.append_log(
@@ -8569,44 +9090,117 @@ class GlobalExamDashboard(ctk.CTk):
         self._show_update_progress(
             self._tr("update.starting", version=manifest["version"]), 0.0
         )
-        # The header button stays enabled and keeps the same width; the update
-        # popup already offered the choice.
-        # A 150 MB download must never block the Tk thread (beachball); the
-        # detached helper still waits for this process to exit before swapping.
+        # A 150 MB download must never block the Tk thread. The worker only
+        # pushes events into a queue; the Tk thread polls it so the UI always
+        # reacts and closes the app before the detached helper swaps the exe.
+        events = queue.Queue()
+        self._update_events = events
+        self._update_poll_job = None
+        after = getattr(self, "after", None)
+        poll = getattr(self, "_poll_update_events", None)
+        if callable(after) and callable(poll):
+            try:
+                self._update_poll_job = after(100, poll)
+            except (tk.TclError, RuntimeError):
+                self._update_poll_job = None
         threading.Thread(target=self._install_update, daemon=True).start()
 
     def _install_update(self):
+        events = getattr(self, "_update_events", None)
+
+        def emit(kind, *args):
+            if events is not None:
+                events.put((kind, args))
+
         try:
             applied = run_update(
                 self._manifest_url(),
                 manifest_urls=self._manifest_urls(),
                 force=True,
-                progress=self._update_progress,
+                progress=lambda received, total: emit(
+                    "progress", received, total
+                ),
                 channel=self.settings["channel"],
                 is_windows=IS_WINDOWS,
                 result_path=config.UPDATE_RESULT_PATH,
-                on_step=getattr(self, "_update_step", None),
+                on_step=lambda step, **details: emit("step", step, details),
             )
         except UpdateError as exc:
-            schedule_ui(
-                self, self._update_failed, str(exc), None, getattr(exc, "kind", "install")
-            )
+            kind = getattr(exc, "kind", "install")
+            if events is not None:
+                emit("error", str(exc), kind)
+            else:
+                schedule_ui(self, self._update_failed, str(exc), None, kind)
             return
         except Exception as exc:
-            schedule_ui(
-                self,
-                self._update_failed,
-                str(exc).strip() or exc.__class__.__name__,
-                None,
-                "install",
-            )
+            message = str(exc).strip() or exc.__class__.__name__
+            if events is not None:
+                emit("error", message, "install")
+            else:
+                schedule_ui(self, self._update_failed, message, None, "install")
             return
-        schedule_ui(self, self._update_ready, applied)
+        if events is not None:
+            emit("ready", applied)
+        else:
+            schedule_ui(self, self._update_ready, applied)
+
+    def _poll_update_events(self):
+        """Drain update events on the Tk thread and keep the UI moving."""
+        self._update_poll_job = None
+        if getattr(self, "_closed", False):
+            return
+        events = getattr(self, "_update_events", None)
+        if events is None:
+            return
+        terminal = False
+        while True:
+            try:
+                kind, args = events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "progress" and len(args) >= 2:
+                self._apply_update_progress(args[0], args[1])
+            elif kind == "step" and args:
+                details = args[1] if len(args) > 1 and isinstance(args[1], dict) else {}
+                step_handler = getattr(self, "_update_step", None)
+                if callable(step_handler):
+                    step_handler(args[0], **details)
+            elif kind == "error" and args:
+                message = str(args[0] or "")
+                failure_kind = args[1] if len(args) > 1 else "install"
+                self._update_failed(message, None, failure_kind)
+                terminal = True
+            elif kind == "ready" and args:
+                self._update_ready(args[0])
+                terminal = True
+        if terminal:
+            self._update_events = None
+            return
+        after = getattr(self, "after", None)
+        if callable(after):
+            try:
+                self._update_poll_job = after(100, self._poll_update_events)
+            except (tk.TclError, RuntimeError):
+                self._update_poll_job = None
 
     def _update_ready(self, applied):
         self.set_badge("NET", "ok", "UPDATE")
         self._updating_version = applied["version"]
         self._update_restart_pending = True
+        if isinstance(getattr(self, "_update_view", None), dict):
+            self._update_view.update(
+                {
+                    "state": "restarting",
+                    "version": applied["version"],
+                    "ratio": 1.0,
+                    "percent": 100,
+                    "step": 4,
+                    "error": "",
+                }
+            )
+            refresh = getattr(self, "_refresh_update_view", None)
+            if callable(refresh):
+                refresh()
         if not getattr(self, "_update_step_sha_logged", False):
             self._update_step_sha_logged = True
             self.append_log(
@@ -8668,6 +9262,22 @@ class GlobalExamDashboard(ctk.CTk):
         if not verdict:
             return
         if verdict["ok"]:
+            if isinstance(getattr(self, "_update_view", None), dict):
+                self._update_view.update(
+                    {
+                        "state": "up_to_date",
+                        "version": CURRENT_VERSION,
+                        "ratio": 1.0,
+                        "received": 0,
+                        "total": 0,
+                        "step": 4,
+                        "error": "",
+                        "percent": 100,
+                    }
+                )
+                refresh = getattr(self, "_refresh_update_view", None)
+                if callable(refresh):
+                    refresh()
             self.append_log(
                 self._tr("update.log_running_after_update", version=CURRENT_VERSION)
             )
@@ -8680,6 +9290,34 @@ class GlobalExamDashboard(ctk.CTk):
             return
         url = verdict.get("download_url") or RELEASE_PAGE_URL
         self._update_release_url = url
+        detail = str(verdict.get("detail") or "").strip()
+        failure_body = self._tr(
+            "update.restart_failed_body",
+            expected=verdict["expected"],
+            actual=CURRENT_VERSION,
+            url=url,
+        )
+        if detail:
+            failure_body += "\n\n" + self._tr(
+                "update.restart_failed_detail", detail=detail
+            )
+        if isinstance(getattr(self, "_update_view", None), dict):
+            self._update_view.update(
+                {
+                    "state": "failed",
+                    "version": verdict["expected"],
+                    "ratio": 1.0,
+                    "percent": 100,
+                    "step": 4,
+                    "error": failure_body,
+                }
+            )
+            refresh = getattr(self, "_refresh_update_view", None)
+            if callable(refresh):
+                refresh()
+            show_page = getattr(self, "show_page", None)
+            if callable(show_page):
+                show_page("update")
         self.append_log(
             self._tr(
                 "update.log_restart_failed",
@@ -8692,12 +9330,7 @@ class GlobalExamDashboard(ctk.CTk):
             self._show_update_progress(
                 self._tr(
                     "update.failed_note",
-                    message=self._tr(
-                        "update.restart_failed_body",
-                        expected=verdict["expected"],
-                        actual=CURRENT_VERSION,
-                        url=url,
-                    ),
+                    message=failure_body,
                 ),
                 0.0,
             )
@@ -8717,13 +9350,7 @@ class GlobalExamDashboard(ctk.CTk):
             pass
         try:
             tk_messagebox.showwarning(
-                self._tr("update.restart_failed_title"),
-                self._tr(
-                    "update.restart_failed_body",
-                    expected=verdict["expected"],
-                    actual=CURRENT_VERSION,
-                    url=url,
-                ),
+                self._tr("update.restart_failed_title"), failure_body
             )
         except (tk.TclError, RuntimeError):
             pass
@@ -8733,6 +9360,20 @@ class GlobalExamDashboard(ctk.CTk):
             return
         self._update_restart_pending = False
         version = self._updating_version
+        if isinstance(getattr(self, "_update_view", None), dict):
+            self._update_view.update(
+                {
+                    "state": "restarting",
+                    "version": version or self._update_view.get("version") or CURRENT_VERSION,
+                    "ratio": 1.0,
+                    "percent": 100,
+                    "step": 4,
+                    "error": "",
+                }
+            )
+            refresh = getattr(self, "_refresh_update_view", None)
+            if callable(refresh):
+                refresh()
         self._show_update_progress(self._tr("update.ready", version=version), 1.0)
         self.append_log(self._tr("update.log_restart", version=version))
         self.append_log(self._tr("update.log_ready", version=version))
@@ -8740,10 +9381,35 @@ class GlobalExamDashboard(ctk.CTk):
             self._tr("notify.update_title"),
             self._tr("notify.update_body", version=version),
         )
+        watchdog = getattr(self, "_start_update_exit_watchdog", None)
+        if callable(watchdog):
+            watchdog()
         try:
             self.after(300, self.on_close)
         except tk.TclError:
             self.on_close()
+
+    def _start_update_exit_watchdog(self):
+        """Force the process to exit if the Tk close callback ever stalls.
+
+        The detached helper waits for this PID before replacing the exe. A
+        watchdog guarantees the update can never hang with the old window open.
+        """
+        if getattr(self, "_update_exit_started", False):
+            return
+        if not isinstance(self, tk.Tk):
+            return
+        self._update_exit_started = True
+
+        def watch():
+            time.sleep(8)
+            try:
+                config.emit("[UPDATE] Forcing process exit so the helper can finish.")
+            except Exception:
+                pass
+            os._exit(0)
+
+        threading.Thread(target=watch, daemon=True).start()
 
     def _paint_status(self):
         """Apply the state colour to the status line and headline."""
@@ -10511,6 +11177,14 @@ class GlobalExamDashboard(ctk.CTk):
                 pass
             self._update_restart_job = None
         self._update_restart_pending = False
+        poll_job = getattr(self, "_update_poll_job", None)
+        if poll_job is not None:
+            try:
+                self.after_cancel(poll_job)
+            except (tk.TclError, ValueError):
+                pass
+            self._update_poll_job = None
+        self._update_events = None
         try:
             geometry = self.geometry()
             ui.save_window_geometry(config.WINDOW_STATE_PATH, geometry)
@@ -10732,7 +11406,7 @@ def smoke_test(report_path=None):
     guarded("ui_polish", ui_polish_check)
 
     def native_menu_check():
-        """The 3.7.2 interface has no native menu bar and no menu helpers."""
+        """The interface has no native menu bar and no menu helpers."""
         ok = (
             not hasattr(ui, "menu_spec")
             and not hasattr(ui, "build_menu")

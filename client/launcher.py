@@ -10,6 +10,7 @@ on Windows) so a running app can replace itself.
 
 import hashlib
 import json
+import ntpath
 import os
 import platform
 import plistlib
@@ -919,14 +920,16 @@ def build_windows_helper_script(
 ):
     """PowerShell script that replaces the exe after the current process exits.
 
-    A PyInstaller one-file app is a bootloader parent plus a Python child. The
-    child PID exits first, but the bootloader can still hold the exe open. Wait
-    for the file lock, retry the copy, and relaunch the current exe if the swap
-    still fails, so an update never leaves the user with a closed app.
+    The helper is launched without a console window. It waits for the app PID
+    and then for the one-file bootloader to release the exe, keeps a rollback
+    copy, verifies the new exe, records the result and starts the new exe from
+    its own folder. Any failure restores the previous exe and records a clear
+    error for the restarted app.
     """
     source = _powershell_quote(source_exe)
     target = _powershell_quote(target_exe)
     previous = _powershell_quote(previous_app_path(target_exe))
+    target_dir = _powershell_quote(ntpath.dirname(str(target_exe)) or ".")
     lines = ["$ErrorActionPreference = 'Stop'"]
     lines += _powershell_unlock_function()
     lines += [
@@ -953,11 +956,12 @@ def build_windows_helper_script(
     if result_path:
         lines += [
             "function Write-OrbitUpdateResult {",
-            "  param([string]$Status)",
+            "  param([string]$Status, [string]$Detail = '')",
             "  $payload = @{",
             "    status = $Status",
             f"    version = {_powershell_quote(expected_version)}",
             f"    target = {_powershell_quote(target_exe)}",
+            "    detail = $Detail",
             f"    download_url = {_powershell_quote(RELEASE_PAGE_URL)}",
             "    updated_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()",
             "  } | ConvertTo-Json -Compress",
@@ -966,8 +970,15 @@ def build_windows_helper_script(
             "}",
         ]
     lines += [
-        f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
-        "{ Start-Sleep -Seconds 1 }",
+        "$parentDeadline = (Get-Date).AddSeconds(180)",
+        f"while ((Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $parentDeadline)) "
+        "{ Start-Sleep -Milliseconds 250 }",
+        f"if (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) {{",
+    ]
+    if result_path:
+        lines.append("  Write-OrbitUpdateResult 'failed' 'the app did not close'")
+    lines += ["  exit 1", "}"]
+    lines += [
         f"Wait-OrbitFileUnlocked -Path {target} -Seconds 60",
     ]
     if backup:
@@ -975,7 +986,16 @@ def build_windows_helper_script(
             f"if (Test-Path -LiteralPath {target}) {{ try {{ Copy-Item -LiteralPath "
             f"{target} -Destination {previous} -Force -ErrorAction Stop }} catch {{ }} }}"
         )
-    lines += _powershell_copy_retry(source, target)
+    lines += [
+        "$copied = $false",
+        "$copyError = ''",
+        "for ($attempt = 0; $attempt -lt 60 -and -not $copied; $attempt++) {",
+        "  try {",
+        f"    Copy-Item -LiteralPath {source} -Destination {target} -Force -ErrorAction Stop",
+        "    $copied = $true",
+        "  } catch { $copyError = $_.Exception.Message; Start-Sleep -Seconds 1 }",
+        "}",
+    ]
     lines += ["if (-not $copied) {"]
     if backup:
         lines.append(
@@ -983,12 +1003,17 @@ def build_windows_helper_script(
             f"{previous} -Destination {target} -Force -ErrorAction Stop }} catch {{ }} }}"
         )
     if result_path:
-        lines.append("  Write-OrbitUpdateResult 'failed'")
+        lines.append(
+            "  Write-OrbitUpdateResult 'failed' ('could not replace the installed file: ' + $copyError)"
+        )
     if relaunch:
-        lines.append(f"  Start-Process -FilePath {target}")
+        lines.append(
+            f"  try {{ Start-Process -FilePath {target} -WorkingDirectory {target_dir} -ErrorAction Stop }} catch {{ }}"
+        )
     lines += ["  exit 1", "}"]
     lines += [
         "$verified = $false",
+        "$verifyError = ''",
         "$expectedHash = ''",
         "$actualHash = ''",
         f"if ($copied -and (Test-Path -LiteralPath {target})) {{",
@@ -996,19 +1021,17 @@ def build_windows_helper_script(
         f"    $expectedHash = (Get-FileHash -LiteralPath {source} -Algorithm SHA256).Hash",
         f"    $actualHash = (Get-FileHash -LiteralPath {target} -Algorithm SHA256).Hash",
         "    $verified = ($expectedHash -eq $actualHash)",
+        "    if (-not $verified) { $verifyError = 'the installed file does not match the download' }",
         "  } catch {",
-        "    [Console]::Error.WriteLine(\"Get-FileHash failed: \" + $_.Exception.Message)",
         "    try {",
         f"      $expectedHash = Get-OrbitFileHash -Path {source}",
         f"      $actualHash = Get-OrbitFileHash -Path {target}",
         "      $verified = ($expectedHash -eq $actualHash)",
+        "      if (-not $verified) { $verifyError = 'the installed file does not match the download' }",
         "    } catch {",
-        "      [Console]::Error.WriteLine(\"SHA256 verification failed: \" + $_.Exception.Message)",
+        "      $verifyError = 'hash check failed: ' + $_.Exception.Message",
         "      $verified = $false",
         "    }",
-        "  }",
-        "  if (-not $verified) {",
-        "    [Console]::Error.WriteLine(\"update hash mismatch: expected=$expectedHash actual=$actualHash\")",
         "  }",
         "}",
     ]
@@ -1022,8 +1045,8 @@ def build_windows_helper_script(
             "-Encoding ASCII -ErrorAction Stop",
             f"    $installedVersion = (Get-Content -LiteralPath {sidecar} "
             "-ErrorAction Stop | Select-Object -First 1).Trim()",
-            f"    if ($installedVersion -ne {version_literal}) {{ $verified = $false }}",
-            "  } catch { $verified = $false }",
+            f"    if ($installedVersion -ne {version_literal}) {{ $verified = $false; $verifyError = 'version check failed' }}",
+            "  } catch { $verified = $false; $verifyError = 'version check failed: ' + $_.Exception.Message }",
             "}",
         ]
     lines += ["if (-not $verified) {"]
@@ -1033,14 +1056,35 @@ def build_windows_helper_script(
             f"{previous} -Destination {target} -Force -ErrorAction Stop }} catch {{ }} }}"
         )
     if result_path:
-        lines.append("  Write-OrbitUpdateResult 'failed'")
+        lines.append("  Write-OrbitUpdateResult 'failed' $verifyError")
     if relaunch:
-        lines.append(f"  Start-Process -FilePath {target}")
+        lines.append(
+            f"  try {{ Start-Process -FilePath {target} -WorkingDirectory {target_dir} -ErrorAction Stop }} catch {{ }}"
+        )
     lines += ["  exit 1", "}"]
     if result_path:
         lines.append("Write-OrbitUpdateResult 'success'")
     if relaunch:
-        lines.append(f"Start-Process -FilePath {target}")
+        lines += [
+            "$newProcess = $null",
+            "try {",
+            f"  $newProcess = Start-Process -FilePath {target} -WorkingDirectory {target_dir} -PassThru -ErrorAction Stop",
+            "} catch {",
+        ]
+        if backup:
+            lines.append(
+                f"  if (Test-Path -LiteralPath {previous}) {{ try {{ Copy-Item -LiteralPath "
+                f"{previous} -Destination {target} -Force -ErrorAction Stop }} catch {{ }} }}"
+            )
+        if result_path:
+            lines.append(
+                "  Write-OrbitUpdateResult 'failed' ('could not start the new version: ' + $_.Exception.Message)"
+            )
+        lines += [
+            f"  try {{ Start-Process -FilePath {target} -WorkingDirectory {target_dir} -ErrorAction Stop }} catch {{ }}",
+            "  exit 1",
+            "}",
+        ]
     if workdir:
         lines.append(
             "Remove-Item -LiteralPath "
@@ -1171,6 +1215,33 @@ def stage_archive(archive_path, workdir, runner=subprocess.run, is_windows=None)
     raise UpdateError("l'archive ne contient aucune application.", kind="install")
 
 
+def _windows_helper_command(path):
+    """PowerShell command line that never opens a console window."""
+    return [
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        path,
+    ]
+
+
+def _spawn_windows_helper(path, spawn):
+    """Start PowerShell fully hidden with no inherited console handles."""
+    return spawn(
+        _windows_helper_command(path),
+        close_fds=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        **proc.detached_kwargs(is_windows=True),
+    )
+
+
 def apply_update(
     staged_app,
     target_app,
@@ -1195,19 +1266,7 @@ def apply_update(
         )
         path = write_windows_helper(script, workdir=workdir)
         try:
-            process = spawn(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    path,
-                ],
-                close_fds=True,
-                **proc.detached_kwargs(is_windows=True),
-            )
+            process = _spawn_windows_helper(path, spawn)
         except OSError as exc:
             raise UpdateError(
                 f"impossible de lancer le programme d'installation: {exc}",
@@ -1277,19 +1336,7 @@ def rollback(
         script = build_windows_rollback_script(backup, target, parent_pid)
         path = write_windows_helper(script, workdir=workdir)
         try:
-            process = spawn(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    path,
-                ],
-                close_fds=True,
-                **proc.detached_kwargs(is_windows=True),
-            )
+            process = _spawn_windows_helper(path, spawn)
         except OSError as exc:
             raise UpdateError(
                 f"impossible de lancer le programme d'installation: {exc}", kind="install"
@@ -1382,17 +1429,6 @@ def run(
         staged = stage_archive(archive, workdir, runner=runner)
     verify_staged_version(staged, release.get("version", ""), is_windows=is_windows)
     target = target_app or installed_app_path(is_windows=is_windows)
-    helper_path, _process = apply_update(
-        staged,
-        target,
-        parent_pid=parent_pid,
-        workdir=workdir,
-        spawn=spawn,
-        is_windows=is_windows,
-        expected_version=release.get("version", ""),
-        result_path=result_path or "",
-    )
-    _step("helper_started", version=release.get("version", ""), helper=str(helper_path))
     if result_path:
         write_update_result(
             result_path,
@@ -1400,6 +1436,22 @@ def run(
             release.get("version", ""),
             target=target,
         )
+    try:
+        helper_path, _process = apply_update(
+            staged,
+            target,
+            parent_pid=parent_pid,
+            workdir=workdir,
+            spawn=spawn,
+            is_windows=is_windows,
+            expected_version=release.get("version", ""),
+            result_path=result_path or "",
+        )
+    except Exception:
+        if result_path:
+            clear_update_result(result_path)
+        raise
+    _step("helper_started", version=release.get("version", ""), helper=str(helper_path))
     applied = dict(release)
     applied.update(
         {

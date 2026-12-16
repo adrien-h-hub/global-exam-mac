@@ -66,7 +66,7 @@ def _design_dashboard(monkeypatch, tmp_path, installed, entries=None, owner=Fals
     monkeypatch.setattr(app.config, "BATCH_STATE_PATH", str(tmp_path / "batch.json"))
     dashboard = types.SimpleNamespace(
         appearance="light",
-        version="3.7.2",
+        version="3.7.3",
         platform_name="macOS",
         db_status=True,
         _closed=False,
@@ -77,6 +77,27 @@ def _design_dashboard(monkeypatch, tmp_path, installed, entries=None, owner=Fals
         settings=state.normalise_settings({}),
         _full_size=(1120, 760),
         _log_box_height=120,
+        _update_view={
+            "state": "idle",
+            "version": app.CURRENT_VERSION,
+            "ratio": 0.0,
+            "received": 0,
+            "total": 0,
+            "step": 1,
+            "error": "",
+            "percent": 0,
+        },
+        _available_update=None,
+        _update_checking=False,
+        _update_installing=False,
+        _update_restart_pending=False,
+        _updating_version="",
+        _update_release_url=app.RELEASE_PAGE_URL,
+        _update_logged_percent=None,
+        _update_step_sha_logged=False,
+        _update_step_helper_logged=False,
+        _update_events=None,
+        _update_poll_job=None,
         _static_texts=[],
         _themed_buttons=[],
         _tool_buttons=[],
@@ -128,6 +149,8 @@ def _design_dashboard(monkeypatch, tmp_path, installed, entries=None, owner=Fals
         "_sync_rhythm_buttons",
         "_sync_question_buttons",
         "_reset_update_button",
+        "_refresh_update_view",
+        "_refresh_update_pill",
         "_update_locked",
         "_build_next_step_card",
         "show_page",
@@ -224,6 +247,11 @@ def test_design_b_layout_constants_and_colors():
     assert design_b.HISTORY_CHART_WIDTH == 640
     assert design_b.MULTI_CARD_WIDTH == 600
     assert design_b.OWNER_CARD_WIDTH == 600
+    assert design_b.UPDATE_LEFT_WIDTH == 600
+    assert design_b.UPDATE_RIGHT_WIDTH == 340
+    assert design_b.UPDATE_ROW_GAP == 16
+    assert design_b.UPDATE_STEP_ROW_WIDTH == 560
+    assert design_b.UPDATE_BAR_HEIGHT == 14
     assert design_b.QUESTION_BUTTON_WIDTH == 170
     assert design_b.RHYTHM_BUTTON_WIDTH == 180
     assert design_b.LANGUAGE_SWITCH_WIDTH == 64
@@ -256,6 +284,7 @@ def test_dashboard_uses_grid_widths_and_rail_icons(monkeypatch, tmp_path):
     assert dashboard.nav_buttons["settings"].kwargs["text"] == "⚙"
     assert dashboard.nav_buttons["history"].kwargs["text"] == "◷"
     assert dashboard.nav_buttons["multi"].kwargs["text"] == "⧉"
+    assert dashboard.nav_buttons["update"].kwargs["text"] == "↻"
     assert dashboard.owner_btn is None
     assert dashboard.questions_frame.kwargs["width"] == 600
     assert dashboard.questions_frame.kwargs["corner_radius"] == 14
@@ -267,6 +296,13 @@ def test_dashboard_uses_grid_widths_and_rail_icons(monkeypatch, tmp_path):
     assert all(card.kwargs["width"] == 200 for card in dashboard.history_stat_cards)
     assert dashboard.multi_card.kwargs["width"] == 600
     assert dashboard.owner_card.kwargs["width"] == 600
+    assert dashboard.update_left_card.kwargs["width"] == 600
+    assert dashboard.update_state_card.kwargs["width"] == 340
+    assert dashboard.update_failure_card.kwargs["width"] == 340
+    assert all(row.kwargs["width"] == 560 for row in dashboard.update_step_rows)
+    assert dashboard.update_bar.height == design_b.UPDATE_BAR_HEIGHT
+    assert dashboard.update_bar.frame.kwargs["fg_color"] == design_b.SOFT
+    assert dashboard.update_bar.fill.kwargs["fg_color"] == design_b.ACCENT
     assert design_b.LANGUAGE_SWITCH_WIDTH == 64
     for button in dashboard.question_buttons.values():
         assert button.kwargs["width"] == 170
@@ -296,7 +332,7 @@ def test_login_card_is_centred_520_px(monkeypatch):
     monkeypatch.setattr(app, "LanguageSwitch", FakeWidget)
     login = types.SimpleNamespace(
         appearance="light",
-        version="3.7.2",
+        version="3.7.3",
         platform_name="macOS",
         session=types.SimpleNamespace(load=lambda: {}),
         configure=lambda **kwargs: None,
@@ -675,6 +711,7 @@ def test_design_b_and_multi_strings_exist_in_both_languages():
         "nav.settings",
         "nav.history",
         "nav.multi",
+        "nav.update",
         "nav.owner",
         "login.authenticate",
         "login.create_account",
@@ -730,6 +767,43 @@ def test_design_b_and_multi_strings_exist_in_both_languages():
         "update.prompt.body",
         "update.prompt.later",
         "update.prompt.now",
+        "update.pill",
+        "update.screen.caption.idle",
+        "update.screen.caption.checking",
+        "update.screen.caption.available",
+        "update.screen.caption.downloading",
+        "update.screen.caption.installing",
+        "update.screen.caption.restarting",
+        "update.screen.caption.up_to_date",
+        "update.screen.caption.failed",
+        "update.screen.title",
+        "update.screen.line",
+        "update.screen.detail.download",
+        "update.screen.detail.download_unknown",
+        "update.screen.detail.verify",
+        "update.screen.detail.install",
+        "update.screen.detail.restart",
+        "update.screen.detail.done",
+        "update.screen.detail.ready",
+        "update.screen.percent",
+        "update.screen.step.verify",
+        "update.screen.step.download",
+        "update.screen.step.install",
+        "update.screen.step.restart",
+        "update.screen.state_title",
+        "update.screen.state.idle",
+        "update.screen.state.checking",
+        "update.screen.state.available",
+        "update.screen.state.downloading",
+        "update.screen.state.installing",
+        "update.screen.state.restarting",
+        "update.screen.state.up_to_date",
+        "update.screen.state.failed",
+        "update.screen.dont_close",
+        "update.screen.failure_title",
+        "update.screen.failure_body",
+        "update.screen.ready",
+        "update.restart_failed_detail",
     ]
     for key in keys:
         assert key in i18n.CATALOG["en"], key

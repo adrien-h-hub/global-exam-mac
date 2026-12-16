@@ -1,5 +1,31 @@
 # OrbitAutoPilot release notes
 
+## 3.7.3
+
+### Français
+
+Cette version corrige la mise à jour Windows et ajoute l’onglet **Mise à jour** approuvé.
+
+- **Mise à jour Windows fiable.** Le programme d’installation est lancé entièrement caché : aucune fenêtre de terminal ni de PowerShell n’apparaît, sur Windows comme sur macOS. Il attend la fermeture réelle de l’application, remplace le fichier `.exe`, vérifie le SHA-256 et la version, puis redémarre automatiquement la nouvelle application. L’application force sa fermeture si la fenêtre ne répond plus, pour que l’installation ne reste jamais bloquée.
+- **Erreurs claires.** En cas d’échec, l’ancienne version est restaurée et relancée. L’écran **Mise à jour** affiche l’erreur exacte avec le bouton **Télécharger la 3.7.3**.
+- **Nouvel onglet Mise à jour.** Une icône **↻** dans la barre de gauche ouvre l’écran **Mise à jour** : carte de progression de 600 px, barre de progression réelle en octets reçus, pourcentage, quatre étapes (vérification, téléchargement, installation, redémarrage automatique), pastille **3.7.3 disponible**, cartes **ÉTAT** et **EN CAS D’ÉCHEC**. Les textes sont identiques en français et en anglais.
+- **Bouton Mettre à jour maintenant.** Quand une nouvelle version est trouvée, l’écran affiche **Mettre à jour maintenant** ; quand elle est installée, il affiche **Tu as la dernière version (3.7.3)**.
+- **Fichiers de version.** `Global-Exam-Bot-3.7.3-windows-x64.zip` et `Global-Exam-Bot-3.7.3-macOS.dmg` quand elle est publiée.
+
+**Ce que vous devez faire depuis la 3.7.2.** La 3.7.2 ne sait pas installer sa propre mise à jour correctement : téléchargez une seule fois `Global-Exam-Bot-3.7.3-windows-x64.zip` depuis la page des versions, décompressez-le et remplacez `Global Exam Bot.exe` dans votre dossier par le nouveau fichier, puis lancez-le. Les mises à jour suivantes se feront seules depuis l’onglet **Mise à jour**. Sur macOS, ouvrez le DMG et glissez **Global Exam Bot** dans **Applications**.
+
+### English
+
+This release fixes the Windows updater and adds the approved **Update** tab.
+
+- **Reliable Windows update.** The installer helper now runs fully hidden: no console, terminal or PowerShell window appears, on Windows or macOS. It waits for the app to actually close, replaces the `.exe`, verifies SHA-256 and the version, then restarts the new app automatically. The app forces its own exit if the window ever stalls, so an update cannot hang half-closed.
+- **Clear errors.** On failure, the previous version is restored and relaunched. The **Update** screen shows the exact error with a **Download 3.7.3** button.
+- **New Update tab.** A **↻** icon in the left rail opens the **Update** screen: a 600 px progress card, a real progress bar driven by received bytes, a percentage, four steps (version check, download, installation, automatic restart), a **3.7.3 available** pill, and the **STATE** and **IF IT FAILS** cards. French and English texts are identical in layout and width.
+- **Update now button.** When a new version is found, the screen shows **Update now**; when installed, it shows **You have the latest version (3.7.3)**.
+- **Release files.** `Global-Exam-Bot-3.7.3-windows-x64.zip` and `Global-Exam-Bot-3.7.3-macOS.dmg` when published.
+
+**What to do from 3.7.2.** The 3.7.2 updater cannot install its own update reliably: download `Global-Exam-Bot-3.7.3-windows-x64.zip` once from the release page, extract it and replace `Global Exam Bot.exe` in your folder with the new file, then run it. Later updates install themselves from the **Update** tab. On macOS, open the DMG and drag **Global Exam Bot** to **Applications**.
+
 ## 3.7.2
 
 ### Français

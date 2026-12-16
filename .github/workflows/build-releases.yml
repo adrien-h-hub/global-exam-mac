@@ -129,6 +129,12 @@ jobs:
           python scripts/verify_windows_helper.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Verify real 3.7.2 to 3.7.3 hidden update
+        shell: pwsh
+        run: |
+          python scripts/verify_windows_real_update.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Zip the exe
         shell: pwsh
         run: |
