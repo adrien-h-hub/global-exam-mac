@@ -490,7 +490,8 @@ def test_hour_picker_merges_selected_hours_and_saves_across_restart(tmp_path, mo
     assert statuses[-1][0] == "planner.error.score"
 
 
-def test_toggle_planner_hour_updates_button_style_and_selection():
+def test_toggle_planner_hour_updates_button_style_and_selection(monkeypatch):
+    monkeypatch.setattr(app, "_font", lambda *_args, **_kwargs: None)
     button = Configured()
     dashboard = types.SimpleNamespace(
         planner_hour_buttons={0: {9: button}},
