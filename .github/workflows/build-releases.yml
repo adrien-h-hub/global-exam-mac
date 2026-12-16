@@ -79,7 +79,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --only-binary=cryptography -r requirements.txt "pyinstaller>=6.10,<7"
+          # PyInstaller 6.9.0 is deliberate: 6.10+ leaves _PYI_* variables in
+          # the running app's environment, and helpers from 3.7.12/3.7.13
+          # cannot clear them before relaunching this build.
+          python -m pip install --only-binary=cryptography -r requirements.txt "pyinstaller==6.9.0"
 
       - name: Write ge_secrets.json for build
         shell: bash
@@ -173,7 +176,9 @@ jobs:
           "$PYTHON" -m pip install --upgrade pip
           # A source build of cryptography links the build machine's OpenSSL and
           # produces a bundle that cannot load in the .app; refuse to fall back.
-          "$PYTHON" -m pip install --only-binary=cryptography -r requirements.txt "pyinstaller>=6.10,<7"
+          # Keep PyInstaller 6.9.0 for compatibility with old 3.7.12/3.7.13
+          # update helpers that relaunch this build with inherited _PYI_* vars.
+          "$PYTHON" -m pip install --only-binary=cryptography -r requirements.txt "pyinstaller==6.9.0"
           # Some wheels (Pillow, cffi, pydantic-core and a few others) are still
           # single-architecture; merge their arm64 slices from the matching
           # arm64 wheels so PyInstaller's universal2 build has every slice.

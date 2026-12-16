@@ -1406,6 +1406,37 @@ def _powershell_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def windows_relaunch_environment(environ=None):
+    """Return an environment that forces a fresh PyInstaller one-file start.
+
+    PyInstaller 6.10+ leaves ``_PYI_ARCHIVE_FILE`` and
+    ``_PYI_APPLICATION_HOME_DIR`` in the running app's environment.  A helper
+    spawned from that app inherits them, and a relaunched exe at the same path
+    then reuses the old, soon-deleted ``_MEI`` directory instead of unpacking
+    itself.  Clear those variables and request an explicit reset.
+    """
+    source = os.environ if environ is None else environ
+    cleaned = {
+        key: value
+        for key, value in source.items()
+        if not key.upper().startswith("_PYI_") and key.upper() != "_MEIPASS2"
+    }
+    cleaned["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return cleaned
+
+
+def _windows_reset_environment_lines():
+    """PowerShell lines that clear an inherited PyInstaller environment."""
+    return [
+        "$env:PYINSTALLER_RESET_ENVIRONMENT = '1'",
+        "foreach ($orbitEnvName in @('_PYI_ARCHIVE_FILE', "
+        "'_PYI_APPLICATION_HOME_DIR', '_PYI_PARENT_PROCESS_LEVEL', "
+        "'_PYI_SPLASH_IPC', '_PYI_LINUX_PROCESS_NAME', '_MEIPASS2')) {",
+        "  try { [Environment]::SetEnvironmentVariable($orbitEnvName, $null) } catch { }",
+        "}",
+    ]
+
+
 def _powershell_unlock_function():
     """PowerShell helper that waits until Windows releases an executable file."""
     return [
@@ -1521,6 +1552,7 @@ def build_windows_helper_script(
     previous_sidecar = _powershell_quote(previous_app_path(target_exe) + ".version")
     target_dir = _powershell_quote(ntpath.dirname(str(target_exe)) or ".")
     lines = ["$ErrorActionPreference = 'Stop'"]
+    lines += _windows_reset_environment_lines()
     lines += _powershell_unlock_function()
     lines += [
         "function Get-OrbitFileHash {",
@@ -1718,6 +1750,41 @@ def build_windows_helper_script(
             "  exit 1",
             "}",
         ]
+        if backup:
+            lines += [
+                "$startupFailed = $false",
+                "$startupDetail = ''",
+                "if ($null -eq $newProcess) {",
+                "  $startupFailed = $true",
+                "  $startupDetail = 'the new version did not start'",
+                "} else {",
+                "  try {",
+                "    if ($newProcess.WaitForExit(5000)) {",
+                "      if ($newProcess.ExitCode -ne 0) {",
+                "        $startupFailed = $true",
+                "        $startupDetail = 'the new version exited during startup (code ' + $newProcess.ExitCode + ')'",
+                "      }",
+                "    }",
+                "  } catch { }",
+                "}",
+                "if ($startupFailed) {",
+                f"  if (Test-Path -LiteralPath {previous}) {{",
+                f"    try {{ Copy-Item -LiteralPath {previous} -Destination {target} "
+                "-Force -ErrorAction Stop } catch { }",
+                f"    if (Test-Path -LiteralPath {previous_sidecar}) {{ try {{ Copy-Item -LiteralPath "
+                f"{previous_sidecar} -Destination {sidecar} -Force -ErrorAction Stop }} catch {{ }} }}",
+                f"    else {{ try {{ Remove-Item -LiteralPath {sidecar} "
+                "-Force -ErrorAction SilentlyContinue } catch { } }",
+                "  }",
+                "  Remove-OrbitObsolete",
+            ]
+            if result_path:
+                lines.append("  Write-OrbitUpdateResult 'failed' $startupDetail")
+            lines += [
+                f"  try {{ Start-Process -FilePath {target} -WorkingDirectory {target_dir} -ErrorAction Stop }} catch {{ }}",
+                "  exit 1",
+                "}",
+            ]
     lines.append("Remove-OrbitObsolete")
     if workdir:
         lines.append(
@@ -1745,6 +1812,7 @@ def build_windows_relocation_script(
         if root and root not in roots:
             roots.append(str(root))
     lines = ["$ErrorActionPreference = 'Continue'"]
+    lines += _windows_reset_environment_lines()
     lines += _powershell_unlock_function()
     lines += _windows_cleanup_function_lines(
         target_exe, old_exe=source_exe, roots=roots
@@ -1816,7 +1884,7 @@ def relocate_windows_install(
     )
     path = write_windows_helper(script, workdir=workdir)
     try:
-        _spawn_windows_helper(path, spawn or subprocess.Popen)
+        _spawn_windows_helper(path, spawn or subprocess.Popen, environ=environ)
     except OSError:
         return False
     return True
@@ -1838,6 +1906,7 @@ def build_windows_rollback_script(backup_exe, target_exe, parent_pid, relaunch=T
     backup_sidecar = _powershell_quote(str(backup_exe) + ".version")
     target_sidecar = _powershell_quote(str(target_exe) + ".version")
     lines = ["$ErrorActionPreference = 'Stop'"]
+    lines += _windows_reset_environment_lines()
     lines += _powershell_unlock_function()
     lines += [
         f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) "
@@ -1968,7 +2037,7 @@ def _windows_helper_command(path):
     ]
 
 
-def _spawn_windows_helper(path, spawn):
+def _spawn_windows_helper(path, spawn, environ=None):
     """Start PowerShell fully hidden with no inherited console handles."""
     return spawn(
         _windows_helper_command(path),
@@ -1976,6 +2045,7 @@ def _spawn_windows_helper(path, spawn):
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env=windows_relaunch_environment(environ),
         **proc.detached_kwargs(is_windows=True),
     )
 

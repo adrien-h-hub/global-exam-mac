@@ -1,5 +1,27 @@
 # OrbitAutoPilot release notes
 
+## 3.7.14
+
+### Français
+
+Cette version corrige la mise à jour Windows qui empêchait l'application de démarrer après le passage de la 3.7.12 à la 3.7.13. Aucun changement de base de données ni de migration.
+
+- **Cause du blocage.** L'application 3.7.12 transmettait au programme d'installation une variable interne de PyInstaller qui désignait son ancien dossier temporaire `_MEI`. Le nouvel exe 3.7.13 croyait donc être un sous-processus de l'ancienne version et essayait de charger ses fichiers dans ce dossier temporaire, supprimé dès la fermeture de l'ancienne application. L'application ne pouvait plus démarrer.
+- **Correction de la mise à jour.** Le programme d'installation efface maintenant les variables PyInstaller héritées et force un démarrage propre du nouvel exe. La version 3.7.14 est aussi construite avec un bootloader compatible avec les anciens programmes d'installation 3.7.12 et 3.7.13, pour que la mise à jour depuis ces versions fonctionne aussi.
+- **Retour arrière automatique.** Si le nouvel exe s'arrête immédiatement au démarrage, le programme d'installation restaure l'ancienne version, relance l'application et affiche un message clair avec le lien de téléchargement.
+- **Erreur de démarrage lisible.** Si l'application échoue avant l'ouverture de la fenêtre, elle écrit l'erreur dans son journal et affiche une boîte de dialogue au lieu de se fermer sans rien dire.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.14-windows-x64.zip` et `Global-Exam-Bot-3.7.14-macOS.dmg`.
+
+### English
+
+This release fixes the Windows update that left the app unable to start after updating from 3.7.12 to 3.7.13. No database or migration change.
+
+- **Root cause.** The 3.7.12 app passed an internal PyInstaller variable to the update helper that pointed to its old `_MEI` temporary folder. The new 3.7.13 exe therefore treated itself as a subprocess of the old version and tried to load its files from that temporary folder, which was deleted when the old app closed. The app could not start.
+- **Update fix.** The update helper now clears inherited PyInstaller variables and forces a clean start of the new exe. Version 3.7.14 is also built with a bootloader compatible with the old 3.7.12 and 3.7.13 helpers, so updating from those versions works too.
+- **Automatic rollback.** If the new exe exits immediately during startup, the helper restores the previous version, relaunches the app and shows a clear message with the download link.
+- **Readable startup error.** If the app fails before its window opens, it writes the error to its log and shows a dialog instead of closing silently.
+- **Planned release files.** `Global-Exam-Bot-3.7.14-windows-x64.zip` and `Global-Exam-Bot-3.7.14-macOS.dmg`.
+
 ## 3.7.13
 
 ### Français

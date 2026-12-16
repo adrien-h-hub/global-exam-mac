@@ -13206,8 +13206,18 @@ def show_fatal_error(message):
     config.emit(f"[!] FATAL: {message}")
     try:
         tk_messagebox.showerror(f"{APP_NAME} v{CURRENT_VERSION}", message)
+        return
     except (tk.TclError, RuntimeError):
         pass
+    if IS_WINDOWS:
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(
+                0, str(message), f"{APP_NAME} v{CURRENT_VERSION}", 0x10
+            )
+        except Exception:
+            pass
 
 
 def self_test():
@@ -13392,7 +13402,12 @@ def main(argv=None):
             elif sys.platform == "darwin":
                 cleanup_macos_installs(running_app=running_app_path())
         except Exception:
-            pass
+            logger = logging.getLogger(logging_setup.LOGGER_NAME)
+            try:
+                logger.exception("Startup relocation/cleanup failed")
+            except Exception:
+                pass
+            config.emit("[!] " + traceback.format_exc())
 
     # Never run two copies at once. The 24-7 supervisor already holds the
     # lock and passes the flag to its child.
@@ -13404,9 +13419,39 @@ def main(argv=None):
             return 0
     try:
         return _run_gui(saved_settings, argv)
+    except Exception as exc:
+        _report_startup_failure(exc)
+        return 1
     finally:
         if lock is not None:
             lock.release()
+
+
+def _report_startup_failure(exc):
+    """Log a pre-window startup failure and show a readable dialog."""
+    details = traceback.format_exc()
+    if details.strip() == "NoneType: None":
+        details = f"{exc.__class__.__name__}: {exc}"
+    report = "Startup failed:\n" + details
+    logger = logging.getLogger(logging_setup.LOGGER_NAME)
+    if not logger.handlers:
+        try:
+            logging_setup.configure()
+        except Exception:
+            pass
+        logger = logging.getLogger(logging_setup.LOGGER_NAME)
+    try:
+        logger.error(report)
+    except Exception:
+        pass
+    config.emit(report)
+    show_fatal_error(
+        i18n.t(
+            "startup.failed",
+            detail=f"{exc.__class__.__name__}: {exc}",
+            url=RELEASE_PAGE_URL,
+        )
+    )
 
 
 _MAC_POST_LOGIN_ERRORS = []

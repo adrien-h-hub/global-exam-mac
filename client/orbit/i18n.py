@@ -201,6 +201,7 @@ CATALOG = {
         "owner.error.request_failed": "The server could not be reached.",
         "owner.error.invalid_date": "Enter a date like 2026-12-31.",
         "owner.error.invalid_slots": "Enter a number of devices from 1 to 5.",
+        "startup.failed": "The app could not start.\n\n{detail}\n\nIf this happened after an update, download the latest version here:\n{url}\n\nThe details were saved in the app log.",
         # -- startup loading screen --------------------------------------
         "loading.window_title": "OrbitAutoPilot · Start-up",
         "loading.eyebrow": "Start-up",
@@ -1133,6 +1134,7 @@ CATALOG = {
         "owner.error.request_failed": "Le serveur n'a pas pu être joint.",
         "owner.error.invalid_date": "Entrez une date comme 2026-12-31.",
         "owner.error.invalid_slots": "Entrez un nombre d'appareils de 1 à 5.",
+        "startup.failed": "L'application n'a pas pu démarrer.\n\n{detail}\n\nSi cela s'est produit après une mise à jour, téléchargez la dernière version ici :\n{url}\n\nLes détails ont été enregistrés dans le journal de l'application.",
         "loading.window_title": "OrbitAutoPilot · Démarrage",
         "loading.eyebrow": "Démarrage",
         "loading.headline": "Préparation\nde votre orbite.",

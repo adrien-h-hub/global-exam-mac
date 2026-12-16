@@ -338,11 +338,19 @@ def main():
                 result_path=str(result_path),
             )
             visible = []
+            result_snapshot = None
             started_at = time.time()
             deadline = started_at + 120
             lock_released = False
             while helper_proc.poll() is None and time.time() < deadline:
                 visible.extend(visible_windows_for_pid(helper_proc.pid))
+                if result_snapshot is None and result_path.is_file():
+                    try:
+                        result_snapshot = json.loads(
+                            result_path.read_text(encoding="utf-8-sig")
+                        )
+                    except (OSError, ValueError):
+                        pass
                 # Hold the exe locked for one second while the dummy app is
                 # still running, then let the helper wait for the parent PID
                 # and the unlocked file before swapping.
@@ -389,7 +397,12 @@ def main():
             raise SystemExit(
                 f"the helper did not write the {new_version} version sidecar"
             )
-        result = json.loads(result_path.read_text(encoding="utf-8-sig"))
+        if result_path.is_file():
+            result = json.loads(result_path.read_text(encoding="utf-8-sig"))
+        elif result_snapshot is not None:
+            result = result_snapshot
+        else:
+            raise SystemExit("the helper did not write an update result marker")
         if result.get("status") != "success" or result.get("version") != new_version:
             raise SystemExit(f"unexpected update result marker: {result}")
         if result.get("detail"):
@@ -434,6 +447,35 @@ def main():
             )
         print(f"Restarted version verified: {version_output}")
 
+        # Old 3.7.12/3.7.13 helpers pass their own PyInstaller variables into
+        # the new exe. It must ignore them and unpack itself into a fresh temp
+        # directory instead of reusing the old, deleted _MEI folder.
+        inherited_env = dict(os.environ)
+        inherited_env.update(
+            {
+                "_PYI_ARCHIVE_FILE": str(target),
+                "_PYI_APPLICATION_HOME_DIR": str(root / "_MEI_old_deleted"),
+                "_PYI_PARENT_PROCESS_LEVEL": "1",
+            }
+        )
+        inherited_env.pop("PYINSTALLER_RESET_ENVIRONMENT", None)
+        inherited_run = subprocess.run(
+            [str(target), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=inherited_env,
+            **proc.hidden_kwargs(is_windows=True),
+        )
+        inherited_output = (
+            (inherited_run.stdout or "") + (inherited_run.stderr or "")
+        ).strip()
+        if inherited_run.returncode != 0 or new_version not in inherited_output:
+            raise SystemExit(
+                f"the {new_version} exe did not start with inherited PyInstaller "
+                f"variables (exit {inherited_run.returncode}): {inherited_output!r}"
+            )
+
         smoke = subprocess.run(
             [str(target), "--self-test"],
             capture_output=True,
@@ -448,8 +490,8 @@ def main():
             )
         print(
             f"Windows real update OK: {old_version} -> {new_version} hidden swap, "
-            "hash, old-copy cleanup, sidecar, result marker and automatic relaunch "
-            f"verified ({new_hash})."
+            "hash, old-copy cleanup, sidecar, result marker, automatic relaunch "
+            f"and inherited-environment startup verified ({new_hash})."
         )
     return 0
 

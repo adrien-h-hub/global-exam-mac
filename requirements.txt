@@ -1,5 +1,6 @@
-# Runtime dependencies for the OrbitAutoPilot client (v3.7.13).
-# PyInstaller is deliberately not listed here: it is only needed for builds.
+# Runtime dependencies for the OrbitAutoPilot client (v3.7.14).
+# PyInstaller is deliberately not listed here: it is only needed for builds
+# (pinned to 6.9.0 in the release workflow for compatibility with old helpers).
 customtkinter>=5.2,<6
 beautifulsoup4>=4.12,<5
 # Playwright 1.57 switched to Chrome for Testing and 1.59 dropped macOS 11.
