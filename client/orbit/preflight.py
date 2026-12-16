@@ -547,7 +547,7 @@ def _is_globalexam_host(host):
     return value == "global-exam.com" or value.endswith(".global-exam.com")
 
 
-def evaluate_page_state(state):
+def evaluate_page_state(state, require_activity=True):
     """Turn a page probe into a signed-in / reachable result."""
     data = state if isinstance(state, dict) else {}
     if data.get("not_ready"):
@@ -575,12 +575,16 @@ def evaluate_page_state(state):
     activity = bool(data.get("has_activity")) or (
         "/activity/" in path and "/result" not in path
     )
-    if not activity:
+    if not activity and require_activity:
         return _check("globalexam", "fail", "activity_missing", url[:160])
+    if not activity and not require_activity:
+        # The automatic flow signs in on the home page first, then opens the
+        # activity list itself.  A signed-in home page is valid preflight.
+        return _check("globalexam", "ok", "signed_in", url[:160])
     return _check("globalexam", "ok", "signed_in", url[:160])
 
 
-def check_globalexam(probe=None):
+def check_globalexam(probe=None, require_activity=True):
     """Check the GlobalExam page is reachable, signed in and on an activity."""
     if probe is None:
         return _check("globalexam", "fail", "not_ready", "no page probe")
@@ -588,7 +592,7 @@ def check_globalexam(probe=None):
         state = probe()
     except Exception as exc:
         return _check("globalexam", "fail", "unreachable", _first_line(exc))
-    return evaluate_page_state(state)
+    return evaluate_page_state(state, require_activity=require_activity)
 
 
 def resolve_report(checks):

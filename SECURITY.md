@@ -1,6 +1,6 @@
 # OrbitAutoPilot security and data note
 
-Last updated: 2026-12-16 · Current release: 3.7.12
+Last updated: 2026-12-16 · Current release: 3.7.13
 
 OrbitAutoPilot (published as **Global Exam Bot**) is a desktop application for
 macOS 11 or newer (Universal2) and Windows 10 or newer (x64). This document
@@ -149,15 +149,18 @@ confirmation.
   build refuses a privileged key or a URL that is not `https://`. The file is
   git-ignored and is never committed.
 - The GitHub Actions secret `GE_SECRETS_JSON` holds the same URL and publishable
-  key only. The database password, service-role key and JWT signing keys stay
-  server-side and are never put in the client, a build artifact, a Gist or Git.
+  key only; `DISCORD_WEBHOOK_URL` (or the same key inside `GE_SECRETS_JSON`) is
+  added to the bundled `ge_secrets.json` for support ticket alerts. The database
+  password, service-role key and JWT signing keys stay server-side and are
+  never put in the client, a build artifact, a Gist or Git.
 - The SQL migrations in `supabase/migrations/` define the licence tables, RPCs
   and grants. Passwords are stored as bcrypt hashes; public table access is
   revoked and the publishable client uses only the granted RPCs.
 - The distributed macOS and Windows builds are unsigned unless the signing
   secrets are configured. The updater relies on HTTPS and the manifest SHA-256
   digest, and reports `signed` and `notarized` from the manifest.
-- Supported installs are 3.6.0 and newer. The current release is 3.7.12, which
-  includes the verified macOS and Windows updater paths and removes old program
-  copies on update/install. Versions 3.5.6 and older cannot sign in and should
-  not be distributed.
+- Supported installs are 3.6.0 and newer. The current release is 3.7.13, which
+  adds the support ticket Discord alert (webhook in `ge_secrets.json`), the live
+  Bot screen, background tray mode, hidden GlobalExam sign-in and automatic
+  activity navigation. Versions 3.5.6 and older cannot sign in and should not
+  be distributed.

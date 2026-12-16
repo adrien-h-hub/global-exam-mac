@@ -12,6 +12,7 @@ import re
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import traceback
 import uuid
@@ -20,6 +21,7 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
+from . import globalexam
 from . import i18n
 from . import pacing
 from . import proc
@@ -130,6 +132,13 @@ COOKIE_ACCEPT_LABELS = COOKIE_ACCEPT_ALL_LABELS + (
     "D'accord",
 )
 COOKIE_CLOSE_LABELS = ("Fermer", "Close", "×", "✕", "X")
+# Off-screen fallback when a site blocks headless Chromium.  The window is
+# still non-headless, but placed far outside the visible desktop.
+DESKTOP_VIEWPORT = {"width": 1440, "height": 900}
+HIDDEN_WINDOW_ARGS = (
+    "--window-position=-32000,-32000",
+    "--window-size=1440,900",
+)
 
 # Wait until the slide really shows its answer choices before clicking.
 _ANSWER_READY_SCRIPT = r"""
@@ -919,14 +928,15 @@ def select_browser_page(pages, start_url):
     return items[0]
 
 
-def build_launch_plan(profile_dir, browser_args, installed, chromium_ready):
-    """Ordered launch attempts: installed browsers first, then Playwright Chromium."""
-    viewport = {"width": 1280, "height": 800}
+def build_launch_plan(profile_dir, browser_args, installed, chromium_ready, headless=False):
+    """Ordered launch attempts; hidden mode prefers Playwright Chromium."""
+    viewport = dict(DESKTOP_VIEWPORT)
+    hidden = bool(headless)
     plan = []
     for candidate in installed:
         options = {
             "user_data_dir": profile_dir,
-            "headless": False,
+            "headless": hidden,
             "viewport": viewport,
             "args": browser_args,
             "timeout": 15000,
@@ -938,7 +948,7 @@ def build_launch_plan(profile_dir, browser_args, installed, chromium_ready):
             "Playwright Chromium (persistent)",
             {
                 "user_data_dir": profile_dir,
-                "headless": False,
+                "headless": hidden,
                 "viewport": viewport,
                 "args": browser_args,
                 "timeout": 15000,
@@ -947,9 +957,13 @@ def build_launch_plan(profile_dir, browser_args, installed, chromium_ready):
         ))
         plan.append((
             "Playwright Chromium (clean)",
-            {"headless": False, "args": browser_args, "timeout": 15000},
+            {"headless": hidden, "args": browser_args, "timeout": 15000},
             False,
         ))
+    if hidden:
+        # Chromium's headless mode is the most reliable choice for an
+        # invisible session; installed browsers stay as fallbacks.
+        plan.sort(key=lambda item: 0 if "Chromium" in item[0] else 1)
     return plan
 
 
@@ -1330,6 +1344,23 @@ class BotController:
         self._last_progress_signature = None
         self._selector_checked_url = ""
 
+        # Single-account runs use a hidden browser: the GlobalExam account is
+        # signed in automatically from the app settings.  Multi mode attaches
+        # to its own browser through CDP and is not changed by this flag.
+        self.headless = True
+        self.globalexam_email = ""
+        self.globalexam_password = ""
+        self._globalexam_login_attempted = False
+        self._hidden_window_fallback = False
+        self._fresh_props_url = None
+        self.live_lock = threading.Lock()
+        self.live_frame = None
+        self.live_frame_at = 0.0
+        self.live_action = ""
+        self.live_action_at = 0.0
+        self.live_capture_enabled = False
+        self._live_capture_future = None
+
         self.target_activities = 5
         self.target_accuracy = 85
         self.time_per_activity_mins = 15
@@ -1360,6 +1391,175 @@ class BotController:
         self.rhythm_name = pacing.normalise_rhythm(name)
         self.rhythm.set_rhythm(self.rhythm_name)
         return self.rhythm_name
+
+    # -- GlobalExam account and live view -------------------------------
+    def set_globalexam_credentials(self, email, password):
+        """Keep the GlobalExam login in memory only; never write the password."""
+        self.globalexam_email = str(email or "").strip()
+        self.globalexam_password = str(password or "")
+        self._globalexam_login_attempted = False
+        return self.has_globalexam_credentials()
+
+    def clear_globalexam_credentials(self):
+        self.globalexam_email = ""
+        self.globalexam_password = ""
+        self._globalexam_login_attempted = False
+
+    def has_globalexam_credentials(self):
+        return bool(
+            str(getattr(self, "globalexam_email", "") or "").strip()
+            and str(getattr(self, "globalexam_password", "") or "")
+        )
+
+    def report_live_action(self, text):
+        """Remember the one line shown in the live Bot screen popup."""
+        line = " ".join(str(text or "").replace("\r", " ").replace("\n", " ").split())
+        if len(line) > 160:
+            line = line[:159] + "…"
+        with self.live_lock:
+            self.live_action = line
+            self.live_action_at = time.time()
+
+    def _cancel_live_capture(self):
+        future = getattr(self, "_live_capture_future", None)
+        self._live_capture_future = None
+        if future is not None:
+            try:
+                future.cancel()
+            except Exception:
+                pass
+
+    def set_live_view_active(self, active):
+        """Capture frames every second only while the live popup is open."""
+        active = bool(active)
+        self.live_capture_enabled = active
+        if not active:
+            self._cancel_live_capture()
+            return
+        loop = getattr(self, "loop", None)
+        page = getattr(self, "page", None)
+        if loop is None or not loop.is_running() or page is None:
+            return
+        if self._live_capture_future is not None and not self._live_capture_future.done():
+            return
+        try:
+            self._live_capture_future = asyncio.run_coroutine_threadsafe(
+                self._live_capture_loop(), loop
+            )
+        except Exception:
+            self._live_capture_future = None
+
+    async def _live_capture_loop(self):
+        try:
+            while (
+                getattr(self, "live_capture_enabled", False)
+                and not getattr(self, "shutdown_requested", False)
+                and getattr(self, "page", None) is not None
+            ):
+                await self.capture_live_frame()
+                await asyncio.sleep(1.0)
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+        finally:
+            self._live_capture_future = None
+
+    async def capture_live_frame(self, timeout=3.0):
+        """Grab one small JPEG frame from the bot page; keep the last good one."""
+        page = getattr(self, "page", None)
+        if page is None:
+            return False
+        try:
+            try:
+                shot = page.screenshot(
+                    type="jpeg", quality=55, timeout=int(float(timeout) * 1000)
+                )
+            except TypeError:
+                shot = page.screenshot()
+            if asyncio.iscoroutine(shot) or hasattr(shot, "__await__"):
+                shot = await asyncio.wait_for(shot, timeout=float(timeout))
+            if isinstance(shot, (bytes, bytearray)) and shot:
+                with self.live_lock:
+                    self.live_frame = bytes(shot)
+                    self.live_frame_at = time.time()
+                return True
+        except Exception:
+            return False
+        return False
+
+    def live_view_snapshot(self):
+        """Thread-safe copy for the Tk live popup timer."""
+        with self.live_lock:
+            frame = self.live_frame
+            frame_at = self.live_frame_at
+            action = self.live_action
+            action_at = self.live_action_at
+        return {
+            "frame": frame,
+            "frame_at": frame_at,
+            "action": action,
+            "action_at": action_at,
+            "running": bool(getattr(self, "running", False)),
+            "browser_ready": bool(getattr(self, "browser_ready", False)),
+            "question": int(getattr(self, "current_question", 0) or 0),
+            "total": int(getattr(self, "current_total_questions", 0) or 0),
+        }
+
+    async def _login_globalexam(self):
+        """Automatic sign-in using the GlobalExam email and password from the UI."""
+        if not self.has_globalexam_credentials() or self.page is None:
+            return False
+        self._globalexam_login_attempted = True
+        self.report_live_action(i18n.t("live.screen.action_login"))
+        self.set_status(i18n.t("globalexam.status.signing_in"))
+        self.log("[GLOBALEXAM] Signing in automatically...")
+        ok = await globalexam.login(
+            self.page,
+            self.globalexam_email,
+            self.globalexam_password,
+            log=self.log,
+        )
+        if ok:
+            self.log("[GLOBALEXAM] Automatic sign-in succeeded.")
+            self.report_live_action(i18n.t("live.screen.action_ready"))
+        else:
+            self.log(
+                "[GLOBALEXAM] Automatic sign-in failed. Check the GlobalExam email and password."
+            )
+            self.set_status(i18n.t("globalexam.status.login_failed"))
+            self.report_live_action(i18n.t("globalexam.status.login_failed"))
+        return ok
+
+    async def _ensure_activity_page(self):
+        """Make sure the page is on an activity, opening one from home if needed."""
+        url = str(getattr(self.page, "url", "") or "")
+        if globalexam.is_activity_page(url):
+            return True
+        if not globalexam.is_logged_in(self.page):
+            if not self.has_globalexam_credentials():
+                self.log(i18n.t("globalexam.log.no_account"))
+                self.set_status(i18n.t("globalexam.status.no_account"))
+                self.report_live_action(i18n.t("globalexam.log.no_account"))
+                return False
+            if not await self._login_globalexam():
+                return False
+        self.report_live_action(i18n.t("live.screen.action_activities"))
+        self.set_status(i18n.t("globalexam.status.opening_activities"))
+        self.log("[GLOBALEXAM] Looking for an available activity...")
+        opened = await globalexam.open_activity(
+            self.page, log=self.log, sleep=self._sleep
+        )
+        if not opened:
+            self.log("[GLOBALEXAM] No activity could be opened automatically.")
+            self.set_status(i18n.t("globalexam.status.activities_failed"))
+            return False
+        self.log("[GLOBALEXAM] Activity opened automatically.")
+        await self.close_popups()
+        self._reset_slide_tracking()
+        self.resume_url = str(getattr(self.page, "url", "") or "") or None
+        self.report_live_action(i18n.t("live.screen.action_activity_ready"))
+        return True
 
     async def _human_pause(self, seconds):
         """Sleep in small steps so Stop and Restart act at once.
@@ -1401,6 +1601,8 @@ class BotController:
         self.engine_ready_at = None
         self.resume_after_reconnect = bool(resume_intent) if preserve_resume else False
         self.engine_alive = False
+        self._fresh_props_url = None
+        self._cancel_live_capture()
         self.page = None
         self.context = None
         self.browser = None
@@ -1417,6 +1619,7 @@ class BotController:
 
     async def _close_browser(self):
         """Best-effort cleanup after a dead driver; never mask the real error."""
+        self._cancel_live_capture()
         context, browser = self.context, self.browser
         self.context = self.browser = self.page = None
         for resource in (context, browser):
@@ -1459,12 +1662,34 @@ class BotController:
         except Exception as exc:
             self.log(f"[WARNING] Event callback failed: {exc}")
 
+    @staticmethod
+    def _part_id_from_props(props, url=""):
+        if isinstance(props, dict):
+            exam_part = props.get("examPart")
+            data = exam_part.get("data") if isinstance(exam_part, dict) else None
+            if isinstance(data, dict) and data.get("id") is not None:
+                return data.get("id")
+        match = re.search(r"/content/([^/?#]+)", str(url or ""))
+        return match.group(1) if match else None
+
     def _activity_name(self, exam_part=None):
         data = exam_part
-        if not isinstance(data, dict):
-            data = (self.current_props or {}).get("examPart", {}).get("data", {})
-        if not isinstance(data, dict):
+        props = self.current_props or {}
+        if not isinstance(data, dict) or not data:
+            exam_data = props.get("examPart")
+            data = (
+                exam_data.get("data")
+                if isinstance(exam_data, dict)
+                else None
+            )
+        if not isinstance(data, dict) or not data:
+            activity = props.get("activity")
+            data = activity if isinstance(activity, dict) and activity else {}
+        if not isinstance(data, dict) or not data:
             return ""
+        translations = data.get("translations")
+        if isinstance(translations, dict) and translations.get("title"):
+            return str(translations["title"]).strip()[:80]
         for key in ("name", "title", "label", "code", "slug"):
             value = data.get(key)
             if value:
@@ -1641,27 +1866,46 @@ class BotController:
                 pass
 
     async def extract_initial_props(self):
+        """Read fresh page props from the app JSON script (and old fallbacks)."""
         try:
             live_props = await self.page.evaluate(
                 """() => {
+                    const script = document.querySelector('script[data-page="app"]');
+                    if (script) {
+                        try {
+                            const raw = script.textContent || script.getAttribute('data-page') || '';
+                            const data = JSON.parse(raw);
+                            if (data && data.props) return data.props;
+                        } catch (e) {}
+                    }
                     const app = document.getElementById('app');
                     if (app && app.__vue_app__) {
                         const pageProps = app.__vue_app__.config?.globalProperties?.$page?.props;
                         if (pageProps) return JSON.parse(JSON.stringify(pageProps));
                     }
                     if (app && app.dataset && app.dataset.page) {
-                        return JSON.parse(app.dataset.page).props || null;
+                        try {
+                            const data = JSON.parse(app.dataset.page);
+                            return (data && data.props) || null;
+                        } catch (e) {}
                     }
                     return null;
                 }"""
             )
-            if live_props and ("examPart" in live_props or "examQuestions" in live_props):
+            if live_props and (
+                "examPart" in live_props
+                or "examQuestions" in live_props
+                or "modeItems" in live_props
+            ):
                 return live_props
         except Exception:
             pass
 
         try:
             raw_html = await self.page.content()
+            props = globalexam.props_from_html(raw_html)
+            if props:
+                return props
             soup = BeautifulSoup(raw_html, "html.parser")
             app_div = soup.find(id="app")
             if app_div and app_div.get("data-page"):
@@ -1669,6 +1913,60 @@ class BotController:
         except Exception:
             pass
         return None
+
+    async def close_popups(self):
+        """Close every known GlobalExam pop-up, in a loop."""
+        if self.page is None:
+            return 0
+        return await globalexam.close_popups(
+            self.page, log=self.log, sleep=self._sleep
+        )
+
+    async def refresh_question_props(self):
+        """Reload the activity page so the JSON shows the current question."""
+        if self.page is None or not callable(getattr(self.page, "reload", None)):
+            return None
+        try:
+            await self.page.reload(wait_until="domcontentloaded", timeout=15000)
+        except Exception:
+            pass
+        await self._sleep(1.0)
+        await self.dismiss_cookie_popup()
+        await self.close_popups()
+        props = await self.extract_initial_props()
+        if props and "examPart" in props:
+            self.current_props = props
+            self.current_url = str(getattr(self.page, "url", "") or "")
+            meta = (props.get("activityPagination") or {}).get("meta") or {}
+            try:
+                self.current_question = max(
+                    0, int(meta.get("current_question_number") or 0)
+                )
+            except (TypeError, ValueError):
+                pass
+            part_id = self._part_id_from_props(
+                props, str(getattr(self.page, "url", "") or "")
+            )
+            if part_id is not None:
+                self.current_part_id = part_id
+            return props
+        return None
+
+    async def _switch_to_hidden_window_if_blocked(self):
+        """Use an off-screen non-headless window if the site blocks headless."""
+        if not getattr(self, "headless", True):
+            return False
+        if getattr(self, "_hidden_window_fallback", False):
+            return False
+        if self.page is None:
+            return False
+        if not await globalexam.looks_like_headless_block(self.page):
+            return False
+        self._hidden_window_fallback = True
+        self.log(
+            "[GLOBALEXAM] The site blocked the headless browser; retrying in a hidden off-screen window."
+        )
+        return True
 
     async def dismiss_cookie_popup(self):
         """Accept or close a visible cookie banner before it blocks a click."""
@@ -2309,6 +2607,7 @@ class BotController:
     async def _advance_special_slide(self, part_id, labels, step, allow_links=False):
         """Click an intro/correction next control, retry once, then report failure."""
         for _attempt in range(2):
+            await self.close_popups()
             clicked = await self.real_click_button_or_link(
                 labels, allow_links=allow_links
             )
@@ -2405,6 +2704,7 @@ class BotController:
                     f"[VALIDATE] Clicked '{clicked}' (attempt {attempt}/{VALIDATION_MAX_ATTEMPTS})."
                 )
                 await self._sleep(1.8)
+                await self.close_popups()
                 await self._record_score(q_num)
 
             next_clicked = None
@@ -2517,6 +2817,9 @@ class BotController:
                 "TRUE/FALSE",
                 "VRAI_FAUX",
                 "VRAI/FAUX",
+                "FILL_BLANK_SELECT",
+                "ASSOCIATE",
+                "SORTING",
             )
         )
 
@@ -2570,7 +2873,106 @@ class BotController:
                 return filename
         return None
 
+    @staticmethod
+    def _order_key(item, fallback):
+        raw = item.get("order") if isinstance(item, dict) else None
+        if raw is None:
+            raw = item.get("position") if isinstance(item, dict) else None
+        try:
+            return (0, float(raw), fallback)
+        except (TypeError, ValueError):
+            return (1, 0.0, fallback)
+
+    def _indexed_answers(self, q):
+        answers = q.get("exam_answers", [])
+        if not isinstance(answers, list):
+            return []
+        indexed = []
+        for idx, a in enumerate(answers):
+            if not isinstance(a, dict):
+                continue
+            raw_text = (
+                a.get("name")
+                or a.get("value")
+                or a.get("content")
+                or a.get("label")
+                or ""
+            )
+            indexed.append(
+                {
+                    "raw": a,
+                    "index": idx,
+                    "id": a.get("id"),
+                    "text": self.clean_text(raw_text),
+                    "img_slug": self.extract_image_slug(a),
+                    "is_right": self.is_right_flag(a),
+                    "order": a.get("order")
+                    if a.get("order") is not None
+                    else a.get("position"),
+                }
+            )
+        return indexed
+
+    @staticmethod
+    def _mutate_answer_text(text):
+        text = str(text or "")
+        if " " in text:
+            return " ".join(reversed(text.split()))
+        return text + "s"
+
+    def json_answer_objects(self, q, sabotage=False):
+        """Read the right answer from the live page JSON for the known types.
+
+        Returns None when the type or fields are not handled here, so the
+        existing analyzer fallback can answer the question.
+        """
+        if not isinstance(q, dict):
+            return None
+        q_type = str(q.get("exam_question_type_code") or "").strip().upper()
+        if q_type not in globalexam.JSON_ANSWER_TYPES:
+            return None
+        indexed = self._indexed_answers(q)
+        if not indexed:
+            return None
+        ordered = sorted(
+            enumerate(indexed), key=lambda pair: self._order_key(pair[1], pair[0])
+        )
+        ordered_items = [item for _index, item in ordered]
+
+        if q_type == globalexam.QUESTION_TYPE_SINGLE_SELECTION:
+            right = [item for item in indexed if item["is_right"]]
+            if not right:
+                return None
+            if sabotage:
+                wrong = [item for item in indexed if not item["is_right"]]
+                if wrong:
+                    return [random.choice(wrong)]
+                mutated = dict(right[0])
+                mutated["text"] = self._mutate_answer_text(mutated["text"])
+                return [mutated]
+            return right
+
+        if q_type == globalexam.QUESTION_TYPE_FILL_BLANK_RECON:
+            chosen = [dict(indexed[0])]
+            if sabotage:
+                chosen[0]["text"] = self._mutate_answer_text(chosen[0]["text"])
+            return chosen
+
+        if q_type in (
+            globalexam.QUESTION_TYPE_FILL_BLANK_SELECT,
+            globalexam.QUESTION_TYPE_SORTING,
+            globalexam.QUESTION_TYPE_ASSOCIATE,
+        ):
+            chosen = ordered_items
+            if sabotage and len(chosen) >= 2:
+                chosen = list(reversed(chosen))
+            return chosen
+        return None
+
     def extract_answer_objects(self, q, sabotage=False):
+        json_answers = self.json_answer_objects(q, sabotage=sabotage)
+        if json_answers is not None:
+            return json_answers
         answers = q.get("exam_answers", [])
         if not answers:
             direct = self.clean_text(q.get("answer") or q.get("solution") or q.get("right_answer"))
@@ -2990,8 +3392,10 @@ class BotController:
         checkbox_question = self.is_checkbox_question_type(q_type)
         field_detection = not self.is_choice_question_type(q_type)
         raw_answers = q.get("exam_answers", [])
+        json_answers = self.json_answer_objects(q, sabotage=sabotage)
         if (
             not sabotage
+            and json_answers is None
             and isinstance(raw_answers, list)
             and raw_answers
             and not any(self.is_right_flag(item) for item in raw_answers)
@@ -3003,7 +3407,15 @@ class BotController:
             self.running = False
             return False
         total_options = len(q.get("exam_answers", []))
-        ans_objects = self.extract_answer_objects(q, sabotage=sabotage)
+        ans_objects = (
+            json_answers
+            if json_answers is not None
+            else self.extract_answer_objects(q, sabotage=sabotage)
+        )
+        if json_answers is not None:
+            self.log("[ANSWER] Using the fresh page JSON answer.")
+        else:
+            self.log("[ANSWER] Using the page analyzer fallback.")
         mode_tag = "SABOTAGE (Intentional Error)" if sabotage else "ACCURATE"
         summary = [a["text"] or f"Image#{a['index']+1}" for a in ans_objects]
         self.log(f"[Q#{q_idx + 1} | {mode_tag}] {q_type} -> {summary}")
@@ -3158,7 +3570,7 @@ class BotController:
                         context = browser.contexts[0]
                     else:
                         context = await browser.new_context(
-                            viewport={"width": 1280, "height": 800}
+                            viewport=dict(DESKTOP_VIEWPORT)
                         )
                     return context, browser
                 except Exception as err:
@@ -3193,7 +3605,17 @@ class BotController:
             ]
             # A multi-mode account never silently switches to another browser.
             chromium_ready = False
-        plan = build_launch_plan(active_profile_dir, browser_args, installed, chromium_ready)
+        hidden_window = bool(getattr(self, "_hidden_window_fallback", False))
+        launch_args = list(browser_args)
+        if hidden_window:
+            launch_args.extend(HIDDEN_WINDOW_ARGS)
+        plan = build_launch_plan(
+            active_profile_dir,
+            launch_args,
+            installed,
+            chromium_ready,
+            headless=bool(getattr(self, "headless", True)) and not hidden_window,
+        )
 
         if not plan:
             self.log("[FATAL] " + browser_status_message(installed, chromium_ready))
@@ -3209,7 +3631,7 @@ class BotController:
                     return context, None
                 launch_opts = {key: value for key, value in opts.items() if key != "viewport"}
                 browser = await playwright.chromium.launch(**launch_opts)
-                context = await browser.new_context(viewport={"width": 1280, "height": 800})
+                context = await browser.new_context(viewport=dict(DESKTOP_VIEWPORT))
                 return context, browser
             except Exception as err:
                 message = str(err)
@@ -3365,8 +3787,9 @@ class BotController:
 
             self.update_telemetry("ENG", True)
 
-            desired_page_url = self.resume_url or getattr(
-                self, "start_url", "https://auth.global-exam.com/login"
+            desired_page_url = globalexam.entry_url_for(
+                self.resume_url
+                or getattr(self, "start_url", "https://auth.global-exam.com/login")
             )
             self.page = select_browser_page(self.context.pages, desired_page_url)
             if self.page is None:
@@ -3386,13 +3809,18 @@ class BotController:
                 if not self.resume_url:
                     self.resume_url = saved_batch["url"] or None
 
-            target_url = self.resume_url or getattr(
-                self, "start_url", "https://auth.global-exam.com/login"
+            target_url = globalexam.entry_url_for(
+                self.resume_url
+                or getattr(self, "start_url", "https://auth.global-exam.com/login")
             )
             if self.resume_url:
                 self.log(i18n.t("engine.resume_open", url=self.resume_url))
                 if self.resume_question:
                     self.log(i18n.t("engine.resume_slide", slide=self.resume_question))
+                if target_url != self.resume_url:
+                    self.log(
+                        "[SYSTEM] Entering the activity from the parcours page instead of opening its URL directly."
+                    )
             else:
                 self.log("[SYSTEM] Navigating to GlobalExam login...")
             try:
@@ -3400,10 +3828,23 @@ class BotController:
             except Exception as nav_err:
                 self.log(f"[WARNING] Initial page load slow, continuing anyway: {nav_err}")
             await self.dismiss_cookie_popup()
+            await self.close_popups()
+
+            # Sign in with the GlobalExam account from the app settings.
+            if self.has_globalexam_credentials() and not globalexam.is_logged_in(self.page):
+                logged_in = await self._login_globalexam()
+                if not logged_in and await self._switch_to_hidden_window_if_blocked():
+                    raise EngineRestartRequested()
+            elif not self.has_globalexam_credentials():
+                self.log(i18n.t("globalexam.log.no_account"))
+                self.report_live_action(i18n.t("globalexam.log.no_account"))
 
             self.browser_ready = True
             self.engine_error = None
             self.engine_ready_at = time.monotonic()
+            if getattr(self, "live_capture_enabled", False):
+                self._cancel_live_capture()
+                self.set_live_view_active(True)
             if self.ready_callback:
                 try:
                     self.ready_callback()
@@ -3413,16 +3854,19 @@ class BotController:
             if self.recovering:
                 self.set_status(i18n.t("engine.reconnected"))
                 self.recovering = False
+            elif globalexam.is_logged_in(self.page):
+                self.set_status(i18n.t("globalexam.status.signed_in"))
+                if not self.live_action:
+                    self.report_live_action(i18n.t("live.screen.action_ready"))
             else:
                 self.set_status(i18n.t("engine.waiting_login"))
-            self.log("\n" + i18n.t("engine.manual_login", email=self.authorized_email))
-            self.log(i18n.t("engine.manual_login_hint") + "\n")
 
             last_cookie_check = 0.0
             while not self.shutdown_requested:
                 self._check_restart()
                 if not self.running:
                     if time.monotonic() - last_cookie_check >= 2.0:
+                        await self.close_popups()
                         await self.dismiss_cookie_popup()
                         last_cookie_check = time.monotonic()
                     await asyncio.sleep(0.4)
@@ -3478,6 +3922,12 @@ class BotController:
                 )
                 self._emit_progress("running", force=True)
 
+                if not await self._ensure_activity_page():
+                    self.running = False
+                    self._emit_event("engine_paused", {"reason": "activity"})
+                    continue
+                self._fresh_props_url = None
+
                 self.current_props = await self.extract_initial_props()
                 if not self.current_props or "examPart" not in self.current_props:
                     self.log("[SYNC] Reloading page to capture Inertia state...")
@@ -3487,12 +3937,23 @@ class BotController:
                         pass
                     await asyncio.sleep(2.0)
                     await self.dismiss_cookie_popup()
+                    await self.close_popups()
                     self.current_props = await self.extract_initial_props()
+                    self._fresh_props_url = str(getattr(self.page, "url", "") or "")
 
                 last_solved_part_id = None
                 slide_counter = 0
 
-                total_q = self.current_props.get("activityPagination", {}).get("meta", {}).get("total", 10) if self.current_props else 10
+                meta_total_obj = (
+                    (self.current_props.get("activityPagination") or {}).get("meta") or {}
+                    if self.current_props
+                    else {}
+                )
+                total_q = (
+                    meta_total_obj.get("total")
+                    or meta_total_obj.get("total_question_count")
+                    or 10
+                )
                 if not isinstance(total_q, int) or total_q <= 0:
                     total_q = 10
                 self.current_total_questions = total_q
@@ -3503,8 +3964,24 @@ class BotController:
                     self._check_restart()
                     await asyncio.sleep(1.3)
                     await self.dismiss_cookie_popup()
+                    await self.close_popups()
 
                     current_url = self.page.url
+                    # The app JSON is only fresh on a full page load.  Reload
+                    # once per activity content URL before reading answers.
+                    if (
+                        callable(getattr(self.page, "reload", None))
+                        and "/activity/" in current_url
+                        and "/result" not in current_url
+                        and "/correction" not in current_url
+                        and getattr(self, "_fresh_props_url", None) != current_url
+                    ):
+                        fresh_props = await self.refresh_question_props()
+                        if fresh_props:
+                            self.current_props = fresh_props
+                        self._fresh_props_url = str(
+                            getattr(self.page, "url", "") or current_url
+                        )
                     if "/result" not in current_url:
                         self.last_result_url = None
                     if "/result" in current_url and current_url != self.last_result_url:
@@ -3583,11 +4060,10 @@ class BotController:
                             self.running = False
                             break
 
-                        self.log("[NEXT ACTIVITY] Checking for module transition...")
+                        self.report_live_action(i18n.t("live.screen.action_next_activity"))
+                        self.log("[NEXT ACTIVITY] Opening the next activity from the parcours...")
                         await asyncio.sleep(2.0)
-
-                        await self.real_click_button_or_link(["Plus tard"])
-                        await asyncio.sleep(1.0)
+                        await self.close_popups()
 
                         if not self.auto_chain:
                             self.log("[PAUSE] Auto-chain is OFF. Bot paused.")
@@ -3595,34 +4071,22 @@ class BotController:
                             self.running = False
                             continue
 
-                        next_act_btn = await self.real_click_button_or_link([
-                            "Module suivant",
-                            "Terminer le module",
-                            "Retour aux modules",
-                            "Aller au module suivant",
-                            "Passer à la suite",
-                            "Activité suivante",
-                            "Exercice suivant",
-                            "Prochaine activité",
-                            "Suivant",
-                            "Passage",
-                            "Continuer",
-                            "Next activity",
-                            "Next"
-                        ], allow_links=True)
-
-                        if next_act_btn:
-                            for _ in range(25):
-                                await asyncio.sleep(0.5)
-                                if "/result" not in self.page.url and "/activity/" in self.page.url:
-                                    break
-                            await asyncio.sleep(1.5)
+                        if await self._ensure_activity_page():
+                            self._fresh_props_url = None
                             self.current_props = await self.extract_initial_props()
                             last_solved_part_id = None
                             slide_counter = 0
                             self._reset_slide_tracking()
-
-                            total_q = self.current_props.get("activityPagination", {}).get("meta", {}).get("total", 10) if self.current_props else 10
+                            meta_total_obj = (
+                                (self.current_props.get("activityPagination") or {}).get("meta") or {}
+                                if self.current_props
+                                else {}
+                            )
+                            total_q = (
+                                meta_total_obj.get("total")
+                                or meta_total_obj.get("total_question_count")
+                                or 10
+                            )
                             if not isinstance(total_q, int) or total_q <= 0:
                                 total_q = 10
                             self.current_total_questions = total_q
@@ -3631,33 +4095,21 @@ class BotController:
                         else:
                             await self._page_changed_failure(
                                 "next_activity",
-                                [
-                                    "Module suivant",
-                                    "Terminer le module",
-                                    "Retour aux modules",
-                                    "Aller au module suivant",
-                                    "Passer à la suite",
-                                    "Activité suivante",
-                                    "Exercice suivant",
-                                    "Prochaine activité",
-                                    "Suivant",
-                                    "Passage",
-                                    "Continuer",
-                                    "Next activity",
-                                    "Next",
-                                ],
+                                ["Continuer", "Lancer", "Activité suivante"],
                             )
                         continue
 
                     live_props = await self.extract_initial_props()
-                    if live_props and "examPart" in live_props:
+                    if live_props and (
+                        "examPart" in live_props or "examQuestions" in live_props
+                    ):
                         self.current_props = live_props
                     if not self.current_props:
                         continue
 
-                    exam_part = self.current_props.get("examPart", {}).get("data", {})
-                    part_id = exam_part.get("id")
-                    is_scorable = exam_part.get("is_scorable", False)
+                    part_id = self._part_id_from_props(
+                        self.current_props, str(self.page.url or "")
+                    )
                     questions = self.current_props.get("examQuestions", {}).get("data", [])
 
                     if (
@@ -3665,16 +4117,29 @@ class BotController:
                         and not await self.has_answer_controls()
                     ):
                         await self._advance_special_slide(
-                            part_id, NEXT_BUTTON_LABELS, "next", allow_links=True
+                            part_id,
+                            list(globalexam.ACTIVITY_CORRECTION_NEXT_LABELS)
+                            + list(NEXT_BUTTON_LABELS),
+                            "next",
+                            allow_links=True,
                         )
+                        self._fresh_props_url = None
                         continue
 
-                    if not is_scorable and len(questions) == 0:
-                        self.log(f"[INTRO SLIDE] Advancing past intro ({part_id})...")
-                        intro_labels = ["Suivant", "Passage", "Continuer", "Commencer", "Démarrer"]
+                    if len(questions) == 0:
+                        self.log(f"[MEDIA SLIDE] Advancing past media/intro ({part_id})...")
+                        intro_labels = [
+                            "Suivant",
+                            "Passage",
+                            "Continuer",
+                            "Commencer",
+                            "Démarrer",
+                            "Passer",
+                        ]
                         await self._advance_special_slide(
                             part_id, intro_labels, "intro_next"
                         )
+                        self._fresh_props_url = None
                         continue
 
                     if len(questions) > 0:
@@ -3719,7 +4184,8 @@ class BotController:
                         if current_slide_key != last_solved_part_id:
                             slide_counter += 1
 
-                            meta_total = self.current_props.get("activityPagination", {}).get("meta", {}).get("total")
+                            meta_obj = (self.current_props.get("activityPagination") or {}).get("meta") or {}
+                            meta_total = meta_obj.get("total") or meta_obj.get("total_question_count")
                             if isinstance(meta_total, int) and meta_total > 0 and meta_total != total_q:
                                 total_q = meta_total
                                 sabotage_slides = self.build_sabotage_set(total_q)
@@ -3730,6 +4196,13 @@ class BotController:
                                     activity=completed_activities + 1,
                                     target=target_total,
                                     slide=q_num,
+                                    total=total_q,
+                                )
+                            )
+                            self.report_live_action(
+                                i18n.t(
+                                    "live.screen.action_question",
+                                    question=q_num,
                                     total=total_q,
                                 )
                             )
@@ -3798,6 +4271,7 @@ class BotController:
                                         "engine_paused", {"reason": "validation"}
                                     )
                             last_solved_part_id = current_slide_key
+                            self._fresh_props_url = None
 
             try:
                 if self.context:

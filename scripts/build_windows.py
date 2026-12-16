@@ -76,10 +76,16 @@ def build(clean=True, icon=True, extra_args=None):
         f"client/VERSION{os.pathsep}client",
         "--add-data",
         f"client/assets/fonts{os.pathsep}client/assets/fonts",
+        "--add-data",
+        f"assets/icon_1024.png{os.pathsep}.",
         "--collect-data",
         "playwright",
         "--collect-submodules",
         "playwright",
+        "--collect-submodules",
+        "pystray",
+        "--hidden-import",
+        "pystray._win32",
     ]
     if clean:
         command.append("--clean")

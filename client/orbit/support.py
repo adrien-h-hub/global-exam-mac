@@ -661,6 +661,20 @@ def create_ticket(
     number = data.get("ticket_number")
     if number is None or isinstance(number, bool):
         return {"ok": False, "error": "server_error"}
+    # The ticket is now saved.  Going to Discord is best-effort and runs on a
+    # daemon thread in the app so a broken webhook cannot delay or fail this.
+    try:
+        from . import discord_alert
+
+        discord_alert.notify_ticket_saved(
+            ticket_number=number,
+            username=params["p_username"],
+            version=params["p_app_version"],
+            os_name=params["p_os"],
+            description=params["p_description"],
+        )
+    except Exception:
+        pass
     return {"ok": True, "ticket_number": number}
 
 

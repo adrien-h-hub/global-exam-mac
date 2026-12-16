@@ -85,26 +85,8 @@ jobs:
         shell: bash
         env:
           GE_SECRETS_JSON: ${{ secrets.GE_SECRETS_JSON }}
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json
-          import os
-          import sys
-
-          raw = os.environ.get("GE_SECRETS_JSON", "").strip()
-          if not raw:
-              sys.exit("GE_SECRETS_JSON repository secret is not set")
-          try:
-              data = json.loads(raw)
-          except ValueError as exc:
-              sys.exit(f"GE_SECRETS_JSON is not valid JSON: {exc}")
-          missing = [key for key in ("SUPABASE_URL", "SUPABASE_KEY") if not data.get(key)]
-          if missing:
-              sys.exit(f"GE_SECRETS_JSON is missing: {', '.join(missing)}")
-          with open("ge_secrets.json", "w", encoding="utf-8") as handle:
-              json.dump(data, handle)
-          PY
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python scripts/write_build_secrets.py
 
       # The unit suite runs in the Linux `tests` job. Windows-specific branches
       # are covered there with injected platform flags; this job proves the real
@@ -320,26 +302,9 @@ jobs:
       - name: Write ge_secrets.json for build
         env:
           GE_SECRETS_JSON: ${{ secrets.GE_SECRETS_JSON }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
-          set -euo pipefail
-          "$PYTHON" - <<'PY'
-          import json
-          import os
-          import sys
-
-          raw = os.environ.get("GE_SECRETS_JSON", "").strip()
-          if not raw:
-              sys.exit("GE_SECRETS_JSON repository secret is not set")
-          try:
-              data = json.loads(raw)
-          except ValueError as exc:
-              sys.exit(f"GE_SECRETS_JSON is not valid JSON: {exc}")
-          missing = [key for key in ("SUPABASE_URL", "SUPABASE_KEY") if not data.get(key)]
-          if missing:
-              sys.exit(f"GE_SECRETS_JSON is missing: {', '.join(missing)}")
-          with open("ge_secrets.json", "w", encoding="utf-8") as handle:
-              json.dump(data, handle)
-          PY
+          "$PYTHON" scripts/write_build_secrets.py
 
       - name: Build .app with PyInstaller
         run: |
@@ -352,8 +317,11 @@ jobs:
             --add-data "ge_secrets.json:." \
             --add-data "client/VERSION:client" \
             --add-data "client/assets/fonts:client/assets/fonts" \
+            --add-data "assets/icon_1024.png:." \
             --collect-data playwright \
             --collect-submodules playwright \
+            --collect-submodules pystray \
+            --hidden-import pystray._darwin \
             main.py
 
       - name: Stamp, re-sign and verify the universal bundle

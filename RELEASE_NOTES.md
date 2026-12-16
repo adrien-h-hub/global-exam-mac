@@ -1,5 +1,29 @@
 # OrbitAutoPilot release notes
 
+## 3.7.13
+
+### Français
+
+Cette version ajoute cinq fonctions gratuites, sans service payant et sans changement de base de données.
+
+- **Alerte Discord des tickets de support.** Après l'enregistrement d'un ticket, l'application envoie un court message au salon Discord du propriétaire, avec une mention du propriétaire, le numéro, le nom, la version, le système et les 200 premiers caractères de la description. L'URL du webhook reste dans `ge_secrets.json` à côté des clés Supabase. Si Discord échoue, le ticket reste créé.
+- **Écran du bot en direct.** Un bouton « Voir l'écran du bot » ouvre une petite fenêtre avec une capture du navigateur du bot environ une fois par seconde et une ligne indiquant l'action en cours. La capture ne tourne que lorsque la fenêtre est ouverte.
+- **Mode arrière-plan.** Fermer la fenêtre principale masque l'application dans la zone de notification (Windows) ou la barre des menus (macOS). Le bot continue. Le menu de l'icône ou le bouton Quitter arrête vraiment l'application.
+- **Connexion GlobalExam automatique et navigateur invisible.** L'utilisateur saisit son email et son mot de passe GlobalExam dans Réglages. Le bot se connecte seul dans un navigateur sans fenêtre. La connexion de licence, les emplacements d'appareil et le mode multi restent inchangés.
+- **Navigation automatique dans les activités.** Depuis la page d'accueil GlobalExam, le bot ouvre le parcours actif, ferme les fenêtres cookies/tutoriel/feedback, choisit une activité non terminée (même sans bouton Continuer), lit la réponse dans le JSON de la page et répond comme avant. Les URL, sélecteurs CSS et textes de boutons réels sont regroupés dans `client/orbit/globalexam.py`.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.13-windows-x64.zip` et `Global-Exam-Bot-3.7.13-macOS.dmg`.
+
+### English
+
+This version adds five free features, with no paid service and no database change.
+
+- **Discord alert for support tickets.** After a ticket is saved, the app posts a short message to the owner's Discord channel, mentions the owner, and includes the ticket number, username, version, OS and the first 200 characters of the description. The webhook URL stays in `ge_secrets.json` next to the Supabase keys. If Discord fails, the ticket is still created.
+- **Live Bot screen.** A "Bot screen" button opens a small window with a screenshot of the bot browser about once per second and one line for the current action. Screenshots stop when the window is closed.
+- **Background mode.** Closing the main window hides the app to the Windows notification area or the macOS menu bar. The bot keeps working. The tray menu or the Quit button really stops the app.
+- **Automatic GlobalExam sign-in and invisible browser.** The user enters the GlobalExam email and password in Settings. The bot signs in by itself in a headless browser. Licence login, device slots and multi mode are unchanged.
+- **Automatic activity navigation.** From the GlobalExam home page, the bot opens the active parcours, closes cookie/tutorial/feedback pop-ups, picks a not-DONE activity (even without a Continuer button), reads the right answer from the page JSON and answers as before. The real URLs, CSS selectors and button texts live in `client/orbit/globalexam.py`.
+- **Planned release files.** `Global-Exam-Bot-3.7.13-windows-x64.zip` and `Global-Exam-Bot-3.7.13-macOS.dmg`.
+
 ## 3.7.12
 
 ### Français

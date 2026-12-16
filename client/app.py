@@ -53,6 +53,7 @@ from .orbit import (
     keepalive,
     logging_setup,
     design as design_b,
+    liveview,
     macos as macos_module,
     multi as multi_mode,
     multi_check,
@@ -65,6 +66,7 @@ from .orbit import (
     renewal,
     state as orbit_state,
     support,
+    tray as tray_module,
     ui,
 )
 from .orbit.auth import (
@@ -2360,6 +2362,16 @@ class GlobalExamDashboard(ctk.CTk):
         self._owner_ticket_cards = []
         self._support_report_window = None
         self._support_ticket_sending = False
+        self._live_window = None
+        self._live_job = None
+        self._live_photo = None
+        self._live_frame_data = None
+        self._tray = None
+        self._tray_ready = False
+        self._hidden_to_tray = False
+        self._force_quit = False
+        self._globalexam_email = ""
+        self._globalexam_password = ""
         self._support_ticket_pending = None
         self._support_ticket_rows = []
         self._owner_licence_filter = "all"
@@ -2449,12 +2461,13 @@ class GlobalExamDashboard(ctk.CTk):
             self._start_next_step_setup_check()
         bind_shortcuts(
             self,
-            self.on_close,
+            lambda: getattr(self, "quit_app", self.on_close)(),
             on_close=self.on_close,
             on_minimize=self.iconify,
             on_start=self.start_bot,
             on_pause=self.stop_bot,
         )
+        self._setup_tray()
         self._start_background_thread()
         self._start_heartbeat()
         self._watch_scaling()
@@ -3181,6 +3194,20 @@ class GlobalExamDashboard(ctk.CTk):
         )
         self.language_switch.pack(side="right")
         self.language_switch.set("FR" if i18n.get_language() == "fr" else "EN")
+        self.quit_btn = self._static(
+            self._button(
+                self.tools_row,
+                role="outline",
+                text="",
+                width=68,
+                height=34,
+                corner_radius=8,
+                font=_font("body", 9),
+                command=lambda: getattr(self, "quit_app", lambda: None)(),
+            ),
+            "common.quit",
+        )
+        self.quit_btn.pack(side="right", padx=(8, 0))
         self.update_pill = ctk.CTkFrame(
             self.tools_row,
             fg_color=colors["surface"],
@@ -3420,6 +3447,20 @@ class GlobalExamDashboard(ctk.CTk):
             "start",
         )
         self.start_btn.pack(side="left")
+        self.live_screen_btn = self._static(
+            self._button(
+                start_row,
+                role="outline",
+                text="",
+                width=168,
+                height=44,
+                corner_radius=design_b.BUTTON_RADIUS,
+                font=_font("body", 9, "bold"),
+                command=lambda: getattr(self, "open_live_screen", lambda: None)(),
+            ),
+            "live.screen.button",
+        )
+        self.live_screen_btn.pack(side="left", padx=(10, 0))
         self.next_slot = ctk.CTkFrame(q_inner, fg_color="transparent")
         self.next_slot.pack(fill="x", pady=(12, 0))
         self.action_area = ctk.CTkFrame(q_inner, fg_color="transparent")
@@ -3853,6 +3894,102 @@ class GlobalExamDashboard(ctk.CTk):
             self._tr("prefs.auto_start"),
         )
         self._appearance_switches.append(self._auto_start_switch)
+
+        # GlobalExam account: used by the hidden automatic sign-in.
+        globalexam_body = settings_card("globalexam.section")
+        globalexam_hint = self._static(
+            ctk.CTkLabel(
+                globalexam_body,
+                text="",
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                anchor="w",
+                justify="left",
+                wraplength=560,
+            ),
+            "globalexam.hint",
+        )
+        globalexam_hint.pack(anchor="w", pady=(0, 8))
+        globalexam_row = ctk.CTkFrame(globalexam_body, fg_color="transparent")
+        globalexam_row.pack(fill="x")
+        self._static(
+            ctk.CTkLabel(
+                globalexam_row,
+                text="",
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                anchor="w",
+                width=72,
+            ),
+            "globalexam.email",
+        ).pack(side="left")
+        self.globalexam_email_entry = ctk.CTkEntry(
+            globalexam_row,
+            width=320,
+            height=34,
+            corner_radius=10,
+            border_width=0,
+            fg_color=design_b.FIELD,
+            text_color=colors["text"],
+            font=_font("body", 10),
+        )
+        self.globalexam_email_entry.pack(side="left", fill="x", expand=True)
+        if getattr(self, "_globalexam_email", ""):
+            try:
+                self.globalexam_email_entry.insert(0, self._globalexam_email)
+            except Exception:
+                pass
+        globalexam_password_row = ctk.CTkFrame(globalexam_body, fg_color="transparent")
+        globalexam_password_row.pack(fill="x", pady=(8, 0))
+        self._static(
+            ctk.CTkLabel(
+                globalexam_password_row,
+                text="",
+                text_color=colors["muted"],
+                font=_font("body", 9),
+                anchor="w",
+                width=72,
+            ),
+            "globalexam.password",
+        ).pack(side="left")
+        self.globalexam_password_entry = ctk.CTkEntry(
+            globalexam_password_row,
+            width=320,
+            height=34,
+            corner_radius=10,
+            border_width=0,
+            fg_color=design_b.FIELD,
+            text_color=colors["text"],
+            font=_font("body", 10),
+            show="*",
+        )
+        self.globalexam_password_entry.pack(side="left", fill="x", expand=True)
+        globalexam_actions = ctk.CTkFrame(globalexam_body, fg_color="transparent")
+        globalexam_actions.pack(fill="x", pady=(10, 0))
+        self.globalexam_save_btn = self._static(
+            self._button(
+                globalexam_actions,
+                role="primary",
+                text="",
+                width=170,
+                height=34,
+                corner_radius=10,
+                font=_font("body", 9, "bold"),
+                command=lambda: getattr(self, "save_globalexam_account", lambda: None)(),
+            ),
+            "globalexam.save",
+        )
+        self.globalexam_save_btn.pack(side="left")
+        self.globalexam_status_lbl = ctk.CTkLabel(
+            globalexam_actions,
+            text="",
+            text_color=colors["muted"],
+            font=_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=360,
+        )
+        self.globalexam_status_lbl.pack(side="left", padx=(10, 0), fill="x", expand=True)
 
         # Language.
         language_body = settings_card("settings.language")
@@ -8524,6 +8661,13 @@ class GlobalExamDashboard(ctk.CTk):
     # -- engine events, notifications and rollback -----------------------
     def on_engine_event(self, name, payload):
         """Called from the engine thread; move the work to the Tk thread."""
+        if name in ("batch_complete", "engine_stopped", "engine_paused"):
+            report_idle = getattr(self.bot, "report_live_action", None)
+            if callable(report_idle):
+                try:
+                    report_idle(self._tr("live.screen.idle"))
+                except Exception:
+                    pass
 
         def apply():
             if self._closed:
@@ -8678,6 +8822,7 @@ class GlobalExamDashboard(ctk.CTk):
             )
             return
         self.append_log("[UPDATE] Rolling back to the previous version.")
+        self._force_quit = True
         self.after(300, self.on_close)
 
     def _open_data_folder(self):
@@ -10595,6 +10740,7 @@ class GlobalExamDashboard(ctk.CTk):
         watchdog = getattr(self, "_start_update_exit_watchdog", None)
         if callable(watchdog):
             watchdog()
+        self._force_quit = True
         try:
             self.after(300, self.on_close)
         except tk.TclError:
@@ -11598,7 +11744,10 @@ class GlobalExamDashboard(ctk.CTk):
             (
                 "globalexam",
                 lambda: preflight.check_globalexam(
-                    probe=self._probe_live_globalexam_page
+                    probe=self._probe_live_globalexam_page,
+                    require_activity=not getattr(
+                        self.bot, "has_globalexam_credentials", lambda: False
+                    )(),
                 ),
             ),
         )
@@ -11890,6 +12039,9 @@ class GlobalExamDashboard(ctk.CTk):
             setter(progress.STATE_PAUSED)
         self.set_badge("ENG", "ok" if self.bot.browser_ready else "idle", "READY" if self.bot.browser_ready else "IDLE")
         self.update_status(self._tr("engine.paused"))
+        report_idle = getattr(self.bot, "report_live_action", None)
+        if callable(report_idle):
+            report_idle(self._tr("live.screen.idle"))
         self.append_log("[PAUSED] Bot paused by user.")
         if interrupted and not self._batch_paused_recorded:
             recorder = getattr(self, "_record_batch_history", None)
@@ -12398,8 +12550,290 @@ class GlobalExamDashboard(ctk.CTk):
         self._engine_thread = threading.Thread(target=_runner, daemon=True)
         self._engine_thread.start()
 
+    # -- background mode, tray and live Bot screen ----------------------
+    def _setup_tray(self):
+        """Start the Windows tray / macOS menu bar icon when pystray is ready."""
+        self._tray = None
+        self._tray_ready = False
+        if not (IS_MAC or IS_WINDOWS):
+            return False
+        try:
+            controller = tray_module.TrayController(
+                on_show=lambda: schedule_ui(self, self._show_from_tray),
+                on_quit=lambda: schedule_ui(self, self.quit_app),
+                title=self._tr("app.window_title", version=self.version),
+                tr=self._tr,
+            )
+            if controller.start():
+                self._tray = controller
+                self._tray_ready = True
+                self.append_log(self._tr("tray.ready"))
+                return True
+            if controller.error:
+                config.emit("[TRAY] " + controller.error)
+        except Exception as exc:
+            config.emit(f"[TRAY] {exc.__class__.__name__}: {exc}")
+        return False
+
+    def hide_to_tray(self):
+        """Hide the main window; the engine and licence heartbeat keep running."""
+        if getattr(self, "_closed", False):
+            return
+        try:
+            geometry = self.geometry()
+            ui.save_window_geometry(config.WINDOW_STATE_PATH, geometry)
+        except (tk.TclError, AttributeError):
+            pass
+        save = getattr(self, "_save_settings_now", None)
+        if callable(save):
+            try:
+                save()
+            except Exception:
+                pass
+        live = getattr(self, "_live_window", None)
+        if live is not None:
+            try:
+                if live.winfo_exists():
+                    live.withdraw()
+            except (tk.TclError, AttributeError):
+                pass
+        try:
+            self.withdraw()
+        except (tk.TclError, AttributeError):
+            pass
+        self._hidden_to_tray = True
+
+    def _show_from_tray(self):
+        """Bring the hidden main window back from the tray/menu bar."""
+        if getattr(self, "_closed", False):
+            return
+        self._hidden_to_tray = False
+        try:
+            self.deiconify()
+        except (tk.TclError, AttributeError):
+            pass
+        try:
+            self.lift()
+        except (tk.TclError, AttributeError):
+            pass
+        try:
+            self.focus_force()
+        except (tk.TclError, AttributeError):
+            pass
+        live = getattr(self, "_live_window", None)
+        if live is not None:
+            try:
+                if live.winfo_exists():
+                    live.deiconify()
+                    live.lift()
+            except (tk.TclError, AttributeError):
+                pass
+
+    def quit_app(self):
+        """Explicit Quit button / tray menu: really stop the app."""
+        self._force_quit = True
+        self.on_close()
+
+    def save_globalexam_account(self):
+        """Keep the GlobalExam account in memory and restart hidden sign-in."""
+        email_entry = getattr(self, "globalexam_email_entry", None)
+        password_entry = getattr(self, "globalexam_password_entry", None)
+        try:
+            email = str(email_entry.get() or "").strip() if email_entry else ""
+            password = str(password_entry.get() or "") if password_entry else ""
+        except Exception:
+            email, password = "", ""
+        label = getattr(self, "globalexam_status_lbl", None)
+        if not email or not password:
+            if label is not None:
+                try:
+                    label.configure(
+                        text=self._tr("globalexam.missing"),
+                        text_color=ui.text_color("danger", self.appearance),
+                    )
+                except (tk.TclError, AttributeError):
+                    pass
+            return False
+        self._globalexam_email = email
+        self._globalexam_password = password
+        setter = getattr(self.bot, "set_globalexam_credentials", None)
+        if callable(setter):
+            setter(email, password)
+        else:
+            try:
+                self.bot.globalexam_email = email
+                self.bot.globalexam_password = password
+            except Exception:
+                pass
+        if label is not None:
+            try:
+                label.configure(
+                    text=self._tr("globalexam.saved"),
+                    text_color=ui.text_color("success", self.appearance),
+                )
+            except (tk.TclError, AttributeError):
+                pass
+        self.append_log(self._tr("globalexam.saved_log"))
+        if (
+            getattr(self.bot, "engine_alive", False)
+            and getattr(self.bot, "browser_ready", False)
+            and not getattr(self.bot, "running", False)
+        ):
+            restart = getattr(self, "restart_engine", None)
+            if callable(restart):
+                try:
+                    restart()
+                except Exception:
+                    pass
+        return True
+
+    def open_live_screen(self):
+        """Open the small live popup with bot screenshots and action line."""
+        existing = getattr(self, "_live_window", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.lift()
+                    existing.focus_force()
+                    return existing
+            except (tk.TclError, AttributeError):
+                pass
+            self._live_window = None
+        window, _close, content, footer, colors = self._open_dialog(
+            "_live_window", "live.screen", 780, 620, 620, 480
+        )
+        if window is None:
+            return None
+        window.protocol("WM_DELETE_WINDOW", self._close_live_screen)
+        self._live_frame_data = None
+        self._live_photo = None
+        self._live_frame_lbl = ctk.CTkLabel(
+            content,
+            text=self._tr("live.screen.waiting"),
+            text_color=colors["muted"],
+            font=_font("body", 10),
+            anchor="center",
+            justify="center",
+        )
+        self._live_frame_lbl.pack(fill="both", expand=True, pady=(0, 8))
+        self._live_action_lbl = ctk.CTkLabel(
+            content,
+            text="",
+            text_color=colors["text"],
+            font=_font("body", 10, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=700,
+        )
+        self._live_action_lbl.pack(fill="x", pady=(0, 4))
+        close_button = self._dialog_button(
+            footer, "common.close", self._close_live_screen, width=90, height=32
+        )
+        close_button.pack(side="right")
+        activate = getattr(self.bot, "set_live_view_active", None)
+        if callable(activate):
+            try:
+                activate(True)
+            except Exception:
+                pass
+        self._refresh_live_screen()
+        return window
+
+    def _paint_live_snapshot(self, snapshot):
+        action_lbl = getattr(self, "_live_action_lbl", None)
+        if action_lbl is not None:
+            try:
+                action_lbl.configure(
+                    text=liveview.format_live_status(snapshot, self._tr)
+                )
+            except (tk.TclError, AttributeError):
+                pass
+        frame_lbl = getattr(self, "_live_frame_lbl", None)
+        if frame_lbl is None:
+            return
+        frame = (snapshot or {}).get("frame")
+        if frame and frame != getattr(self, "_live_frame_data", None):
+            image = liveview.decode_frame(frame)
+            if image is not None:
+                try:
+                    from PIL import ImageTk
+
+                    photo = ImageTk.PhotoImage(image)
+                except Exception:
+                    photo = None
+                if photo is not None:
+                    self._live_photo = photo
+                    self._live_frame_data = frame
+                    try:
+                        frame_lbl.configure(image=photo, text="")
+                    except (tk.TclError, AttributeError):
+                        pass
+                    return
+        if not frame and not getattr(self, "_live_photo", None):
+            try:
+                frame_lbl.configure(text=self._tr("live.screen.no_frame"))
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _refresh_live_screen(self):
+        """Poll the engine snapshot once per second until the popup closes."""
+        window = getattr(self, "_live_window", None)
+        if getattr(self, "_closed", False) or window is None:
+            return
+        try:
+            if not window.winfo_exists():
+                self._close_live_screen()
+                return
+        except (tk.TclError, AttributeError):
+            return
+        snapshot = {}
+        getter = getattr(self.bot, "live_view_snapshot", None)
+        if callable(getter):
+            try:
+                snapshot = getter() or {}
+            except Exception:
+                snapshot = {}
+        self._paint_live_snapshot(snapshot if isinstance(snapshot, dict) else {})
+        try:
+            self._live_job = self.after(
+                liveview.LIVE_REFRESH_MS, self._refresh_live_screen
+            )
+        except (tk.TclError, AttributeError):
+            self._live_job = None
+
+    def _close_live_screen(self):
+        window = getattr(self, "_live_window", None)
+        self._live_window = None
+        job = getattr(self, "_live_job", None)
+        self._live_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except (tk.TclError, ValueError, AttributeError):
+                pass
+        activate = getattr(self.bot, "set_live_view_active", None)
+        if callable(activate):
+            try:
+                activate(False)
+            except Exception:
+                pass
+        if window is not None:
+            try:
+                window.destroy()
+            except (tk.TclError, AttributeError):
+                pass
+
     def on_close(self):
         if getattr(self, "_closed", False):
+            return
+        if (
+            not getattr(self, "_force_quit", False)
+            and not getattr(self, "_licence_invalid", False)
+            and getattr(self, "exit_code", keepalive.EXIT_OK) == keepalive.EXIT_OK
+            and getattr(self, "_tray_ready", False)
+            and not getattr(self, "_update_restart_pending", False)
+        ):
+            self.hide_to_tray()
             return
         self._closed = True
         if getattr(self, "_update_restart_job", None) is not None:
@@ -12444,6 +12878,20 @@ class GlobalExamDashboard(ctk.CTk):
                 multi_bot.shutdown_requested = True
             except Exception:
                 pass
+        close_live = getattr(self, "_close_live_screen", None)
+        if callable(close_live):
+            try:
+                close_live()
+            except Exception:
+                pass
+        tray = getattr(self, "_tray", None)
+        if tray is not None:
+            try:
+                tray.stop()
+            except Exception:
+                pass
+        self._tray = None
+        self._tray_ready = False
         # Report offline in the background: a network round trip here froze the
         # window on quit (macOS shows the spinning beachball until it times out).
         threading.Thread(target=self._report_offline_status, daemon=True).start()
