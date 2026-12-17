@@ -4,22 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cadran — aperçu animé</title>
-<style>
-html,body{width:100%;height:100%;margin:0;background:#080909;overflow:hidden}
-iframe{position:fixed;left:50%;top:50%;width:860px;height:820px;border:0;background:#080909;transform-origin:center center}
-</style>
+<style>html,body{width:100%;height:100%;margin:0;background:#080909;overflow:hidden}</style>
 </head>
 <body>
-<iframe id="f" src="https://htmlpreview.github.io/?https://raw.githubusercontent.com/adrien-h-hub/global-exam-mac/main/demos/cadran-motion.html"></iframe>
 <script>
-function fit(){
-  var innerScale = Math.min(1, (860-28)/860, (820-52)/820);
-  var target = Math.min((innerWidth-24)/860, (innerHeight-44)/820);
-  var s = target / innerScale;
-  document.getElementById('f').style.transform = 'translate(-50%,-50%) scale(' + s + ')';
-}
-window.addEventListener('resize', fit);
-fit();
+fetch('https://raw.githubusercontent.com/adrien-h-hub/global-exam-mac/main/demos/cadran-motion.html').then(function(r){return r.text();}).then(function(html){
+  html = html.replace('</head>', '<style>#app{position:fixed!important;left:50%!important;top:50%!important;margin:0!important;transform-origin:center center!important}</style></head>');
+  html = html.replace("app.style.transform='scale('+s+')';", "app.style.transform='translate(-50%,-50%) scale('+s+')';");
+  document.open();
+  document.write(html);
+  document.close();
+});
 </script>
 </body>
 </html>
