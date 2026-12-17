@@ -9,9 +9,66 @@
 <body>
 <script>
 fetch('https://raw.githubusercontent.com/adrien-h-hub/global-exam-mac/main/demos/cadran-motion.html').then(function(r){return r.text();}).then(function(html){
-  html = html.replace('</head>', '<style>#app{position:fixed!important;left:50%!important;top:50%!important;margin:0!important;transform-origin:center center!important}.archBox{background:transparent!important}</style></head>');
+  var css = `
+#app{position:fixed!important;left:50%!important;top:50%!important;margin:0!important;transform-origin:center center!important}
+.archBox{background:transparent!important}
+.rail button{height:132px!important}
+.rail button.themeBtn{height:36px!important;font-size:18px!important;border-radius:10px!important;margin-top:auto}
+.welcome{font-size:15px;color:#9aa09a;letter-spacing:.01em;flex:none}
+.welcome b{color:#f5f2e9;font-weight:600}
+#app.light{background:#f6f4ee;border-color:#e3dfd3;box-shadow:0 30px 80px rgba(0,0,0,.25)}
+#app.light .rail{background:#eceae2}
+#app.light .rail .logo{color:#a8741a}
+#app.light .rail button{color:#6f746e}
+#app.light .rail button:hover{background:#e2dfd5;color:#1c1d1a}
+#app.light .rail button.on{background:#f2c46a;color:#1c1d1a}
+#app.light .rail button span.tip{background:#1c1d1a;color:#f6f4ee;border-color:#1c1d1a}
+#app.light .main,#app.light .screen{background:#f6f4ee}
+#app.light h1{color:#1c1d1a}
+#app.light .sub,#app.light .cap,#app.light .note{color:#6f746e}
+#app.light .gold{color:#a8741a}
+#app.light .welcome{color:#6f746e}
+#app.light .welcome b{color:#1c1d1a}
+#app.light .archWrap svg rect:first-of-type{fill:#ffffff}
+#app.light #archTrack{stroke:#dcd8cc}
+#app.light .archBox .cap{color:#a8741a}
+#app.light .num{color:#1c1d1a}
+#app.light .screen [style*="color:#9aa09a"]{color:#5f645e!important}
+#app.light .screen [style*="color:#f5f2e9"]{color:#1c1d1a!important}
+#app.light .screen [style*="color:#f2c46a"]{color:#a8741a!important}
+#app.light .screen [style*="color:#8a8f8a"]{color:#6f746e!important}
+#app.light .day,#app.light .card,#app.light .foot,#app.light .chartCard,#app.light .panel,#app.light .tickets{background:#ffffff;border:1px solid #e6e2d6}
+#app.light .day{color:#1c1d1a}
+#app.light .day .cap{color:#6f746e}
+#app.light .day.on{background:#f2c46a;border-color:#f2c46a;color:#0e0f0e}
+#app.light .day.on .cap{color:#4a3b12}
+#app.light .hour{background:#ffffff;color:#6f746e;border:1px solid #e6e2d6}
+#app.light .hour:hover{background:#e9e6dc;color:#1c1d1a}
+#app.light .hour.on{background:#f2c46a;border-color:#f2c46a;color:#0e0f0e}
+#app.light .bar{background:#e3dfd3}
+#app.light .field,#app.light .appRow,#app.light .subjBox,#app.light .msgBox,#app.light .ticket,#app.light .lang{background:#f1efe8}
+#app.light .field .val,#app.light .subjBox{color:#1c1d1a}
+#app.light .msgBox{color:#5f645e}
+#app.light .ticket:hover{background:#e9e6dc}
+#app.light .sw.off{background:#d5d1c5}
+#app.light .sw.off i{background:#8a8f8a}
+#app.light .remBox.off{background:#d5d1c5}
+#app.light .plot .goalT{color:#6f746e}
+#app.light .plot line.goal{stroke:#8a8f8a}
+`;
+  html = html.replace('</head>', '<style>'+css+'</style></head>');
+  html = html.replace('<section class="screen" id="t0">', '<section class="screen" id="t0"><div class="welcome">Bon retour, <b>Adrien</b></div>');
   html = html.replace("app.style.transform='scale('+s+')';", "app.style.transform='translate(-50%,-50%) scale('+s+')';");
   html = html.replace('paintRail(); cur=id;', 'cur=id; paintRail();');
+  var js = `
+(function(){
+  var app=document.getElementById('app'), rail=document.getElementById('rail');
+  var b=document.createElement('button'); b.className='themeBtn'; b.innerHTML='☀<span class="tip">Thème clair</span>';
+  b.onclick=function(){ var light=app.classList.toggle('light'); b.innerHTML=(light?'☾':'☀')+'<span class="tip">'+(light?'Thème sombre':'Thème clair')+'</span>'; };
+  rail.appendChild(b);
+})();
+`;
+  html = html.replace('</body>', '<script>'+js+'</script></body>');
   document.open();
   document.write(html);
   document.close();
