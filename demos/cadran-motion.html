@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cadran — aperçu animé</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%;overflow:hidden}
+body{background:#080909;color:#f5f2e9;font-family:"Segoe UI",Inter,system-ui,-apple-system,sans-serif;display:grid;place-items:center}
+#app{width:860px;height:820px;background:#0e0f0e;border-radius:18px;overflow:hidden;display:flex;border:1px solid #1f221f;box-shadow:0 30px 80px rgba(0,0,0,.6);transform-origin:center center;position:relative}
+.rail{width:72px;height:820px;flex:none;background:#141614;display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px}
+.rail .logo{width:48px;height:36px;display:grid;place-items:center;font-size:11px;letter-spacing:.08em;font-weight:700;color:#f2c46a;cursor:pointer;flex:none}
+.rail button{width:48px;height:144px;border:0;border-radius:12px;background:transparent;color:#9aa09a;font:600 26px/1 "Segoe UI",Inter,system-ui,sans-serif;cursor:pointer;display:grid;place-items:center;position:relative;flex:none;transition:background .35s cubic-bezier(.2,.7,.2,1),color .35s,transform .18s}
+.rail button:hover{background:#1d201d;color:#f5f2e9}
+.rail button:active{transform:scale(.94)}
+.rail button.on{background:#f2c46a;color:#0e0f0e}
+.rail button span.tip{position:absolute;left:56px;top:50%;transform:translate(-6px,-50%);background:#1b1e1b;color:#f5f2e9;font:500 11px/1 "Segoe UI",Inter,system-ui,sans-serif;padding:7px 9px;border-radius:7px;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:30;border:1px solid #2b2e2b}
+.rail button:hover span.tip{opacity:1;transform:translate(0,-50%)}
+.main{width:788px;height:820px;position:relative;overflow:hidden;background:#0e0f0e}
+.screen{position:absolute;inset:0;padding:28px;width:788px;height:820px;display:flex;flex-direction:column;gap:16px;background:#0e0f0e;visibility:hidden}
+.screen.on{visibility:visible}
+.screen.anim-in{animation:inRight .38s cubic-bezier(.2,.75,.2,1) both}
+.screen.anim-in.fromLeft{animation-name:inLeft}
+.screen.anim-in.fromDown{animation-name:inDown}
+.screen.anim-out{animation:outLeft .3s cubic-bezier(.4,0,.6,1) both}
+.screen.anim-out.toLeft{animation-name:outRight}
+.screen.anim-out.toDown{animation-name:outDown}
+@keyframes inRight{from{transform:translateX(90px);opacity:0}to{transform:none;opacity:1}}
+@keyframes inLeft{from{transform:translateX(-90px);opacity:0}to{transform:none;opacity:1}}
+@keyframes inDown{from{transform:translateY(-90px);opacity:0}to{transform:none;opacity:1}}
+@keyframes outLeft{to{transform:translateX(-90px);opacity:0}}
+@keyframes outRight{to{transform:translateX(90px);opacity:0}}
+@keyframes outDown{to{transform:translateY(90px);opacity:0}}
+.row{display:flex;align-items:center;justify-content:space-between;width:732px;flex:none}
+h1{font-size:24px;font-weight:600;letter-spacing:-.01em;color:#f5f2e9}
+.sub{font-size:11px;letter-spacing:.1em;color:#8a8f8a;font-weight:500}
+.cap{font-size:11px;letter-spacing:.1em;color:#8a8f8a;font-weight:500}
+.gold{color:#f2c46a}
+.small{font-size:12px;line-height:1.35}
+#t0{align-items:center;justify-content:center;gap:22px}
+.archWrap{width:380px;height:200px;position:relative;flex:none}
+.archWrap svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.archBox{position:absolute;inset:0;background:#151614;border-radius:190px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:24px}
+.archBox .cap{color:#f2c46a;font-size:11px}
+.num{font-size:46px;font-weight:600;line-height:1;letter-spacing:-.01em;color:#f5f2e9;font-variant-numeric:tabular-nums}
+.btn{padding:12px 24px;min-width:150px;border:0;border-radius:10px;background:#f2c46a;color:#0e0f0e;font:600 14px/1 "Segoe UI",Inter,system-ui,sans-serif;cursor:pointer;position:relative;overflow:hidden;transition:transform .12s,filter .2s;text-align:center}
+.btn:hover{filter:brightness(1.06)}
+.btn:active{transform:scale(.95)}
+.btn::after{content:"";position:absolute;inset:0;background:rgba(255,255,255,.35);opacity:0;transform:scale(0);border-radius:50%;transition:transform .45s,opacity .45s}
+.btn.press::after{opacity:1;transform:scale(2.4);transition:0s}
+#t1{gap:20px}
+.days{display:flex;gap:8px;width:732px}
+.day{width:97px;height:140px;border:0;border-radius:10px;background:#151614;padding:10px;display:flex;flex-direction:column;gap:4px;align-items:flex-start;cursor:pointer;color:#f5f2e9;transition:background .25s,transform .15s,box-shadow .25s}
+.day .cap{color:#8a8f8a;transition:color .25s}
+.day:hover{transform:translateY(-3px)}
+.day:active{transform:scale(.97)}
+.day.on{background:#f2c46a;color:#0e0f0e;box-shadow:0 8px 22px rgba(242,196,106,.18)}
+.day.on .cap{color:#4a3b12}
+.day b{font-size:15px;font-weight:500}
+.hours{display:grid;grid-template-columns:repeat(12,1fr);gap:6px;width:732px}
+.hour{height:64px;border:0;border-radius:6px;background:#151614;color:#9aa09a;font:500 12px/1 "Segoe UI",Inter,system-ui,sans-serif;cursor:pointer;transition:background .25s,color .25s,transform .12s}
+.hour:hover{background:#1d201d;color:#f5f2e9}
+.hour:active{transform:scale(.94)}
+.hour.on{background:#f2c46a;color:#0e0f0e;animation:pop .28s cubic-bezier(.2,1.4,.4,1)}
+@keyframes pop{0%{transform:scale(.86)}60%{transform:scale(1.05)}100%{transform:scale(1)}}
+.cards{display:flex;gap:12px;width:732px}
+.card{width:360px;height:220px;background:#151614;border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:12px}
+.card h2{font-size:24px;font-weight:600;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.bar{width:320px;height:8px;border-radius:4px;background:#2b2e2b;overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:4px;background:#f2c46a;transition:width 1.1s cubic-bezier(.2,.75,.2,1)}
+.foot{display:flex;align-items:center;justify-content:space-between;width:732px;background:#151614;border-radius:12px;padding:16px 22px;flex:none}
+.foot .small{color:#9aa09a}
+.note{font-size:11px;letter-spacing:.08em;color:#8a8f8a}
+.chartCard{width:732px;height:220px;background:#151614;border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:8px;flex:none}
+.chartCard .top{display:flex;justify-content:space-between;align-items:center;width:696px}
+.chartCard .val{font-size:12px;color:#f2c46a;opacity:0;transition:opacity .4s .5s}
+.screen.on .chartCard .val{opacity:1}
+.plot{width:696px;height:126px;position:relative}
+.plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.plot .goalT{position:absolute;left:0;font-size:11px;letter-spacing:.1em;color:#9aa09a}
+.plot path.line{fill:none;stroke:#f2c46a;stroke-width:3;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:900;stroke-dashoffset:900}
+.plot line.goal{stroke:#9aa09a;stroke-width:1.5;stroke-dasharray:5 5;opacity:0;transition:opacity .4s .25s}
+.screen.on .plot line.goal{opacity:1}
+.screen.on .plot path.line{animation:draw 1s cubic-bezier(.3,.7,.3,1) .15s forwards}
+@keyframes draw{to{stroke-dashoffset:0}}
+.plot circle{fill:#f2c46a;opacity:0;transform-box:fill-box;transform-origin:center;transform:scale(0)}
+.screen.on .plot circle{animation:dot .3s cubic-bezier(.2,1.5,.4,1) forwards}
+@keyframes dot{to{opacity:1;transform:scale(1)}}
+.daysRow{display:flex;justify-content:space-between;width:696px}
+.panel{width:732px;background:#151614;border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:10px;flex:none}
+.field{width:696px;height:52px;border-radius:10px;background:#0e0f0e;padding:14px;display:flex;align-items:center;gap:10px}
+.field .val{flex:1;font-size:14px;color:#f5f2e9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tick{width:20px;height:20px;border-radius:10px;background:#f2c46a;color:#0e0f0e;display:grid;place-items:center;font-size:10px;font-weight:700;flex:none;transform:scale(0);animation:tickIn .4s cubic-bezier(.2,1.5,.4,1) forwards}
+@keyframes tickIn{to{transform:scale(1)}}
+.link{font-size:12px;color:#f2c46a;cursor:pointer;user-select:none;border:0;background:none;font-family:inherit;padding:0}
+.link:active{transform:scale(.95)}
+.remRow{display:flex;align-items:center;justify-content:space-between;width:696px}
+.remL{display:flex;align-items:center;gap:10px}
+.remBox{margin:0;width:20px;height:20px;border-radius:4px;background:#f2c46a;color:#0e0f0e;display:grid;place-items:center;font-size:11px;font-weight:700}
+.remBox.off{background:#2b2e2b;color:transparent}
+.appRow{width:696px;height:54px;border-radius:10px;background:#0e0f0e;padding:14px;display:flex;align-items:center;justify-content:space-between;font-size:14px}
+.sw{width:44px;height:24px;border-radius:12px;background:#f2c46a;border:0;padding:3px;display:flex;justify-content:flex-end;cursor:pointer;transition:background .28s}
+.sw i{display:block;width:18px;height:18px;border-radius:9px;background:#0e0f0e;transition:transform .28s cubic-bezier(.3,1.3,.5,1)}
+.sw:active i{width:22px}
+.sw.off{background:#2b2e2b;justify-content:flex-start}
+.sw.off i{background:#9aa09a}
+.langRow{display:flex;align-items:center;gap:10px;width:696px}
+.lang{border:0;width:100px;height:40px;border-radius:8px;background:#0e0f0e;color:#9aa09a;font:500 12px/1 "Segoe UI",Inter,system-ui,sans-serif;cursor:pointer;transition:background .25s,color .25s,transform .12s}
+.lang:active{transform:scale(.95)}
+.lang.on{background:#f2c46a;color:#0e0f0e}
+.subjBox{width:696px;min-height:52px;border-radius:10px;background:#0e0f0e;padding:14px;font-size:14px;color:#f5f2e9}
+.msgBox{width:696px;height:140px;border-radius:10px;background:#0e0f0e;padding:14px;font-size:12px;line-height:1.4;color:#9aa09a}
+.formF{display:flex;align-items:center;justify-content:space-between;width:696px}
+.tickets{width:732px;background:#151614;border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:10px;flex:none}
+.ticket{width:696px;height:64px;border-radius:10px;background:#0e0f0e;padding:14px;display:flex;align-items:center;justify-content:space-between;transition:transform .2s,background .2s}
+.ticket:hover{background:#121412;transform:translateX(3px)}
+.ticket .small{color:#8a8f8a;font-size:12px}
+.ticket b{font-size:14px;font-weight:500;display:block;margin-bottom:4px}
+.ticket.new{animation:pop .4s cubic-bezier(.2,1.3,.4,1)}
+.toast{position:absolute;left:50%;bottom:34px;transform:translate(-50%,20px);background:#f2c46a;color:#0e0f0e;font:600 13px/1 "Segoe UI",Inter,system-ui,sans-serif;padding:12px 18px;border-radius:10px;opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;z-index:50}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+#hint{position:fixed;bottom:10px;left:0;right:0;text-align:center;font-size:11px;letter-spacing:.08em;color:#4a4f4a;pointer-events:none}
+@media (prefers-reduced-motion: reduce){*{animation-duration:.01s!important;transition-duration:.01s!important}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="rail" id="rail"></div>
+  <div class="main" id="main">
+    <section class="screen" id="t0">
+      <div class="archWrap">
+        <svg viewBox="0 0 380 200" aria-hidden="true">
+          <rect x="2" y="2" width="376" height="196" rx="98" fill="#151614"/>
+          <rect id="archTrack" x="2" y="2" width="376" height="196" rx="98" fill="none" stroke="#2b2e2b" stroke-width="3"/>
+          <rect id="archLine" x="2" y="2" width="376" height="196" rx="98" fill="none" stroke="#f2c46a" stroke-width="3" stroke-linecap="round" stroke-dasharray="974" stroke-dashoffset="974"/>
+        </svg>
+        <div class="archBox">
+          <div class="cap">EN COURS</div>
+          <div class="num" id="hNum">7 / 20</div>
+          <div class="small" style="color:#9aa09a">Compréhension orale</div>
+        </div>
+      </div>
+      <div class="small" id="hSub" style="color:#9aa09a">20 questions &nbsp;·&nbsp; 2 min restantes</div>
+      <button class="btn" id="pauseBtn">Pause</button>
+    </section>
+    <section class="screen" id="t1">
+      <div class="row"><h1>Planificateur</h1><div class="sub">Semaine du 14 décembre</div></div>
+      <div class="days" id="days"></div>
+      <div class="cap gold" id="hourLab">HEURES DE LANCEMENT &nbsp;·&nbsp; MARDI</div>
+      <div class="hours" id="hours"></div>
+      <div class="cards">
+        <div class="card">
+          <div class="cap">OBJECTIF DU SEMESTRE</div>
+          <h2>12 / 31 activités</h2>
+          <div class="bar"><i id="bar1"></i></div>
+        </div>
+        <div class="card">
+          <div class="cap">SCORE CIBLE</div>
+          <h2>75 % &nbsp;·&nbsp; actuel 68 %</h2>
+          <div class="bar"><i id="bar2"></i></div>
+        </div>
+      </div>
+      <div class="foot">
+        <div class="small">Date limite &nbsp;·&nbsp; 31 janvier 2027 &nbsp;·&nbsp; 45 jours restants</div>
+        <button class="btn" id="saveBtn" style="padding:10px 0;min-width:150px">Enregistrer</button>
+      </div>
+      <div class="note">Même style que Cadran : fond noir, rail d'icônes, un seul jaune pâle pour ce qui est actif.</div>
+    </section>
+    <section class="screen" id="t2">
+      <div class="row"><h1>Historique</h1><div class="sub">Cette semaine</div></div>
+      <div id="charts"></div>
+    </section>
+    <section class="screen" id="t3">
+      <div class="row"><h1>Réglages</h1><div class="sub">Compte et application</div></div>
+      <div class="panel" style="height:220px">
+        <div class="cap">COMPTE GLOBALEXAM</div>
+        <div class="field">
+          <div class="val">adrien.hausler@viacesi.fr</div>
+          <div class="tick" style="animation-delay:.1s">✓</div>
+          <button class="link">Modifier</button>
+        </div>
+        <div class="field">
+          <div class="val" id="pwdVal">••••••••••</div>
+          <div class="tick" style="animation-delay:.2s">✓</div>
+          <button class="link" id="pwdBtn">Afficher</button>
+        </div>
+        <div class="remRow">
+          <div class="remL">
+            <button class="remBox" id="remBox" style="border:0;cursor:pointer;font-family:inherit">✓</button>
+            <div class="small" style="color:#f5f2e9">Mémoriser le mot de passe</div>
+          </div>
+          <div class="cap gold" id="savedCap">Sauvegardé</div>
+        </div>
+      </div>
+      <div class="panel" style="height:240px">
+        <div class="cap">APPLICATION</div>
+        <div class="appRow"><span>Lancer au démarrage</span><button class="sw" aria-label="Lancer au démarrage"><i></i></button></div>
+        <div class="appRow"><span>Réduire dans la barre système</span><button class="sw" aria-label="Réduire dans la barre système"><i></i></button></div>
+        <div class="appRow"><span>Mettre à jour automatiquement</span><button class="sw" aria-label="Mettre à jour automatiquement"><i></i></button></div>
+      </div>
+      <div class="panel" style="height:130px">
+        <div class="cap">LANGUE</div>
+        <div class="langRow">
+          <button class="lang on">Français</button>
+          <button class="lang">English</button>
+          <div class="cap" style="letter-spacing:.06em">Le changement prend effet tout de suite.</div>
+        </div>
+      </div>
+      <div class="row" style="gap:0">
+        <div class="cap">Version 3.7.17</div>
+        <button class="btn" id="save3">Enregistrer</button>
+      </div>
+    </section>
+    <section class="screen" id="t4">
+      <div class="row"><h1>Support</h1><div class="sub">Une réponse par e-mail</div></div>
+      <div class="panel" style="height:340px">
+        <div class="cap">NOUVEAU TICKET</div>
+        <div class="subjBox">Le bot s'arrête au milieu d'une activité</div>
+        <div class="msgBox">Le bot ouvre l'activité, répond aux 3 premières questions, puis ferme la page. Le problème arrive surtout le soir.</div>
+        <div class="formF">
+          <div class="cap" style="letter-spacing:.06em">Une alerte Discord prévient l'équipe tout de suite.</div>
+          <button class="btn" id="sendBtn">Envoyer</button>
+        </div>
+      </div>
+      <div class="tickets" style="height:290px">
+        <div class="cap">VOS TICKETS</div>
+        <div id="ticketList"></div>
+      </div>
+      <div class="cap" style="letter-spacing:.06em">Réponse habituelle sous 24 h. &nbsp;·&nbsp; Version 3.7.17</div>
+    </section>
+    <div class="toast" id="toast">Enregistré ✓</div>
+  </div>
+</div>
+<div id="hint">Cliquez les icônes ou les flèches ← → pour changer d'onglet</div>
+<script>
+(function(){
+  var TABS=[{id:'t0',icon:'◎',label:'Activité'},{id:'t1',icon:'◫',label:'Planificateur'},{id:'t2',icon:'◷',label:'Historique'},{id:'t3',icon:'⚙',label:'Réglages'},{id:'t4',icon:'?',label:'Support'}];
+  var cur='t0', busy=false;
+  var rail=document.getElementById('rail');
+  var app=document.getElementById('app');
+  function fit(){
+    var s=Math.min(1,(innerWidth-28)/860,(innerHeight-52)/820);
+    app.style.transform='scale('+s+')';
+  }
+  addEventListener('resize',fit); fit();
+  var logo=document.createElement('div'); logo.className='logo'; logo.textContent='GE'; logo.onclick=function(){go('t0');}; rail.appendChild(logo);
+  TABS.forEach(function(t){
+    var b=document.createElement('button');
+    b.innerHTML=t.icon+'<span class="tip">'+t.label+'</span>';
+    b.onclick=function(){go(t.id);};
+    b.dataset.id=t.id;
+    rail.appendChild(b);
+  });
+  function paintRail(){
+    rail.querySelectorAll('button').forEach(function(b){b.classList.toggle('on',b.dataset.id===cur);});
+  }
+  function go(id,fromDown){
+    if(busy||id===cur) return;
+    var a=document.getElementById(cur), b=document.getElementById(id);
+    var ia=TABS.findIndex(function(t){return t.id===cur}), ib=TABS.findIndex(function(t){return t.id===id});
+    if(fromDown){ a.className='screen on anim-out toDown'; b.className='screen anim-in fromDown'; }
+    else if(ib>ia){ a.className='screen on anim-out'; b.className='screen anim-in'; }
+    else { a.className='screen on anim-out toLeft'; b.className='screen anim-in fromLeft'; }
+    busy=true;
+    paintRail(); cur=id;
+    setTimeout(function(){
+      a.className='screen'; b.className='screen on'; busy=false; enter(id);
+    },360);
+  }
+  addEventListener('keydown',function(e){
+    var i=TABS.findIndex(function(t){return t.id===cur});
+    if(e.key==='ArrowRight'&&i<4) go(TABS[i+1].id);
+    if(e.key==='ArrowLeft'&&i>0) go(TABS[i-1].id);
+  });
+  function toast(txt){
+    var t=document.getElementById('toast'); t.textContent=txt; t.classList.add('show');
+    clearTimeout(t._h); t._h=setTimeout(function(){t.classList.remove('show');},1300);
+  }
+  var archLine=document.getElementById('archLine');
+  var hNum=document.getElementById('hNum'), hSub=document.getElementById('hSub');
+  var pauseBtn=document.getElementById('pauseBtn');
+  var homeState={q:7,total:20,sec:78,paused:false,raf:0,last:0};
+  function fmt(s){ if(s>=60){ var m=Math.floor(s/60), r=Math.round(s%60); return r? m+' min '+r+' s restantes' : m+' min restantes'; } return Math.round(s)+' s restantes'; }
+  function drawHome(){
+    hNum.textContent=homeState.q+' / 20';
+    hSub.innerHTML='20 questions &nbsp;·&nbsp; '+fmt(homeState.sec);
+    var p=homeState.q/20;
+    archLine.setAttribute('stroke-dashoffset',String(974*(1-p)));
+  }
+  function homeTick(now){
+    if(!homeState.paused && cur==='t0'){
+      if(!homeState.last) homeState.last=now;
+      var dt=(now-homeState.last)/1000; homeState.last=now;
+      homeState.sec=Math.max(0,homeState.sec-dt);
+      drawHome();
+    } else { homeState.last=0; }
+    homeState.raf=requestAnimationFrame(homeTick);
+  }
+  function enterHome(){
+    homeState.last=0;
+    cancelAnimationFrame(homeState.raf);
+    archLine.setAttribute('stroke-dashoffset','974');
+    hNum.textContent='0 / 20';
+    var t0=performance.now();
+    function intro(now){
+      var k=Math.min(1,(now-t0)/1100);
+      var e=1-Math.pow(1-k,3);
+      archLine.setAttribute('stroke-dashoffset',String(974*(1-(7/20)*e)));
+      hNum.textContent=Math.round(7*e)+' / 20';
+      if(k<1) requestAnimationFrame(intro); else drawHome();
+    }
+    requestAnimationFrame(intro);
+    homeState.raf=requestAnimationFrame(homeTick);
+  }
+  pauseBtn.onclick=function(){
+    homeState.paused=!homeState.paused;
+    pauseBtn.textContent=homeState.paused?'Reprendre':'Pause';
+    homeState.last=0;
+    toast(homeState.paused?'Activité en pause':'Activité reprise');
+  };
+  var dayData=[['LUN','3 h'],['MAR','4 h'],['MER','2 h'],['JEU','0 h'],['VEN','3 h'],['SAM','5 h'],['DIM','1 h']];
+  var daysEl=document.getElementById('days');
+  dayData.forEach(function(d,i){
+    var b=document.createElement('button'); b.className='day'+(i===0?' on':'');
+    b.innerHTML='<span class="cap">'+d[0]+'</span><b>'+d[1]+'</b>';
+    b.onclick=function(){
+      daysEl.querySelectorAll('.day').forEach(function(x){x.classList.remove('on');});
+      b.classList.add('on');
+      var names=['LUNDI','MARDI','MERCREDI','JEUDI','VENDREDI','SAMEDI','DIMANCHE'];
+      document.getElementById('hourLab').innerHTML='HEURES DE LANCEMENT &nbsp;·&nbsp; '+names[i];
+    };
+    daysEl.appendChild(b);
+  });
+  var prefs=['08','09','12','17','19'];
+  var hoursEl=document.getElementById('hours');
+  for(var h=6;h<=23;h++){
+    (function(hh){
+      var s=(hh<10?'0':'')+hh;
+      var b=document.createElement('button'); b.className='hour'+(prefs.indexOf(s)>=0?' on':''); b.textContent=s;
+      b.onclick=function(){ b.classList.toggle('on'); b.style.animation='none'; void b.offsetWidth; b.style.animation=''; };
+      hoursEl.appendChild(b);
+    })(h);
+  }
+  function enterPlanner(){
+    setTimeout(function(){
+      document.getElementById('bar1').style.width='124px';
+      document.getElementById('bar2').style.width='240px';
+    },120);
+  }
+  function resetPlannerBars(){
+    document.getElementById('bar1').style.width='0';
+    document.getElementById('bar2').style.width='0';
+  }
+  document.getElementById('saveBtn').onclick=function(){
+    var b=this; b.classList.add('press'); setTimeout(function(){b.classList.remove('press');},40);
+    toast('Plan enregistré ✓');
+    setTimeout(function(){go('t0',true);},650);
+  };
+  var chartsData=[
+    {title:'TEMPS DE TRAVAIL',val:'2 h 10',goal:'OBJECTIF 1 h',gy:60,pts:[[0,0.8],[.1667,.6],[.3333,.86],[.5,.46],[.6667,.24],[.8333,.1],[1,.64]]},
+    {title:'SCORE',val:'86 %',goal:'OBJECTIF 75 %',gy:30,pts:[[0,.42],[.1667,.32],[.3333,.5],[.5,.22],[.6667,.12],[.8333,.04],[1,.2]]},
+    {title:'ACTIVITÉ',val:'24 activités',goal:'OBJECTIF 3 ACTIVITÉS',gy:74,pts:[[0,.9],[.1667,.62],[.3333,.94],[.5,.54],[.6667,.34],[.8333,.14],[1,.68]]}
+  ];
+  var chartsEl=document.getElementById('charts');
+  chartsData.forEach(function(c){
+    var card=document.createElement('div'); card.className='chartCard';
+    var W=696,H=126;
+    var pts=c.pts.map(function(p){return (p[0]*W).toFixed(1)+','+(p[1]*H).toFixed(1);}).join(' ');
+    var dots=c.pts.map(function(p,i){return '<circle cx="'+(p[0]*W).toFixed(1)+'" cy="'+(p[1]*H).toFixed(1)+'" r="4.5" style="animation-delay:'+(0.35+i*0.11)+'s"/>';}).join('');
+    card.innerHTML=
+      '<div class="top"><span class="cap">'+c.title+'</span><span class="val">'+c.val+'</span></div>'+
+      '<div class="plot">'+
+        '<div class="goalT" style="top:'+(c.gy-18)+'px">'+c.goal+'</div>'+
+        '<svg viewBox="0 0 696 126" preserveAspectRatio="none">'+
+          '<line class="goal" x1="0" y1="'+c.gy+'" x2="696" y2="'+c.gy+'"/>'+
+          '<path class="line" d="M '+pts.replace(/ /g,' L ')+'"/>'+
+          dots+
+        '</svg>'+
+      '</div>'+
+      '<div class="daysRow">'+['Lun','Mar','Mer','Jeu','Ven','Sam','Dim'].map(function(d){return '<span class="cap" style="letter-spacing:.04em">'+d+'</span>';}).join('')+'</div>';
+    chartsEl.appendChild(card);
+  });
+  document.querySelectorAll('.sw').forEach(function(s){
+    s.onclick=function(){ s.classList.toggle('off'); };
+  });
+  document.querySelectorAll('.lang').forEach(function(l){
+    l.onclick=function(){
+      document.querySelectorAll('.lang').forEach(function(x){x.classList.remove('on');});
+      l.classList.add('on');
+    };
+  });
+  var pwdShown=false;
+  document.getElementById('pwdBtn').onclick=function(){
+    pwdShown=!pwdShown;
+    this.textContent=pwdShown?'Masquer':'Afficher';
+    document.getElementById('pwdVal').textContent=pwdShown?'MonMotDePasse':'••••••••••';
+  };
+  document.getElementById('remBox').onclick=function(){
+    this.classList.toggle('off');
+    document.getElementById('savedCap').style.opacity=this.classList.contains('off')?'.35':'1';
+  };
+  document.getElementById('save3').onclick=function(){
+    var b=this; b.classList.add('press'); setTimeout(function(){b.classList.remove('press');},40);
+    toast('Réglages enregistrés ✓');
+  };
+  var tickets=[
+    {n:'#128',t:"Le bot s'arrête au milieu d'une activité",d:'Envoyé hier 18:20',s:'Ouvert',open:true},
+    {n:'#127',t:'Connexion impossible sur un nouveau PC',d:'Envoyé lundi 09:12',s:'Résolu',open:false},
+    {n:'#126',t:'Le planning ne lance rien à 9 h',d:'Envoyé dimanche 21:40',s:'Résolu',open:false}
+  ];
+  var list=document.getElementById('ticketList');
+  function paintTickets(fresh){
+    list.innerHTML='';
+    tickets.forEach(function(t,i){
+      var d=document.createElement('div'); d.className='ticket'+(fresh&&i===0?' new':'');
+      d.innerHTML='<div><b>'+t.n+' &nbsp;·&nbsp; '+t.t+'</b><div class="small">'+t.d+'</div></div><div class="small" style="color:'+(t.open?'#f2c46a':'#8a8f8a')+'">'+t.s+'</div>';
+      list.appendChild(d);
+    });
+  }
+  paintTickets(false);
+  document.getElementById('sendBtn').onclick=function(){
+    var b=this; b.classList.add('press'); setTimeout(function(){b.classList.remove('press');},40);
+    tickets.unshift({n:'#129',t:"Le bot s'arrête au milieu d'une activité",d:"Envoyé à l'instant",s:'Ouvert',open:true});
+    paintTickets(true);
+    toast('Ticket #129 envoyé ✓');
+    setTimeout(function(){go('t0',true);},900);
+  };
+  function enter(id){
+    if(id==='t0') enterHome();
+    if(id==='t1'){ resetPlannerBars(); enterPlanner(); }
+    if(id==='t2'){
+      chartsEl.querySelectorAll('path.line').forEach(function(p){
+        p.style.animation='none'; void p.getBoundingClientRect(); p.style.animation='';
+      });
+    }
+  }
+  document.getElementById('t0').className='screen on';
+  paintRail();
+  enterHome();
+})();
+</script>
+</body>
+</html>
