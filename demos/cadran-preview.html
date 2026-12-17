@@ -68,7 +68,7 @@ fetch('https://raw.githubusercontent.com/adrien-h-hub/global-exam-mac/main/demos
   rail.appendChild(b);
 })();
 `;
-  html = html.replace('</body>', '<script>'+js+'</script></body>');
+  html = html.replace('</body>', '<script>'+js+'<\/script></body>');
   document.open();
   document.write(html);
   document.close();
