@@ -9,7 +9,7 @@
 <body>
 <script>
 fetch('https://raw.githubusercontent.com/adrien-h-hub/global-exam-mac/main/demos/cadran-motion.html').then(function(r){return r.text();}).then(function(html){
-  html = html.replace('</head>', '<style>#app{position:fixed!important;left:50%!important;top:50%!important;margin:0!important;transform-origin:center center!important}</style></head>');
+  html = html.replace('</head>', '<style>#app{position:fixed!important;left:50%!important;top:50%!important;margin:0!important;transform-origin:center center!important}.archBox{background:transparent!important}</style></head>');
   html = html.replace("app.style.transform='scale('+s+')';", "app.style.transform='translate(-50%,-50%) scale('+s+')';");
   document.open();
   document.write(html);
