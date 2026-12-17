@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cadran — aperçu animé</title>
+<style>
+html,body{width:100%;height:100%;margin:0;background:#080909;overflow:hidden}
+iframe{position:fixed;left:50%;top:50%;width:860px;height:820px;border:0;background:#080909;transform-origin:center center}
+</style>
+</head>
+<body>
+<iframe id="f" src="https://htmlpreview.github.io/?https://raw.githubusercontent.com/adrien-h-hub/global-exam-mac/main/demos/cadran-motion.html"></iframe>
+<script>
+function fit(){
+  var innerScale = Math.min(1, (860-28)/860, (820-52)/820);
+  var target = Math.min((innerWidth-24)/860, (innerHeight-44)/820);
+  var s = target / innerScale;
+  document.getElementById('f').style.transform = 'translate(-50%,-50%) scale(' + s + ')';
+}
+window.addEventListener('resize', fit);
+fit();
+</script>
+</body>
+</html>
