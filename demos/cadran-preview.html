@@ -60,15 +60,8 @@ fetch('https://raw.githubusercontent.com/adrien-h-hub/global-exam-mac/main/demos
   html = html.replace('<section class="screen" id="t0">', '<section class="screen" id="t0"><div class="welcome">Bon retour, <b>Adrien</b></div>');
   html = html.replace("app.style.transform='scale('+s+')';", "app.style.transform='translate(-50%,-50%) scale('+s+')';");
   html = html.replace('paintRail(); cur=id;', 'cur=id; paintRail();');
-  var js = `
-(function(){
-  var app=document.getElementById('app'), rail=document.getElementById('rail');
-  var b=document.createElement('button'); b.className='themeBtn'; b.innerHTML='☀<span class="tip">Thème clair</span>';
-  b.onclick=function(){ var light=app.classList.toggle('light'); b.innerHTML=(light?'☾':'☀')+'<span class="tip">'+(light?'Thème sombre':'Thème clair')+'</span>'; };
-  rail.appendChild(b);
-})();
-`;
-  html = html.replace('</body>', '<script>'+js+'<\/script></body>');
+  var themeCode = "var themeBtn=document.createElement('button'); themeBtn.className='themeBtn'; themeBtn.innerHTML='☀<span class=\"tip\">Thème clair</span>'; themeBtn.onclick=function(){ var light=app.classList.toggle('light'); themeBtn.innerHTML=(light?'☾':'☀')+'<span class=\"tip\">'+(light?'Thème sombre':'Thème clair')+'</span>'; }; rail.appendChild(themeBtn);\n  ";
+  html = html.replace('  paintRail();\n  enterHome();', '  '+themeCode+'paintRail();\n  enterHome();');
   document.open();
   document.write(html);
   document.close();
