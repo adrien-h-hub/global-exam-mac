@@ -220,6 +220,7 @@ def _cadran_dashboard(light=False, tab="activity"):
         "_cadran_caption",
         "_cadran_panel",
         "_cadran_button",
+        "_cadran_screen_content",
         "_cadran_mount",
         "_cadran_total_height",
         "_cadran_rebuild",
@@ -269,6 +270,15 @@ def _cadran_dashboard(light=False, tab="activity"):
         "_cadran_refresh_planner",
         "_cadran_sync_planner_entries_to_old",
         "_cadran_save_planner",
+        "_cadran_build_farm",
+        "_cadran_farm_entry_values",
+        "_cadran_farm_preview",
+        "_cadran_farm_set_status",
+        "_clear_farm_batch",
+        "_cadran_farm_primary",
+        "_cadran_start_farm",
+        "_cadran_stop_farm",
+        "_cadran_refresh_farm",
         "_cadran_build_history",
         "_cadran_refresh_history",
         "_cadran_build_settings",
@@ -497,7 +507,7 @@ def test_real_dashboard_uses_cadran_mixin_and_defaults():
     assert "class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):" in source
 
 
-def test_mount_builds_five_full_height_tabs_and_rail(monkeypatch):
+def test_mount_builds_all_full_height_tabs_and_rail(monkeypatch):
     _patch_widgets(monkeypatch)
     dashboard = _cadran_dashboard()
     dashboard._cadran_mount()
@@ -505,10 +515,12 @@ def test_mount_builds_five_full_height_tabs_and_rail(monkeypatch):
     assert set(dashboard._cadran_screens) == {
         "activity",
         "planner",
+        "farm",
         "history",
         "settings",
         "support",
     }
+    assert "farm" in cadran.TAB_IDS and "farm" in cadran.RAIL_NAV_IDS
     assert dashboard._cadran_tab == "activity"
     assert dashboard._cadran_rail.kwargs["width"] == cadran.RAIL_WIDTH
     assert set(dashboard._cadran_rail_buttons) == set(cadran.TAB_IDS)

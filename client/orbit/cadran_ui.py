@@ -11,7 +11,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import backup, cadran, config, guard, history, i18n, live_check, planner, progress, support
+from . import backup, cadran, config, farm, guard, history, i18n, live_check, planner, progress, support
 
 
 class CadranMixin:
@@ -84,6 +84,62 @@ class CadranMixin:
             )
         options.update(kwargs)
         return cw.CadranButton(parent, **options)
+
+    def _cadran_screen_content(self, c, frame, pal):
+        """Scrollable page body so every tab stays usable at small heights."""
+        scroll_cls = getattr(c, "CTkScrollableFrame", None)
+        if scroll_cls is not None:
+            scroll = scroll_cls(
+                frame,
+                fg_color=pal["bg"],
+                corner_radius=0,
+                scrollbar_fg_color=pal["bg"],
+                scrollbar_button_color=pal["muted"],
+                scrollbar_button_hover_color=pal["text"],
+            )
+            scroll.pack(fill="both", expand=True)
+            bar = getattr(scroll, "_scrollbar", None)
+            canvas = getattr(scroll, "_parent_canvas", None)
+            if bar is not None:
+                try:
+                    bar.grid_remove()
+                except Exception:
+                    pass
+            content = c.CTkFrame(scroll, fg_color=pal["bg"], corner_radius=0)
+            content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=12)
+            if bar is not None and canvas is not None:
+
+                def sync_scrollbar(_event=None):
+                    try:
+                        view_h = float(canvas.winfo_height())
+                        if view_h <= 1:
+                            return
+                        content_h = float(content.winfo_reqheight()) + 24.0
+                        shown = bool(bar.winfo_manager())
+                        if not shown and content_h > view_h + 2:
+                            bar.grid()
+                        elif shown and content_h <= view_h - 2:
+                            bar.grid_remove()
+                    except Exception:
+                        pass
+
+                try:
+                    scroll.bind(
+                        "<Configure>",
+                        lambda _e: scroll.after_idle(sync_scrollbar),
+                        add="+",
+                    )
+                    content.bind(
+                        "<Configure>",
+                        lambda _e: scroll.after_idle(sync_scrollbar),
+                        add="+",
+                    )
+                except Exception:
+                    pass
+            return content
+        content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
+        content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=12)
+        return content
 
     # -- mount / rebuild -------------------------------------------------
     def _cadran_mount(self, start_tab=None):
@@ -222,6 +278,7 @@ class CadranMixin:
         self._cadran_screens = {}
         self._cadran_build_activity()
         self._cadran_build_planner()
+        self._cadran_build_farm()
         self._cadran_build_history()
         self._cadran_build_settings()
         self._cadran_build_support()
@@ -269,9 +326,16 @@ class CadranMixin:
 
     def _cadran_total_height(self):
         try:
-            height = int(self._cadran_rail.winfo_height())
-            if height > 120:
-                return height
+            height = float(self._cadran_rail.winfo_height())
+            try:
+                from . import ui
+
+                scale = ui.window_scale(self)
+            except Exception:
+                scale = 1.0
+            logical = int(round(height / max(0.5, scale)))
+            if logical > 120:
+                return logical
         except Exception:
             pass
         try:
@@ -420,11 +484,7 @@ class CadranMixin:
                 pass
             return
         labels = {
-            "activity": "cadran.tab.activity",
-            "planner": "cadran.tab.planner",
-            "history": "cadran.tab.history",
-            "settings": "cadran.tab.settings",
-            "support": "cadran.tab.support",
+            tab["id"]: tab["label_key"] for tab in cadran.TABS
         }
         if target_id == "theme":
             key = "cadran.theme.light" if not getattr(self, "_cadran_light", False) else "cadran.theme.dark"
@@ -612,6 +672,8 @@ class CadranMixin:
             self._cadran_update_activity(force_draw=True)
         elif name == "planner":
             self._cadran_refresh_planner(animate=animate)
+        elif name == "farm":
+            self._cadran_refresh_farm()
         elif name == "history":
             self._cadran_refresh_history(animate=animate)
         elif name == "settings":
@@ -693,8 +755,7 @@ class CadranMixin:
         pal = self._cadran_pal
         motion = self._cadran_motion_on
         frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
-        content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
-        content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=22)
+        content = self._cadran_screen_content(c, frame, pal)
         name = str(getattr(self, "username", "") or "").strip()
         display = (name[:1].upper() + name[1:]) if name else ""
         self._cadran_welcome = c.CTkLabel(
@@ -1180,8 +1241,7 @@ class CadranMixin:
         pal = self._cadran_pal
         motion = self._cadran_motion_on
         frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
-        content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
-        content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=22)
+        content = self._cadran_screen_content(c, frame, pal)
         header = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
         header.pack(fill="x")
         c.CTkLabel(
@@ -1900,6 +1960,476 @@ class CadranMixin:
             pass
         return True
 
+    # -- Farm screen -----------------------------------------------------
+    def _cadran_build_farm(self):
+        c = self._cadran_ctk
+        cw = self._cadran_widgets
+        pal = self._cadran_pal
+        motion = self._cadran_motion_on
+        frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
+        content = self._cadran_screen_content(c, frame, pal)
+        header = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        header.pack(fill="x")
+        c.CTkLabel(
+            header,
+            text=self._tr("cadran.tab.farm"),
+            text_color=pal["text"],
+            font=self._cadran_font("display", 21, "bold"),
+            anchor="w",
+        ).pack(side="left")
+        c.CTkLabel(
+            header,
+            text=self._tr("cadran.farm.sub"),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="e",
+        ).pack(side="right")
+
+        form = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        form.pack(fill="x", pady=(14, 6))
+        stored = getattr(self, "_cadran_farm_fields", {}) or {}
+        fields = (
+            ("activities", "cadran.farm.activities", "5"),
+            ("score", "cadran.farm.score", "80"),
+            ("minutes", "cadran.farm.time", "30"),
+        )
+        self._cadran_farm_entries = {}
+        for column, (key, caption_key, placeholder) in enumerate(fields):
+            form.grid_columnconfigure(column, weight=1, uniform="farm_form")
+            cell = c.CTkFrame(form, fg_color=pal["bg"], corner_radius=0)
+            cell.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 9, 0))
+            c.CTkLabel(
+                cell,
+                text=self._tr(caption_key),
+                text_color=pal["muted"],
+                font=self._cadran_font("mono", 7, "bold"),
+                anchor="w",
+            ).pack(anchor="w")
+            entry = c.CTkEntry(
+                cell,
+                height=36,
+                corner_radius=10,
+                border_width=0,
+                fg_color=pal["field"],
+                text_color=pal["text"],
+                placeholder_text=placeholder,
+                placeholder_text_color=pal["faint"],
+                font=self._cadran_font("body", 10),
+            )
+            entry.pack(fill="x", pady=(3, 0))
+            initial = str(stored.get(key) or "")
+            if initial:
+                try:
+                    entry.insert(0, initial)
+                except Exception:
+                    pass
+            try:
+                entry.bind("<KeyRelease>", lambda _event: self._cadran_farm_preview())
+            except Exception:
+                pass
+            self._cadran_farm_entries[key] = entry
+
+        c.CTkLabel(
+            content,
+            text=self._tr("cadran.farm.hint"),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=900,
+        ).pack(fill="x", pady=(2, 10))
+
+        panel = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
+        panel.pack(fill="x", pady=(0, 8))
+        inner = c.CTkFrame(panel, fg_color=pal["surface"], corner_radius=0)
+        inner.pack(fill="x", padx=18, pady=12)
+        c.CTkLabel(
+            inner,
+            text=self._tr("cadran.farm.target_caption"),
+            text_color=pal["accent"],
+            font=self._cadran_font("mono", 8, "bold"),
+            anchor="w",
+        ).pack(anchor="w")
+        target_lbl = c.CTkLabel(
+            inner,
+            text=self._tr("cadran.farm.target_empty"),
+            text_color=pal["text"],
+            font=self._cadran_font("body", 13, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=820,
+        )
+        target_lbl.pack(anchor="w", pady=(2, 0))
+        overall_bar = cw.CadranBar(
+            inner,
+            height=10,
+            width=420,
+            track=pal["track"],
+            accent=cadran.ACCENT_YELLOW,
+            base_bg=pal["surface"],
+            motion=motion,
+        )
+        overall_bar.pack(fill="x", pady=(8, 0))
+        status_lbl = c.CTkLabel(
+            inner,
+            text="",
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=820,
+        )
+        status_lbl.pack(anchor="w", pady=(6, 0))
+
+        rows = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        rows.pack(fill="x")
+        row_keys = (
+            ("activities", "cadran.farm.progress_activities"),
+            ("score", "cadran.farm.score"),
+            ("minutes", "cadran.farm.progress_time"),
+        )
+        self._cadran_farm_rows = {}
+        for key, caption_key in row_keys:
+            row = c.CTkFrame(rows, fg_color=pal["bg"], corner_radius=0)
+            row.pack(fill="x", pady=(6, 0))
+            caption = c.CTkLabel(
+                row,
+                text=self._tr(caption_key),
+                text_color=pal["muted"],
+                font=self._cadran_font("mono", 7, "bold"),
+                anchor="w",
+            )
+            caption.pack(side="left")
+            value = c.CTkLabel(
+                row,
+                text="—",
+                text_color=pal["text"],
+                font=self._cadran_font("body", 9, "bold"),
+                anchor="e",
+            )
+            value.pack(side="right")
+            bar = cw.CadranBar(
+                rows,
+                height=8,
+                width=300,
+                track=pal["track"],
+                accent=cadran.ACCENT_YELLOW,
+                base_bg=pal["bg"],
+                motion=motion,
+            )
+            bar.pack(fill="x", pady=(3, 0))
+            self._cadran_farm_rows[key] = {
+                "caption": caption,
+                "value": value,
+                "bar": bar,
+            }
+
+        action = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        action.pack(fill="x", pady=(12, 0))
+        button = self._cadran_button(
+            action,
+            self._tr("cadran.farm.start"),
+            self._cadran_farm_primary,
+            primary=True,
+            width=180,
+            height=42,
+            a11y_name=self._tr("cadran.farm.start"),
+        )
+        button.pack(side="left")
+        self._cadran_farm_btn = button
+        self._cadran_farm_target_lbl = target_lbl
+        self._cadran_farm_status_lbl = status_lbl
+        self._cadran_farm_bar = overall_bar
+        self._cadran_screens["farm"] = frame
+        self._cadran_refresh_farm()
+
+    def _cadran_farm_entry_values(self):
+        entries = getattr(self, "_cadran_farm_entries", {}) or {}
+        values = {}
+        for key in ("activities", "score", "minutes"):
+            entry = entries.get(key)
+            try:
+                text = entry.get() if entry is not None else ""
+            except Exception:
+                text = ""
+            values[key] = str(text or "").strip()
+        self._cadran_farm_fields = values
+        return values
+
+    def _cadran_farm_preview(self):
+        self._cadran_refresh_farm()
+        return True
+
+    def _cadran_farm_set_status(self, text, tone="muted"):
+        label = getattr(self, "_cadran_farm_status_lbl", None)
+        if label is None:
+            return
+        pal = self._cadran_pal
+        try:
+            label.configure(
+                text=str(text or ""),
+                text_color=pal.get(tone, pal["muted"]),
+            )
+        except Exception:
+            pass
+
+    def _clear_farm_batch(self):
+        """Clear the active Farm target on the engine (keeps the last target)."""
+        bot = getattr(self, "bot", None)
+        clearer = getattr(bot, "clear_farm_target", None)
+        if callable(clearer):
+            try:
+                clearer()
+            except Exception:
+                pass
+        elif bot is not None:
+            for name in ("farm_activity_target", "farm_score_target", "farm_time_target_seconds"):
+                try:
+                    setattr(bot, name, 0)
+                except Exception:
+                    pass
+        self._farm_active = False
+        self._farm_start_requested = False
+
+    def _cadran_farm_primary(self):
+        bot = getattr(self, "bot", None)
+        if bool(getattr(bot, "running", False)) and getattr(self, "_farm_active", False):
+            return self._cadran_stop_farm()
+        return self._cadran_start_farm()
+
+    def _cadran_start_farm(self):
+        bot = getattr(self, "bot", None)
+        if bool(getattr(bot, "running", False)) or getattr(
+            self, "_preflight_running", False
+        ):
+            self._cadran_farm_set_status(
+                self._tr("cadran.farm.error.running"), "danger"
+            )
+            return False
+        values = self._cadran_farm_entry_values()
+        target, error = farm.parse_target(
+            values.get("activities", ""),
+            values.get("score", ""),
+            values.get("minutes", ""),
+        )
+        if error or target is None:
+            self._cadran_farm_set_status(self._tr(error or "cadran.farm.error.empty"), "danger")
+            return False
+        self._farm_target = target
+        self._farm_active = True
+        self._farm_start_requested = True
+        self._farm_completed = False
+        self._farm_last_payload = None
+        setter = getattr(bot, "set_farm_target", None)
+        if callable(setter):
+            setter(target["activities"], target["score"], target["minutes"])
+        elif bot is not None:
+            bot.farm_activity_target = int(target["activities"])
+            bot.farm_score_target = float(target["score"])
+            bot.farm_time_target_seconds = int(target["minutes"]) * 60
+        if bot is not None:
+            try:
+                bot.target_activities = farm.activity_limit(target)
+            except Exception:
+                pass
+        self._cadran_refresh_farm()
+        starter = getattr(self, "start_bot", None)
+        if callable(starter):
+            starter()
+        self._cadran_refresh_farm()
+        return True
+
+    def _cadran_stop_farm(self):
+        stopper = getattr(self, "stop_bot", None)
+        if callable(stopper):
+            stopper()
+        self._clear_farm_batch()
+        self._farm_completed = False
+        self._cadran_refresh_farm()
+        return True
+
+    def _cadran_refresh_farm(self):
+        if "farm" not in (getattr(self, "_cadran_screens", {}) or {}):
+            return
+        from . import ui
+
+        values = self._cadran_farm_entry_values()
+        preview, error = farm.parse_target(
+            values.get("activities", ""),
+            values.get("score", ""),
+            values.get("minutes", ""),
+        )
+        any_text = any(values.get(key) for key in ("activities", "score", "minutes"))
+        display_target = preview if (preview or any_text or error) else getattr(
+            self, "_farm_target", None
+        )
+        if display_target:
+            parts = []
+            if display_target.get("activities"):
+                parts.append(
+                    self._tr(
+                        "cadran.farm.part_activities",
+                        count=int(display_target["activities"]),
+                    )
+                )
+            if display_target.get("score"):
+                parts.append(
+                    self._tr(
+                        "cadran.farm.part_score",
+                        score=("%g" % float(display_target["score"])),
+                    )
+                )
+            if display_target.get("minutes"):
+                parts.append(
+                    self._tr(
+                        "cadran.farm.part_time",
+                        minutes=int(display_target["minutes"]),
+                    )
+                )
+            target_text = self._tr(
+                "cadran.farm.target_summary", parts=" · ".join(parts)
+            )
+        else:
+            target_text = self._tr("cadran.farm.target_empty")
+        try:
+            self._cadran_farm_target_lbl.configure(text=target_text)
+        except Exception:
+            pass
+
+        bot = getattr(self, "bot", None)
+        running = bool(getattr(bot, "running", False))
+        farm_active = bool(getattr(self, "_farm_active", False))
+        completed_flag = bool(getattr(self, "_farm_completed", False))
+        last_payload = getattr(self, "_farm_last_payload", None) or {}
+        snapshot = self._cadran_snapshot()
+        completed = int(snapshot.get("completed") or 0)
+        bot_completed = int(getattr(bot, "completed_activities", 0) or 0)
+        if bot_completed > completed and running:
+            completed = bot_completed
+        score = snapshot.get("score")
+        score_available = bool(snapshot.get("score_available", False))
+        elapsed = float(snapshot.get("elapsed_seconds") or 0.0)
+        if completed_flag:
+            farm_payload = last_payload.get("farm") or {}
+            completed = max(completed, int(last_payload.get("completed") or 0))
+            if farm_payload.get("score_available"):
+                score = farm_payload.get("score")
+                score_available = True
+            elapsed = float(farm_payload.get("elapsed_seconds") or 0.0)
+            if display_target:
+                elapsed = max(
+                    elapsed,
+                    float(display_target.get("minutes") or 0) * 60.0,
+                )
+        prog = farm.progress(
+            display_target or {},
+            completed=completed,
+            score_percent=score,
+            score_available=score_available,
+            elapsed_seconds=elapsed,
+        )
+        chosen = prog["chosen"]
+        rows = getattr(self, "_cadran_farm_rows", {}) or {}
+        elapsed_text = ui.format_duration(elapsed)
+        if chosen["activities"]:
+            act_text = self._tr(
+                "cadran.farm.progress_activities",
+                done=completed,
+                target=int(prog["target"]["activities"]),
+            )
+        else:
+            act_text = self._tr(
+                "cadran.farm.progress_activities_none", done=completed
+            )
+        if chosen["score"]:
+            if score_available and score is not None:
+                score_text = self._tr(
+                    "cadran.farm.progress_score",
+                    current=("%g" % round(float(score), 1)),
+                    target=("%g" % float(prog["target"]["score"])),
+                )
+            else:
+                score_text = self._tr(
+                    "cadran.farm.progress_score_waiting",
+                    target=("%g" % float(prog["target"]["score"])),
+                )
+        elif score_available and score is not None:
+            score_text = self._tr(
+                "cadran.farm.progress_score_none", current=("%g" % round(float(score), 1))
+            )
+        else:
+            score_text = self._tr("cadran.farm.progress_score_none_waiting")
+        if chosen["minutes"]:
+            target_seconds = float(prog["target"]["minutes"]) * 60.0
+            time_text = self._tr(
+                "cadran.farm.progress_time",
+                elapsed=elapsed_text,
+                target=ui.format_duration(target_seconds),
+            )
+        else:
+            time_text = self._tr(
+                "cadran.farm.progress_time_none", elapsed=elapsed_text
+            )
+        texts = {"activities": act_text, "score": score_text, "minutes": time_text}
+        ratios = prog["ratios"]
+        for key, row in rows.items():
+            try:
+                row["value"].configure(text=texts[key])
+            except Exception:
+                pass
+            try:
+                bar = row["bar"]
+                if key == "minutes" and completed_flag and display_target:
+                    ratio = 1.0
+                else:
+                    ratio = ratios.get(key, 0.0)
+                if hasattr(bar, "set"):
+                    bar.set(ratio, animate=False)
+            except Exception:
+                pass
+        overall = 1.0 if completed_flag else prog["overall_ratio"]
+        try:
+            self._cadran_farm_bar.set(overall, animate=False)
+        except Exception:
+            pass
+
+        error_text = ""
+        if any_text and (error or preview is None):
+            error_text = self._tr(error or "cadran.farm.error.empty")
+        if error_text:
+            status_text = error_text
+            tone = "danger"
+        elif completed_flag:
+            status_text = self._tr("cadran.farm.status.reached")
+            tone = "ok"
+        elif farm_active and running:
+            status_text = self._tr("cadran.farm.status.running")
+            tone = "accent"
+        elif farm_active or getattr(self, "_farm_start_requested", False):
+            status_text = self._tr("cadran.farm.status.starting")
+            tone = "accent"
+        elif getattr(self, "_farm_target", None) and any_text:
+            status_text = self._tr("cadran.farm.status.idle")
+            tone = "muted"
+        else:
+            status_text = self._tr("cadran.farm.status.idle")
+            tone = "muted"
+        self._cadran_farm_set_status(status_text, tone)
+
+        button = getattr(self, "_cadran_farm_btn", None)
+        if button is not None:
+            if farm_active and running:
+                label = self._tr("cadran.farm.pause")
+            else:
+                label = self._tr("cadran.farm.start")
+            try:
+                button.set_text(label)
+            except Exception:
+                try:
+                    button.configure(text=label)
+                except Exception:
+                    pass
+
     # -- History screen --------------------------------------------------
     def _cadran_build_history(self):
         c = self._cadran_ctk
@@ -1907,8 +2437,7 @@ class CadranMixin:
         pal = self._cadran_pal
         motion = self._cadran_motion_on
         frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
-        content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
-        content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=22)
+        content = self._cadran_screen_content(c, frame, pal)
         header = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
         header.pack(fill="x")
         c.CTkLabel(
@@ -2060,8 +2589,7 @@ class CadranMixin:
         pal = self._cadran_pal
         motion = self._cadran_motion_on
         frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
-        content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
-        content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=22)
+        content = self._cadran_screen_content(c, frame, pal)
         header = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
         header.pack(fill="x")
         c.CTkLabel(
@@ -2082,7 +2610,7 @@ class CadranMixin:
         account = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
         account.pack(fill="x", pady=(12, 0))
         account_inner = c.CTkFrame(account, fg_color=pal["surface"], corner_radius=0)
-        account_inner.pack(fill="x", padx=18, pady=10)
+        account_inner.pack(fill="x", padx=18, pady=8)
         c.CTkLabel(
             account_inner,
             text=self._tr("cadran.settings.account"),
@@ -2101,7 +2629,7 @@ class CadranMixin:
             placeholder_text_color=pal["faint"],
             font=self._cadran_font("body", 11),
         )
-        self._cadran_email_entry.pack(fill="x", pady=(6, 4))
+        self._cadran_email_entry.pack(fill="x", pady=(4, 2))
         self._cadran_describe(self._cadran_email_entry, "globalexam.email")
         if getattr(self, "_globalexam_email", ""):
             try:
@@ -2118,7 +2646,7 @@ class CadranMixin:
         )
 
         password_row = c.CTkFrame(account_inner, fg_color=pal["field"], corner_radius=10)
-        password_row.pack(fill="x", pady=(0, 4))
+        password_row.pack(fill="x", pady=(0, 2))
         self._cadran_password_entry = c.CTkEntry(
             password_row,
             height=44,
@@ -2916,8 +3444,7 @@ class CadranMixin:
         c = self._cadran_ctk
         pal = self._cadran_pal
         frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
-        content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
-        content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=22)
+        content = self._cadran_screen_content(c, frame, pal)
         header = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
         header.pack(fill="x")
         c.CTkLabel(
@@ -3258,6 +3785,13 @@ class CadranMixin:
             self._cadran_update_activity()
         except Exception:
             pass
+        if getattr(self, "_cadran_tab", None) == "farm" or getattr(
+            self, "_farm_active", False
+        ):
+            try:
+                self._cadran_refresh_farm()
+            except Exception:
+                pass
         if getattr(self, "_cadran_tab", None) == "support":
             rows = getattr(self, "_support_ticket_rows", []) or []
             try:

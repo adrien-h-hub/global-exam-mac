@@ -7,6 +7,7 @@ widget construction with these values.
 """
 
 import json
+import math
 import os
 import platform
 import re
@@ -394,23 +395,104 @@ def detect_appearance(runner=subprocess.run, is_mac=None, environ=None, is_windo
 
 
 def enable_windows_dpi_awareness():
-    """Ask Windows for crisp per-monitor text before Tk creates a window.
+    """Ask Windows for crisp per-monitor v2 text before Tk creates a window.
 
-    CustomTkinter draws at the Tk scale; without this call Windows bitmap-stretches
-    the whole window on a 125% or 150% display. It is best-effort and never raises.
+    Without this call Windows bitmap-stretches the whole window on a 125%,
+    150% or 200% display.  Per-monitor v2 also lets Tk report the real monitor
+    DPI when the window moves between screens.  Best-effort, never raises.
     """
     if platform.system() != "Windows":
         return False
     try:
         import ctypes
-
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except (AttributeError, OSError):
-            ctypes.windll.user32.SetProcessDPIAware()
     except Exception:
         return False
-    return True
+
+    # First choice: per-monitor aware v2 (DPI_AWARENESS_CONTEXT = -4).
+    try:
+        user32 = ctypes.windll.user32
+        setup = user32.SetProcessDpiAwarenessContext
+        try:
+            setup.argtypes = [ctypes.c_void_p]
+            setup.restype = ctypes.c_bool
+        except Exception:
+            pass
+        handle = ctypes.c_void_p(-4) if hasattr(ctypes, "c_void_p") else -4
+        if setup(handle):
+            return True
+    except Exception:
+        pass
+
+    # Second choice: per-monitor aware v1 through shcore.
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        return True
+    except Exception:
+        pass
+
+    # Last choice: system aware, still better than bitmap blurring at 100%.
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+        return True
+    except Exception:
+        return False
+
+
+def window_scale(root=None):
+    """Current logical-to-physical scale of a CustomTkinter window.
+
+    Returns 1.0 on macOS/Linux and at Windows 100%; 1.25, 1.5 or 2.0 on
+    Windows display scaling.  Always safe to call in tests and headless code.
+    """
+    if root is None:
+        return 1.0
+    scale = None
+    getter = getattr(root, "_get_window_scaling", None)
+    if callable(getter):
+        try:
+            scale = float(getter())
+        except Exception:
+            scale = None
+    if scale is None:
+        try:
+            from customtkinter.windows.widgets.scaling.scaling_tracker import (
+                ScalingTracker,
+            )
+
+            scale = float(ScalingTracker.get_window_scaling(root))
+        except Exception:
+            scale = None
+    if scale is None or not math.isfinite(scale) or scale <= 0:
+        return 1.0
+    return max(0.5, min(4.0, scale))
+
+
+def scale_geometry_origin(geometry, scale=1.0):
+    """Convert logical window x/y to physical coordinates for CTk geometry."""
+    parsed = parse_geometry(geometry)
+    if parsed is None:
+        return None
+    try:
+        factor = max(0.5, min(4.0, float(scale or 1.0)))
+    except (TypeError, ValueError):
+        factor = 1.0
+    x = int(round(parsed["x"] * factor))
+    y = int(round(parsed["y"] * factor))
+    return f"{parsed['width']}x{parsed['height']}+{x}+{y}"
+
+
+def unscale_geometry_origin(geometry, scale=1.0):
+    """Convert physical window x/y back to logical coordinates for saving."""
+    parsed = parse_geometry(geometry)
+    if parsed is None:
+        return None
+    try:
+        factor = max(0.5, min(4.0, float(scale or 1.0)))
+    except (TypeError, ValueError):
+        factor = 1.0
+    x = int(round(parsed["x"] / factor))
+    y = int(round(parsed["y"] / factor))
+    return f"{parsed['width']}x{parsed['height']}+{x}+{y}"
 
 
 def ease_out_cubic(value):
@@ -494,17 +576,41 @@ def parse_geometry(geometry):
     return {"width": width, "height": height, "x": x, "y": y}
 
 
-def clamp_geometry(geometry, screen_width, screen_height, min_width=640, min_height=600):
+def clamp_geometry(
+    geometry,
+    screen_width,
+    screen_height,
+    min_width=640,
+    min_height=600,
+    side_margin=40,
+    top_margin=28,
+    bottom_margin=90,
+):
     """Keep a remembered size on-screen after a monitor or resolution change."""
     parsed = parse_geometry(geometry)
     if parsed is None:
         return None
-    width = max(int(min_width), min(parsed["width"], max(int(screen_width) - 40, int(min_width))))
+    min_top = max(0, int(round(top_margin)))
+    bottom = max(0, int(round(bottom_margin)))
+    width = max(
+        int(min_width),
+        min(
+            parsed["width"],
+            max(int(screen_width) - int(round(side_margin)), int(min_width)),
+        ),
+    )
     height = max(
-        int(min_height), min(parsed["height"], max(int(screen_height) - 118, int(min_height)))
+        int(min_height),
+        min(
+            parsed["height"],
+            max(int(screen_height) - min_top - bottom, int(min_height)),
+        ),
     )
     x = min(max(0, parsed["x"]), max(0, int(screen_width) - width))
-    y = min(max(28, parsed["y"]), max(28, int(screen_height) - height - 90))
+    y = min(
+        max(min_top, parsed["y"]),
+        max(min_top, int(screen_height) - height - bottom),
+    )
     return f"{width}x{height}+{x}+{y}"
 
 

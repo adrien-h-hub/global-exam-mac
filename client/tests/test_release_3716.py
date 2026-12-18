@@ -801,7 +801,7 @@ def test_dashboard_records_progress_and_renders_goal_lines(tmp_path, monkeypatch
 
 def test_release_3716_docs_and_kept_fixes():
     version = (ROOT / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.20"
+    assert version == "3.7.21"
     notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.16" in notes
     section = notes.split("## 3.7.16", 1)[1].split("\n## ", 1)[0]
@@ -811,7 +811,7 @@ def test_release_3716_docs_and_kept_fixes():
     assert "Global-Exam-Bot-3.7.16-macOS.dmg" in section
     assert "3.7.14" in section and "3.7.15" in section
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.20" in security
+    assert "Current release: 3.7.21" in security
     workflow = (ROOT / ".github/workflows/build-releases.yml").read_text(
         encoding="utf-8"
     )
@@ -820,8 +820,8 @@ def test_release_3716_docs_and_kept_fixes():
     assert "PYINSTALLER_RESET_ENVIRONMENT" in launcher_source
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
         text = (ROOT / name).read_text(encoding="utf-8")
-        assert "3.7.20" in text
-        assert "3.7.19" not in text
+        assert "3.7.21" in text
+        assert "3.7.20" not in text
     # No database migration is part of this release.
     migrations = list((ROOT / "supabase" / "migrations").glob("*.sql"))
     assert not any("planner" in item.name or "3716" in item.name for item in migrations)

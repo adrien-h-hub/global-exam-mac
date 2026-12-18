@@ -88,13 +88,14 @@ REDUCED_MOTION = 0.01
 TABS = (
     {"id": "activity", "icon": "GE", "label_key": "cadran.tab.activity"},
     {"id": "planner", "icon": "◫", "label_key": "cadran.tab.planner"},
+    {"id": "farm", "icon": "◈", "label_key": "cadran.tab.farm"},
     {"id": "history", "icon": "◷", "label_key": "cadran.tab.history"},
     {"id": "settings", "icon": "⚙", "label_key": "cadran.tab.settings"},
     {"id": "support", "icon": "?", "label_key": "cadran.tab.support"},
 )
 TAB_IDS = tuple(tab["id"] for tab in TABS)
 # The rail shows the GE logo as Activity, then the four other tab icons.
-RAIL_NAV_IDS = ("planner", "history", "settings", "support")
+RAIL_NAV_IDS = ("planner", "farm", "history", "settings", "support")
 
 MONTHS = {
     "fr": (

@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
+from . import farm
 from . import globalexam
 from . import guard
 from . import i18n
@@ -1433,6 +1434,10 @@ class BotController:
         self.time_per_activity_mins = 15
         self.authorized_email = ""
         self.auto_chain = True
+        # Farm tab targets: stop after the chosen activities / score / time.
+        self.farm_activity_target = 0
+        self.farm_score_target = 0.0
+        self.farm_time_target_seconds = 0
         # Human rhythm: fast keeps the old pacing, normal and prudent pause.
         self.rhythm_name = pacing.DEFAULT_RHYTHM
         self.rhythm = pacing.Rhythm(self.rhythm_name)
@@ -1465,6 +1470,85 @@ class BotController:
         self.rhythm_name = pacing.normalise_rhythm(name)
         self.rhythm.set_rhythm(self.rhythm_name)
         return self.rhythm_name
+
+    def set_farm_target(self, activities=0, score=0.0, minutes=0):
+        """Set the Farm tab target; zero fields are ignored when it runs."""
+        target = farm.normalise_target(
+            {"activities": activities, "score": score, "minutes": minutes}
+        )
+        self.farm_activity_target = target["activities"]
+        self.farm_score_target = target["score"]
+        self.farm_time_target_seconds = target["minutes"] * 60
+        return target
+
+    def clear_farm_target(self):
+        """Forget the Farm target so the next normal batch keeps its own stop."""
+        self.farm_activity_target = 0
+        self.farm_score_target = 0.0
+        self.farm_time_target_seconds = 0
+
+    def has_farm_target(self):
+        return bool(
+            self.farm_activity_target > 0
+            or self.farm_score_target > 0
+            or self.farm_time_target_seconds > 0
+        )
+
+    def _farm_batch_decision(self, completed_activities, target_total):
+        """Return the batch stop decision at a result page, or None to continue."""
+        farm_state = (
+            self.farm_progress(completed_activities)
+            if self.has_farm_target()
+            else None
+        )
+        farm_reached = bool(farm_state and farm_state["reached"])
+        farm_limit = bool(
+            farm_state
+            and not farm_reached
+            and completed_activities >= target_total
+        )
+        if not (completed_activities >= target_total or farm_reached or farm_limit):
+            return None
+        reason = (
+            "farm_reached"
+            if farm_reached
+            else ("farm_limit" if farm_limit else "completed")
+        )
+        reported_target = target_total
+        if farm_state is not None:
+            if self.farm_activity_target > 0:
+                reported_target = max(completed_activities, self.farm_activity_target)
+            else:
+                reported_target = completed_activities
+        return {
+            "reason": reason,
+            "farm": farm_state,
+            "reported_target": reported_target,
+        }
+
+    def farm_progress(self, completed=None, elapsed_seconds=None):
+        """Return Farm progress values for the current batch counters."""
+        if completed is None:
+            completed = self.completed_activities
+        if elapsed_seconds is None:
+            if self._progress_started_at is not None:
+                elapsed_seconds = max(0.0, time.monotonic() - self._progress_started_at)
+            else:
+                elapsed_seconds = 0.0
+        score = farm.score_percent_from_counts(
+            self.score_correct, self.score_total, self.score_available
+        )
+        return farm.progress(
+            {
+                "activities": self.farm_activity_target,
+                "score": self.farm_score_target,
+                "minutes": self.farm_time_target_seconds / 60.0,
+            },
+            completed=completed,
+            score_percent=score,
+            score_available=self.score_available,
+            elapsed_seconds=elapsed_seconds,
+        )
 
     # -- GlobalExam account and live view -------------------------------
     def set_globalexam_credentials(self, email, password):
@@ -4330,7 +4414,15 @@ class BotController:
                         self._emit_progress("running", force=True)
                         self.log(f"\n[COMPLETED] Activity {completed_activities}/{target_total} finished!")
 
-                        if completed_activities >= target_total:
+                        decision = self._farm_batch_decision(
+                            completed_activities, target_total
+                        )
+                        if decision is not None:
+                            farm_state = decision["farm"]
+                            farm_reached = decision["reason"] == "farm_reached"
+                            farm_limit = decision["reason"] == "farm_limit"
+                            reason = decision["reason"]
+                            reported_target = decision["reported_target"]
                             orbit_state.clear_batch(self.batch_state_path)
                             self.resume_url = None
                             self.last_result_url = None
@@ -4340,20 +4432,49 @@ class BotController:
                             self.current_question = 0
                             self.current_part_id = None
                             self.current_total_questions = 0
-                            self.log("[BATCH DONE] All requested activities completed!")
+                            if farm_reached:
+                                score_text = (
+                                    f"{farm_state['score']:g} %"
+                                    if farm_state["score_available"]
+                                    else "-"
+                                )
+                                self.log(
+                                    i18n.t(
+                                        "farm.log.reached",
+                                        activities=completed_activities,
+                                        score=score_text,
+                                        time=farm.format_time(
+                                            farm_state["elapsed_seconds"]
+                                        ),
+                                    )
+                                )
+                            elif farm_limit:
+                                if (
+                                    self.farm_score_target > 0
+                                    and not farm_state["score_available"]
+                                ):
+                                    self.log(i18n.t("farm.log.score_unavailable"))
+                                self.log(
+                                    i18n.t(
+                                        "farm.log.limit",
+                                        activities=completed_activities,
+                                    )
+                                )
+                            else:
+                                self.log("[BATCH DONE] All requested activities completed!")
                             self._emit_progress("finished", force=True)
                             self.set_status(
                                 i18n.t(
                                     "engine.completed",
                                     completed=completed_activities,
-                                    target=target_total,
+                                    target=reported_target,
                                 )
                             )
                             self._emit_event(
                                 "batch_complete",
                                 {
                                     "completed": completed_activities,
-                                    "target": target_total,
+                                    "target": reported_target,
                                     "minutes": self.time_per_activity_mins,
                                     "accuracy": self.target_accuracy,
                                     "answers": max(0, int(self.answers_given or 0)),
@@ -4370,6 +4491,8 @@ class BotController:
                                     "restarts": max(0, int(self.restart_count or 0)),
                                     "batch_id": self.batch_id,
                                     "activity": self._activity_name(),
+                                    "reason": reason,
+                                    "farm": farm_state,
                                 },
                             )
                             self.running = False
@@ -4380,7 +4503,7 @@ class BotController:
                         await asyncio.sleep(2.0)
                         await self.close_popups()
 
-                        if not self.auto_chain:
+                        if not self.auto_chain and not self.has_farm_target():
                             self.log("[PAUSE] Auto-chain is OFF. Bot paused.")
                             self.set_status(i18n.t("engine.paused_next"))
                             self.running = False

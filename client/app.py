@@ -169,6 +169,10 @@ def _canvas_font(role, size, weight="normal"):
     return (ui.font_family(role), int(size), weight)
 
 
+def _scaled_canvas_font(role, size, weight, scale):
+    return cadran_widgets._scaled_font(_canvas_font(role, size, weight), scale)
+
+
 def _format_last_seen(value):
     """Show a server timestamp as a short local date and time."""
     text = str(value or "").strip()
@@ -485,19 +489,58 @@ def handover_tk_root_on_macos(root):
         _MAC_RETAINED_ROOTS.append(root)
 
 
-def dashboard_geometry(screen_width, screen_height, saved=None):
-    """Window size and clamped geometry from the shared design constants."""
+def dashboard_geometry(screen_width, screen_height, saved=None, scale=1.0):
+    """Logical window size and clamped geometry for the current DPI scale.
+
+    ``saved`` is stored in logical units.  The returned normal geometry has
+    logical width/height (CustomTkinter scales them) and a physical x/y origin
+    (CustomTkinter leaves origins untouched).
+    """
+    try:
+        factor = max(0.5, min(4.0, float(scale or 1.0)))
+    except (TypeError, ValueError):
+        factor = 1.0
+    logical_w = max(1, int(round(int(screen_width) / factor)))
+    logical_h = max(1, int(round(int(screen_height) / factor)))
+    top_margin = max(1, int(round(28 / factor)))
+    bottom_margin = max(1, int(round(90 / factor)))
     full_size = fit_window_size(
-        design_b.WINDOW_WIDTH, design_b.WINDOW_HEIGHT, screen_width, screen_height
+        design_b.WINDOW_WIDTH,
+        design_b.WINDOW_HEIGHT,
+        logical_w,
+        logical_h,
+        top_margin=top_margin,
+        bottom_margin=bottom_margin,
     )
     minimum = ui.window_minimums(
         *full_size,
         min_width=design_b.WINDOW_MIN_WIDTH,
         min_height=design_b.WINDOW_MIN_HEIGHT,
     )
-    remembered = ui.clamp_geometry(saved, screen_width, screen_height, *minimum)
-    normal = remembered or ui.center_geometry(*full_size, screen_width, screen_height)
+    remembered = ui.clamp_geometry(
+        saved,
+        logical_w,
+        logical_h,
+        *minimum,
+        side_margin=40,
+        top_margin=top_margin,
+        bottom_margin=bottom_margin,
+    )
+    normal_logical = remembered or ui.center_geometry(
+        *full_size, logical_w, logical_h
+    )
+    normal = ui.scale_geometry_origin(normal_logical, factor) or normal_logical
     return full_size, minimum, normal
+
+
+def _logical_window_geometry(window):
+    """Save physical window origin as logical x/y for the next launch."""
+    geometry = window.geometry()
+    try:
+        logical = ui.unscale_geometry_origin(geometry, ui.window_scale(window))
+    except Exception:
+        logical = None
+    return logical or geometry
 
 
 def dispatch_virtual_event(root, virtual, focus_getter=None):
@@ -629,19 +672,15 @@ class SegmentBar:
     config = configure
 
 
-class BrandMark(tk.Canvas):
+class BrandMark(cadran_widgets._ScaledCanvas):
     """The Night Orbit orbit tile shown at the top left of each window."""
 
     def __init__(self, parent, size=30, background="#08111A"):
-        super().__init__(
-            parent,
-            width=size,
-            height=size,
-            bg=background,
-            highlightthickness=0,
-            bd=0,
-        )
+        super().__init__(parent, width=size, height=size, bg=background)
         self.size = int(size)
+        self.draw()
+
+    def _draw(self):
         self.draw()
 
     def set_background(self, color):
@@ -652,9 +691,10 @@ class BrandMark(tk.Canvas):
 
     def draw(self):
         self.delete("all")
-        size = float(self.size)
+        s = max(0.4, getattr(self, "_scale", 1.0))
+        size = float(self.size) * s
         self.create_polygon(
-            _rounded_points(1, 1, size - 1, size - 1, size * 0.28),
+            _rounded_points(s, s, size - s, size - s, size * 0.28),
             fill="#0A1119",
             outline="#3B7C96",
             width=max(1.0, size * 0.045),
@@ -679,7 +719,7 @@ class BrandMark(tk.Canvas):
         )
 
 
-class OrbitDial(tk.Canvas):
+class OrbitDial(cadran_widgets._ScaledCanvas):
     """Orbit rings and progress arc for loading and the dashboard hero."""
 
     def __init__(
@@ -700,14 +740,15 @@ class OrbitDial(tk.Canvas):
             width=self.size,
             height=self.size,
             bg=self.background,
-            highlightthickness=0,
-            bd=0,
         )
         self._ratio = 0.0
         self._done = 0
         self._total = 0
         self._pct = 0
         self._caption = ""
+        self.redraw()
+
+    def _draw(self):
         self.redraw()
 
     def set_appearance(self, appearance, background=None):
@@ -752,7 +793,8 @@ class OrbitDial(tk.Canvas):
     def redraw(self):
         self.delete("all")
         colors = ui.dashboard_style(self.appearance)
-        size = float(self.size)
+        s = max(0.4, getattr(self, "_scale", 1.0))
+        size = float(self.size) * s
         cx = cy = size / 2
         outer = size * 0.47
         self.create_oval(
@@ -762,20 +804,20 @@ class OrbitDial(tk.Canvas):
             cy + outer,
             fill=colors["surface_2"] if self.variant == "loading" else "",
             outline=colors["line"],
-            width=1,
-            dash=(2, 8),
+            width=max(1, int(round(s))),
+            dash=(max(1, int(round(2 * s))), max(1, int(round(8 * s)))),
         )
         self.create_polygon(
             _orbit_points(cx, cy, outer * 0.92, outer * 0.40, -24),
             fill="",
             outline=colors["sky"],
-            width=1.4,
+            width=max(1, int(round(1.4 * s))),
         )
         self.create_polygon(
             _orbit_points(cx, cy, outer * 0.68, outer * 0.28, 32),
             fill="",
             outline=colors["accent"],
-            width=1.1,
+            width=max(1, int(round(1.1 * s))),
         )
         if self.variant == "loading":
             planet_r = outer * 0.29
@@ -802,7 +844,9 @@ class OrbitDial(tk.Canvas):
     def _draw_dynamic(self):
         colors = ui.dashboard_style(self.appearance)
         self.delete("dynamic")
-        size = float(self.size)
+        s = max(0.4, getattr(self, "_scale", 1.0))
+        logical = float(self.size)
+        size = logical * s
         cx = cy = size / 2
         outer = size * 0.47
         ring = outer * 0.64 if self.variant == "loading" else outer * 0.72
@@ -837,7 +881,7 @@ class OrbitDial(tk.Canvas):
                 cy - size * 0.015,
                 text=f"{self._pct}%",
                 fill=on_planet,
-                font=_canvas_font("display", max(12, int(size * 0.13)), "bold"),
+                font=_scaled_canvas_font("display", max(12, int(logical * 0.13)), "bold", s),
                 tags="dynamic",
             )
             if self._caption:
@@ -846,7 +890,7 @@ class OrbitDial(tk.Canvas):
                     cy + size * 0.095,
                     text=self._caption.upper(),
                     fill=on_planet,
-                    font=_canvas_font("mono", max(5, int(size * 0.028)), "bold"),
+                    font=_scaled_canvas_font("mono", max(5, int(logical * 0.028)), "bold", s),
                     tags="dynamic",
                 )
         else:
@@ -856,7 +900,7 @@ class OrbitDial(tk.Canvas):
                 text=str(self._done),
                 anchor="e",
                 fill=colors["text"],
-                font=_canvas_font("display", max(12, int(size * 0.17)), "bold"),
+                font=_scaled_canvas_font("display", max(12, int(logical * 0.17)), "bold", s),
                 tags="dynamic",
             )
             self.create_text(
@@ -865,7 +909,7 @@ class OrbitDial(tk.Canvas):
                 text=f"/{self._total}",
                 anchor="w",
                 fill=colors["muted"],
-                font=_canvas_font("display", max(7, int(size * 0.075)), "bold"),
+                font=_scaled_canvas_font("display", max(7, int(logical * 0.075)), "bold", s),
                 tags="dynamic",
             )
             if self._caption:
@@ -874,7 +918,7 @@ class OrbitDial(tk.Canvas):
                     cy + size * 0.095,
                     text=self._caption.upper(),
                     fill=colors["faint"],
-                    font=_canvas_font("mono", max(5, int(size * 0.036)), "bold"),
+                    font=_scaled_canvas_font("mono", max(5, int(logical * 0.036)), "bold", s),
                     tags="dynamic",
                 )
 
@@ -1049,10 +1093,21 @@ class LoadingWindow(ctk.CTk):
         _refresh_font_family(self)
         self.title(i18n.t("loading.window_title"))
         screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
-        width, height = fit_window_size(860, 620, screen_width, screen_height)
-        self.geometry(ui.center_geometry(width, height, screen_width, screen_height))
+        scale = ui.window_scale(self)
+        logical_w = max(1, int(round(screen_width / scale)))
+        logical_h = max(1, int(round(screen_height / scale)))
+        width, height = fit_window_size(
+            860,
+            620,
+            logical_w,
+            logical_h,
+            top_margin=max(1, int(round(28 / scale))),
+            bottom_margin=max(1, int(round(90 / scale))),
+        )
+        geometry = ui.center_geometry(width, height, logical_w, logical_h)
+        self.geometry(ui.scale_geometry_origin(geometry, scale) or geometry)
         self.resizable(False, False)
-        self.minsize(720, 520)
+        self.minsize(min(width, 720), min(height, 520))
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self._build_ui()
         start_ui_pump(self)
@@ -1320,8 +1375,19 @@ class LoginWindow(ctk.CTk):
         self.version = version
         self.title(i18n.t("login.window_title", version=version))
         screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
-        width, height = fit_window_size(860, 650, screen_width, screen_height)
-        self.geometry(ui.center_geometry(width, height, screen_width, screen_height))
+        scale = ui.window_scale(self)
+        logical_w = max(1, int(round(screen_width / scale)))
+        logical_h = max(1, int(round(screen_height / scale)))
+        width, height = fit_window_size(
+            860,
+            650,
+            logical_w,
+            logical_h,
+            top_margin=max(1, int(round(28 / scale))),
+            bottom_margin=max(1, int(round(90 / scale))),
+        )
+        geometry = ui.center_geometry(width, height, logical_w, logical_h)
+        self.geometry(ui.scale_geometry_origin(geometry, scale) or geometry)
         self.resizable(True, True)
         self.minsize(min(width, 760), min(height, 540))
 
@@ -2457,7 +2523,10 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
         saved_geometry = ui.load_window_geometry(config.WINDOW_STATE_PATH)
         self._full_size, self._minimum_size, self._normal_geometry = dashboard_geometry(
-            screen_width, screen_height, saved_geometry
+            screen_width,
+            screen_height,
+            saved_geometry,
+            scale=ui.window_scale(self),
         )
         minimum = self._minimum_size
         self.resizable(True, True)
@@ -7194,8 +7263,19 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         except tk.TclError:
             pass
         screen_width, screen_height = window.winfo_screenwidth(), window.winfo_screenheight()
-        full_width, full_height = fit_window_size(width, height, screen_width, screen_height)
-        window.geometry(ui.center_geometry(full_width, full_height, screen_width, screen_height))
+        scale = ui.window_scale(window)
+        logical_w = max(1, int(round(screen_width / scale)))
+        logical_h = max(1, int(round(screen_height / scale)))
+        full_width, full_height = fit_window_size(
+            width,
+            height,
+            logical_w,
+            logical_h,
+            top_margin=max(1, int(round(28 / scale))),
+            bottom_margin=max(1, int(round(90 / scale))),
+        )
+        geometry = ui.center_geometry(full_width, full_height, logical_w, logical_h)
+        window.geometry(ui.scale_geometry_origin(geometry, scale) or geometry)
         window.resizable(True, True)
         window.minsize(min(min_width, full_width), min(min_height, full_height))
         window.transient(self)
@@ -10019,6 +10099,17 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
                         status="completed",
                     )
                 self._refresh_history_window()
+                farm_payload = payload.get("farm") if isinstance(payload, dict) else None
+                if farm_payload is not None or getattr(self, "_farm_active", False):
+                    self._farm_last_payload = payload if isinstance(payload, dict) else {}
+                    self._farm_completed = bool(
+                        isinstance(payload, dict)
+                        and payload.get("reason") == "farm_reached"
+                    )
+                    self._farm_running_started = False
+                    clearer = getattr(self, "_clear_farm_batch", None)
+                    if callable(clearer):
+                        clearer()
                 self._paused_error = None
                 self._saved_engine_error = None
                 try:
@@ -10064,6 +10155,14 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             elif name == "engine_stopped":
                 self.bot.running = False
                 self.countdown_active = False
+                if getattr(self, "_farm_active", False) or getattr(
+                    self, "_farm_start_requested", False
+                ):
+                    clearer = getattr(self, "_clear_farm_batch", None)
+                    if callable(clearer):
+                        clearer()
+                    self._farm_completed = False
+                    self._farm_running_started = False
                 try:
                     stored = read_engine_error()
                 except Exception:
@@ -10087,6 +10186,14 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
                 # buttons so START is enabled again and the user can retry.
                 self.bot.running = False
                 self.countdown_active = False
+                if getattr(self, "_farm_active", False) or getattr(
+                    self, "_farm_start_requested", False
+                ):
+                    clearer = getattr(self, "_clear_farm_batch", None)
+                    if callable(clearer):
+                        clearer()
+                    self._farm_completed = False
+                    self._farm_running_started = False
                 if payload.get("reason") in ("validation", "answer"):
                     try:
                         slide = int(
@@ -12850,6 +12957,10 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
     def start_bot(self):
         if self.bot.running or getattr(self, "_preflight_running", False):
             return
+        if not getattr(self, "_farm_start_requested", False):
+            clearer = getattr(self, "_clear_farm_batch", None)
+            if callable(clearer):
+                clearer()
         self._clear_engine_failure()
         guard_sync = getattr(self, "_sync_answer_guard", None)
         if callable(guard_sync):
@@ -12989,8 +13100,15 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         self._fit_dialog_footer(footer, actions, action_buttons, close_button)
         return True
 
-    def _close_preflight_window(self):
+    def _close_preflight_window(self, cancelled=True):
         """Close the panel and cancel any pending automatic start."""
+        if cancelled and not getattr(self, "_farm_running_started", False):
+            if getattr(self, "_farm_start_requested", False) and not getattr(
+                self.bot, "running", False
+            ):
+                clearer = getattr(self, "_clear_farm_batch", None)
+                if callable(clearer):
+                    clearer()
         self._preflight_running = False
         self._preflight_generation = getattr(self, "_preflight_generation", 0) + 1
         window = getattr(self, "_preflight_window", None)
@@ -13299,7 +13417,7 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         report = getattr(self, "_preflight_report", {}) or {}
         if not report.get("ok") or getattr(self, "_preflight_running", False):
             return
-        self._close_preflight_window()
+        self._close_preflight_window(cancelled=False)
         self._start_batch_now()
 
     def _retry_preflight(self):
@@ -13319,6 +13437,12 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         """Start the queue after the preflight checks have passed."""
         if self.bot.running:
             return
+        if getattr(self, "_farm_start_requested", False):
+            self._farm_active = True
+            self._farm_start_requested = False
+            self._farm_running_started = True
+        else:
+            self._farm_running_started = False
         self._start_when_ready = False
         self.bot.running = True
         self._batch_paused_recorded = False
@@ -13386,6 +13510,14 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
                 )
             self._batch_paused_recorded = True
             self._refresh_history_window()
+        if getattr(self, "_farm_active", False) or getattr(
+            self, "_farm_start_requested", False
+        ):
+            clearer = getattr(self, "_clear_farm_batch", None)
+            if callable(clearer):
+                clearer()
+            self._farm_completed = False
+            self._farm_running_started = False
         if multi_interrupted:
             self._record_multi_history(2, "stopped")
             if reason != "planner":
@@ -13909,7 +14041,7 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         if getattr(self, "_closed", False):
             return
         try:
-            geometry = self.geometry()
+            geometry = _logical_window_geometry(self)
             ui.save_window_geometry(config.WINDOW_STATE_PATH, geometry)
         except (tk.TclError, AttributeError):
             pass
@@ -14248,7 +14380,15 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             return
         frame = (snapshot or {}).get("frame")
         if frame and frame != getattr(self, "_live_frame_data", None):
-            image = liveview.decode_frame(frame)
+            try:
+                scale = max(1.0, ui.window_scale(self))
+            except Exception:
+                scale = 1.0
+            image = liveview.decode_frame(
+                frame,
+                max_width=int(round(720 * scale)),
+                max_height=int(round(420 * scale)),
+            )
             if image is not None:
                 try:
                     from PIL import ImageTk
@@ -14348,7 +14488,7 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             self._update_poll_job = None
         self._update_events = None
         try:
-            geometry = self.geometry()
+            geometry = _logical_window_geometry(self)
             ui.save_window_geometry(config.WINDOW_STATE_PATH, geometry)
         except (tk.TclError, AttributeError):
             pass

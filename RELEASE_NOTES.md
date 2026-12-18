@@ -1,5 +1,23 @@
 # OrbitAutoPilot release notes
 
+## 3.7.21
+
+### Français
+
+Cette version ajoute l'onglet Farm et corrige le rendu haute résolution (DPI). Tout reste gratuit, sans migration de base de données. Les fonctions et correctifs de la 3.7.20 restent en place.
+
+- **Onglet Farm.** Un nouvel onglet dans Cadran permet de choisir un objectif sans utiliser le planificateur : nombre d'activités, score visé en pourcentage, temps en minutes. Un, deux ou trois objectifs peuvent être remplis ; un champ vide est ignoré. L'objectif choisi et la progression s'affichent pendant le lot. Le bouton **Démarrer le farm** lance un lot et le bot s'arrête dès que tous les objectifs choisis sont atteints. Le planificateur et le bouton Démarrer existant fonctionnent comme avant.
+- **Rendu net en haute résolution.** Sur Windows, l'application est maintenant consciente du DPI par écran (v2) pour les échelles 100 %, 125 %, 150 % et 200 %. Les polices, les boutons, les barres, les graphiques, les images et la taille de la fenêtre suivent l'échelle de l'écran. Le contenu des onglets reste accessible dans la taille normale et la taille minimale, avec défilement vertical si la fenêtre est petite. Le rendu Retina macOS est conservé.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.21-windows-x64.zip` et `Global-Exam-Bot-3.7.21-macOS.dmg`.
+
+### English
+
+This release adds the Farm tab and fixes high-DPI rendering. Everything stays free, with no database migration. The 3.7.20 features and fixes remain in place.
+
+- **Farm tab.** A new tab in Cadran lets the user choose a target without using the planner: number of activities, target score in percent and time in minutes. One, two or all three targets can be filled; an empty field is ignored. The chosen target and progress show while the batch runs. The **Start farm** button starts a batch and the bot stops as soon as all chosen targets are reached. The planner and the existing Start button work as before.
+- **Sharp high-resolution rendering.** On Windows, the app is now per-monitor DPI aware (v2) for 100%, 125%, 150% and 200% display scaling. Fonts, buttons, bars, charts, images and window size follow the display scale. Tab content stays reachable at normal and minimum window sizes, with vertical scrolling when the window is small. macOS Retina rendering is kept.
+- **Planned release files.** `Global-Exam-Bot-3.7.21-windows-x64.zip` and `Global-Exam-Bot-3.7.21-macOS.dmg`.
+
 ## 3.7.20
 
 ### Français

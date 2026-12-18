@@ -41,7 +41,146 @@ def _default_font(role, size, weight="normal"):
     return (family, int(size), weight)
 
 
-class CadranButton(tk.Canvas):
+def _scaled_font(font, scale=1.0):
+    """Negative pixel-size tuple like CustomTkinter uses, crisp at every DPI."""
+    if not isinstance(font, (tuple, list)) or len(font) < 2:
+        return font
+    try:
+        size = abs(float(font[1]))
+        factor = max(0.4, float(scale))
+    except (TypeError, ValueError):
+        return tuple(font) if isinstance(font, list) else font
+    pixel = max(1, int(round(size * factor)))
+    return (font[0], -pixel, *list(font[2:]))
+
+
+class _ScaledCanvas(tk.Canvas):
+    """Canvas base that follows CustomTkinter's widget scaling at every DPI."""
+
+    def __init__(self, parent, *, width, height, bg):
+        self._width = float(width)
+        self._height = float(height)
+        self._scale = 1.0
+        self._scaling_tracker = None
+        self._scaling_ready = False
+        super().__init__(
+            parent,
+            width=int(round(width)),
+            height=int(round(height)),
+            bg=bg,
+            highlightthickness=0,
+            bd=0,
+        )
+        try:
+            from customtkinter.windows.widgets.scaling.scaling_tracker import (
+                ScalingTracker,
+            )
+
+            self._scaling_tracker = ScalingTracker
+            ScalingTracker.add_widget(self._on_widget_scaling, self)
+            self._scale = self._read_scale()
+        except Exception:
+            self._scaling_tracker = None
+        self._scaling_ready = True
+        self._sync_canvas_size()
+
+    def _read_scale(self):
+        try:
+            return max(
+                0.4, float(self._scaling_tracker.get_widget_scaling(self))
+            )
+        except Exception:
+            try:
+                getter = getattr(self.winfo_toplevel(), "_get_window_scaling", None)
+                if callable(getter):
+                    return max(0.4, float(getter()))
+            except Exception:
+                pass
+        return 1.0
+
+    def _sync_canvas_size(self):
+        try:
+            tk.Canvas.configure(
+                self,
+                width=max(1, int(round(self._width * self._scale))),
+                height=max(1, int(round(self._height * self._scale))),
+            )
+        except Exception:
+            pass
+
+    def _on_widget_scaling(self, widget_scaling, _window_scaling=None):
+        try:
+            scale = max(0.4, float(widget_scaling))
+        except (TypeError, ValueError):
+            return
+        if abs(scale - self._scale) < 1e-6:
+            return
+        self._scale = scale
+        self._sync_canvas_size()
+        if self._scaling_ready:
+            try:
+                self._draw()
+            except Exception:
+                pass
+
+    def _scale_layout_value(self, value, placement=False):
+        scale = max(0.4, self._scale)
+        if isinstance(value, (tuple, list)):
+            return type(value)(
+                self._scale_layout_value(item, placement) for item in value
+            )
+        if placement:
+            try:
+                return max(1, int(round(float(value) * scale)))
+            except (TypeError, ValueError):
+                return value
+        try:
+            return float(value) * scale
+        except (TypeError, ValueError):
+            return value
+
+    def _scaled_layout_kwargs(self, kwargs, placement=False):
+        scaled = dict(kwargs)
+        for key in ("padx", "pady"):
+            if key in scaled:
+                scaled[key] = self._scale_layout_value(scaled[key])
+        for key in ("x", "y"):
+            if key in scaled:
+                scaled[key] = self._scale_layout_value(scaled[key])
+        if placement:
+            for key in ("width", "height"):
+                if key in scaled and scaled[key] is not None:
+                    scaled[key] = self._scale_layout_value(scaled[key], placement=True)
+        return scaled
+
+    def pack(self, cnf=None, **kwargs):
+        return super().pack(cnf, **self._scaled_layout_kwargs(kwargs))
+
+    pack_configure = pack
+
+    def grid(self, cnf=None, **kwargs):
+        return super().grid(cnf, **self._scaled_layout_kwargs(kwargs))
+
+    grid_configure = grid
+
+    def place(self, cnf=None, **kwargs):
+        return super().place(
+            cnf, **self._scaled_layout_kwargs(kwargs, placement=True)
+        )
+
+    place_configure = place
+
+    def destroy(self):
+        tracker = getattr(self, "_scaling_tracker", None)
+        if tracker is not None:
+            try:
+                tracker.remove_widget(self._on_widget_scaling, self)
+            except Exception:
+                pass
+        super().destroy()
+
+
+class CadranButton(_ScaledCanvas):
     """Canvas button with Cadran hover, press motion and optional two-line card."""
 
     def __init__(
@@ -66,19 +205,12 @@ class CadranButton(tk.Canvas):
         on_hover=None,
         a11y_name=None,
     ):
-        super().__init__(
-            parent,
-            width=width,
-            height=height,
-            bg=base_bg,
-            highlightthickness=0,
-            bd=0,
-        )
+        super().__init__(parent, width=width, height=height, bg=base_bg)
         self._text = str(text or "")
         self._command = command
-        self._width = int(width)
-        self._base_width = int(width)
-        self._height = int(height)
+        self._width = float(width)
+        self._base_width = float(width)
+        self._height = float(height)
         self._bg = bg
         self._fg = fg
         self._hover_bg = hover_bg or cadran.blend_hex(bg, "#ffffff", 0.12)
@@ -122,8 +254,8 @@ class CadranButton(tk.Canvas):
             return True
 
     def _on_configure(self, event=None):
-        width = int(getattr(event, "width", 0) or 0)
-        if width > 1 and width != self._width:
+        width = float(getattr(event, "width", 0) or 0) / max(0.4, self._scale)
+        if width > 1 and abs(width - self._width) > 0.5:
             self._width = width
             self._base_width = width
             self._draw()
@@ -133,15 +265,16 @@ class CadranButton(tk.Canvas):
             self.delete("all")
         except Exception:
             return
-        width = max(4, int(self._width))
-        height = max(4, int(self._height))
-        scale = 1.0 - 0.06 * cadran.clamp01(self._press_t)
-        inset = (1.0 - scale) * width / 2.0
-        inset_y = (1.0 - scale) * height / 2.0
+        s = max(0.4, self._scale)
+        width = max(4.0, float(self._width) * s)
+        height = max(4.0, float(self._height) * s)
+        press = 1.0 - 0.06 * cadran.clamp01(self._press_t)
+        inset = (1.0 - press) * width / 2.0
+        inset_y = (1.0 - press) * height / 2.0
         radius = max(
             0.0,
             min(
-                float(self._radius),
+                float(self._radius) * s,
                 (width - 2 * inset) / 2.0,
                 (height - 2 * inset_y) / 2.0,
             ),
@@ -163,40 +296,40 @@ class CadranButton(tk.Canvas):
             fill = cadran.blend_hex(fill, "#ffffff", 0.32 * cadran.clamp01(self._ripple))
         options = {"fill": fill}
         if self._border:
-            options.update({"outline": self._border, "width": 1})
+            options.update({"outline": self._border, "width": max(1, int(round(s)))})
         else:
             options.update({"outline": "", "width": 0})
         if self._focused:
-            options.update({"outline": self._fg, "width": 2})
+            options.update({"outline": self._fg, "width": max(2, int(round(2 * s)))})
         try:
             self.create_polygon(*_flatten_points(points), **options)
             if self._layout == "card":
                 if self._caption:
                     self.create_text(
-                        14,
-                        14,
+                        14 * s,
+                        14 * s,
                         anchor="nw",
                         text=self._caption,
                         fill=self._caption_color or self._fg,
-                        font=_default_font("mono", 8, "bold"),
+                        font=_scaled_font(_default_font("mono", 8, "bold"), s),
                     )
                 self.create_text(
-                    14,
-                    height - 14,
+                    14 * s,
+                    height - 14 * s,
                     anchor="sw",
                     text=self._text,
                     fill=self._fg,
-                    font=self._font,
+                    font=_scaled_font(self._font, s),
                 )
             elif self._text:
                 self.create_text(
                     width / 2.0,
-                    height / 2.0 + (1 if self._pressed else 0),
+                    height / 2.0 + (max(1, int(round(s))) if self._pressed else 0),
                     anchor="center",
                     text=self._text,
                     fill=self._fg,
-                    font=self._font,
-                    width=max(20, width - 16),
+                    font=_scaled_font(self._font, s),
+                    width=max(20 * s, width - 16 * s),
                     justify="center",
                 )
         except Exception:
@@ -319,11 +452,8 @@ class CadranButton(tk.Canvas):
         self._draw()
 
     def set_height(self, height):
-        self._height = max(8, int(height))
-        try:
-            self.configure(height=self._height)
-        except Exception:
-            pass
+        self._height = float(max(8, int(height)))
+        self._sync_canvas_size()
         self._draw()
 
     def pop(self):
@@ -334,13 +464,13 @@ class CadranButton(tk.Canvas):
         self._anim_token += 1
         token = self._anim_token
         started = time.monotonic()
-        base = int(self._base_width)
+        base = float(self._base_width)
 
         def step():
             if token != self._anim_token or not self._exists():
                 return
             k = min(1.0, (time.monotonic() - started) * 1000.0 / 260.0)
-            self._width = int(base * (0.86 + 0.14 * cadran.ease_out_back(k)))
+            self._width = base * (0.86 + 0.14 * cadran.ease_out_back(k))
             self._draw()
             if k < 1.0:
                 try:
@@ -353,7 +483,7 @@ class CadranButton(tk.Canvas):
         step()
 
 
-class CadranBar(tk.Canvas):
+class CadranBar(_ScaledCanvas):
     """Rounded progress bar with an eased width animation."""
 
     def __init__(
@@ -368,16 +498,9 @@ class CadranBar(tk.Canvas):
         radius=4,
         motion=True,
     ):
-        super().__init__(
-            parent,
-            width=width,
-            height=height,
-            bg=base_bg,
-            highlightthickness=0,
-            bd=0,
-        )
-        self._height = int(height)
-        self._width = int(width)
+        super().__init__(parent, width=width, height=height, bg=base_bg)
+        self._height = float(height)
+        self._width = float(width)
         self._track = track
         self._accent = accent
         self._radius = int(radius)
@@ -392,7 +515,7 @@ class CadranBar(tk.Canvas):
         self._draw()
 
     def _on_configure(self, event=None):
-        width = int(getattr(event, "width", 0) or 0)
+        width = float(getattr(event, "width", 0) or 0) / max(0.4, self._scale)
         if width > 1:
             self._width = width
             self._draw()
@@ -402,9 +525,11 @@ class CadranBar(tk.Canvas):
             self.delete("all")
         except Exception:
             return
-        width = max(2, int(self._width))
-        height = max(2, int(self._height))
-        points = _rounded_points(0, 0, width, height, min(self._radius, height / 2), steps=5)
+        s = max(0.4, self._scale)
+        width = max(2.0, float(self._width) * s)
+        height = max(2.0, float(self._height) * s)
+        radius = min(float(self._radius) * s, height / 2.0)
+        points = _rounded_points(0, 0, width, height, radius, steps=5)
         try:
             self.create_polygon(*_flatten_points(points), fill=self._track, outline="")
             fill_w = width * cadran.clamp01(self._progress)
@@ -414,7 +539,7 @@ class CadranBar(tk.Canvas):
                     0,
                     max(height, fill_w),
                     height,
-                    min(self._radius, height / 2),
+                    min(float(self._radius) * s, height / 2.0),
                     steps=5,
                 )
                 self.create_polygon(
@@ -454,7 +579,7 @@ class CadranBar(tk.Canvas):
         return self._value
 
 
-class CadranSwitch(tk.Canvas):
+class CadranSwitch(_ScaledCanvas):
     """44×24 toggle with a sliding knob."""
 
     def __init__(
@@ -472,9 +597,7 @@ class CadranSwitch(tk.Canvas):
         a11y_name=None,
         focus_color=None,
     ):
-        super().__init__(
-            parent, width=44, height=24, bg=base_bg, highlightthickness=0, bd=0
-        )
+        super().__init__(parent, width=44, height=24, bg=base_bg)
         self._value = bool(value)
         self._command = command
         self._track_on = track_on
@@ -502,22 +625,26 @@ class CadranSwitch(tk.Canvas):
     def _draw(self):
         try:
             self.delete("all")
+            s = max(0.4, self._scale)
             fill = cadran.blend_hex(self._track_off, self._track_on, self._t)
             knob = cadran.blend_hex(self._knob_off, self._knob_on, self._t)
-            track = _rounded_points(0, 0, 44, 24, 12, steps=6)
+            track = _rounded_points(0, 0, 44 * s, 24 * s, 12 * s, steps=6)
             self.create_polygon(*_flatten_points(track), fill=fill, outline="")
             eased = (
                 cadran.ease_out_back(self._t) if 0 < self._t < 1 else self._t
             )
-            cx = cadran.lerp(12.0, 32.0, eased)
-            self.create_oval(cx - 9, 3, cx + 9, 21, fill=knob, outline="")
+            cx = cadran.lerp(12.0, 32.0, eased) * s
+            r = 9 * s
+            self.create_oval(cx - r, 3 * s, cx + r, 21 * s, fill=knob, outline="")
             if self._focused:
-                ring = _rounded_points(1.5, 1.5, 42.5, 22.5, 11, steps=6)
+                ring = _rounded_points(
+                    1.5 * s, 1.5 * s, 42.5 * s, 22.5 * s, 11 * s, steps=6
+                )
                 self.create_polygon(
                     *_flatten_points(ring),
                     fill="",
                     outline=self._focus_color,
-                    width=2,
+                    width=max(2, int(round(2 * s))),
                 )
         except Exception:
             pass
@@ -570,7 +697,7 @@ class CadranSwitch(tk.Canvas):
             self._command(self._value)
 
 
-class CadranArch(tk.Canvas):
+class CadranArch(_ScaledCanvas):
     """Central rounded arch dial with the running-activity progress."""
 
     def __init__(
@@ -589,11 +716,9 @@ class CadranArch(tk.Canvas):
             width=width,
             height=height,
             bg=base_bg or self._palette["bg"],
-            highlightthickness=0,
-            bd=0,
         )
-        self._width = int(width)
-        self._height = int(height)
+        self._width = float(width)
+        self._height = float(height)
         self._motion = bool(motion)
         self._state = (0.0, "", "", "")
         self._drawn_state = None
@@ -614,12 +739,16 @@ class CadranArch(tk.Canvas):
     def _draw(self):
         ratio, caption, number, activity = self._state
         pal = self._palette
-        width = float(self._width)
-        height = float(self._height)
-        margin = 2.0
+        s = max(0.4, self._scale)
+        width = float(self._width) * s
+        height = float(self._height) * s
+        margin = 2.0 * s
         radius = min(
-            cadran.ARCH_RADIUS, (width - 2 * margin) / 2.0, (height - 2 * margin) / 2.0
+            cadran.ARCH_RADIUS * s,
+            (width - 2 * margin) / 2.0,
+            (height - 2 * margin) / 2.0,
         )
+        stroke = max(1, int(round(3 * s)))
         try:
             self.delete("all")
             outline = cadran.rounded_rect_perimeter(
@@ -632,7 +761,7 @@ class CadranArch(tk.Canvas):
             self.create_line(
                 *_flatten_points(shape),
                 fill=pal["track"],
-                width=3,
+                width=stroke,
                 capstyle=tk.ROUND,
                 joinstyle=tk.ROUND,
             )
@@ -642,7 +771,7 @@ class CadranArch(tk.Canvas):
                     self.create_line(
                         *_flatten_points(partial),
                         fill=cadran.ACCENT_YELLOW,
-                        width=3,
+                        width=stroke,
                         capstyle=tk.ROUND,
                         joinstyle=tk.ROUND,
                     )
@@ -652,7 +781,7 @@ class CadranArch(tk.Canvas):
                 anchor="center",
                 text=caption,
                 fill=pal["accent"],
-                font=_default_font("mono", 9, "bold"),
+                font=_scaled_font(_default_font("mono", 9, "bold"), s),
             )
             self.create_text(
                 width / 2.0,
@@ -660,7 +789,7 @@ class CadranArch(tk.Canvas):
                 anchor="center",
                 text=number,
                 fill=pal["text"],
-                font=_default_font("display", 30, "bold"),
+                font=_scaled_font(_default_font("display", 30, "bold"), s),
             )
             self.create_text(
                 width / 2.0,
@@ -668,13 +797,13 @@ class CadranArch(tk.Canvas):
                 anchor="center",
                 text=activity,
                 fill=pal["muted"],
-                font=_default_font("body", 10),
+                font=_scaled_font(_default_font("body", 10), s),
             )
         except Exception:
             pass
 
 
-class CadranPlot(tk.Canvas):
+class CadranPlot(_ScaledCanvas):
     """Line chart with dashed daily goal line, draw-in animation and dots."""
 
     def __init__(
@@ -693,11 +822,9 @@ class CadranPlot(tk.Canvas):
             width=width,
             height=height,
             bg=base_bg or self._palette["surface"],
-            highlightthickness=0,
-            bd=0,
         )
-        self._width = int(width)
-        self._height = int(height)
+        self._width = float(width)
+        self._height = float(height)
         self._motion = bool(motion)
         self._ratios = []
         self._goal_ratio = 0.0
@@ -712,7 +839,7 @@ class CadranPlot(tk.Canvas):
             pass
 
     def _on_configure(self, event=None):
-        width = int(getattr(event, "width", 0) or 0)
+        width = float(getattr(event, "width", 0) or 0) / max(0.4, self._scale)
         if width > 1:
             self._width = width
             self._draw()
@@ -761,23 +888,24 @@ class CadranPlot(tk.Canvas):
             self.delete("all")
         except Exception:
             return
+        s = max(0.4, self._scale)
+        logical_width = float(self._width)
         try:
             raw_width = self.winfo_width()
-            width = float(raw_width) if raw_width and raw_width > 1 else float(self._width)
+            if raw_width and raw_width > 1:
+                logical_width = float(raw_width) / s
         except Exception:
-            width = float(self._width)
-        try:
-            raw_height = self.winfo_height()
-            height = float(raw_height) if raw_height and raw_height > 1 else float(self._height)
-        except Exception:
-            height = float(self._height)
-        left = 6.0
-        right = 6.0
-        top = 14.0
-        bottom = 22.0
-        plot_w = max(20.0, width - left - right)
-        usable = max(10.0, height - top - bottom)
+            pass
+        width = logical_width * s
+        height = float(self._height) * s
+        left = 6.0 * s
+        right = 6.0 * s
+        top = 14.0 * s
+        bottom = 22.0 * s
+        plot_w = max(20.0 * s, width - left - right)
+        usable = max(10.0 * s, height - top - bottom)
         goal_y = top + (1.0 - self._goal_ratio) * usable
+        line_w = max(1, int(round(s)))
         try:
             self.create_line(
                 left,
@@ -785,18 +913,22 @@ class CadranPlot(tk.Canvas):
                 left + plot_w,
                 goal_y,
                 fill=pal["muted"],
-                width=1,
-                dash=(5, 5),
+                width=line_w,
+                dash=(max(1, int(round(5 * s))), max(1, int(round(5 * s)))),
             )
             if self._goal_text:
-                label_y = goal_y - 4 if goal_y > top + 16 else goal_y + 14
+                label_y = (
+                    goal_y - 4 * s
+                    if goal_y > top + 16 * s
+                    else goal_y + 14 * s
+                )
                 self.create_text(
                     left,
                     label_y,
                     anchor="sw" if label_y < goal_y else "nw",
                     text=self._goal_text,
                     fill=pal["muted"],
-                    font=_default_font("mono", 7, "bold"),
+                    font=_scaled_font(_default_font("mono", 7, "bold"), s),
                 )
             points = [
                 (left + x, top + y)
@@ -809,7 +941,7 @@ class CadranPlot(tk.Canvas):
                 self.create_line(
                     *_flatten_points(partial),
                     fill=pal["accent"],
-                    width=3,
+                    width=max(1, int(round(3 * s))),
                     capstyle=tk.ROUND,
                     joinstyle=tk.ROUND,
                 )
@@ -817,7 +949,7 @@ class CadranPlot(tk.Canvas):
                 local = cadran.clamp01((self._progress - index * 0.11) / 0.30)
                 if local <= 0.0:
                     continue
-                radius = 4.5 * cadran.ease_out_back(local)
+                radius = 4.5 * s * cadran.ease_out_back(local)
                 if radius > 0.2:
                     self.create_oval(
                         x - radius,
@@ -833,7 +965,7 @@ class CadranPlot(tk.Canvas):
                 local = cadran.clamp01((self._progress - index * 0.11) / 0.30)
                 if not flagged or local <= 0.0:
                     continue
-                ring = 8.5 * cadran.ease_out_back(local)
+                ring = 8.5 * s * cadran.ease_out_back(local)
                 if ring > 0.5:
                     self.create_oval(
                         x - ring,
@@ -841,18 +973,18 @@ class CadranPlot(tk.Canvas):
                         x + ring,
                         y + ring,
                         outline=pal["accent"],
-                        width=2,
+                        width=max(2, int(round(2 * s))),
                     )
             count = len(self._ratios)
             for index, label in enumerate(self._day_labels):
                 x = left + (plot_w * index / (count - 1) if count > 1 else plot_w / 2.0)
                 self.create_text(
                     x,
-                    height - 3,
+                    height - 3 * s,
                     anchor="s",
                     text=label,
                     fill=pal["muted"],
-                    font=_default_font("body", 8),
+                    font=_scaled_font(_default_font("body", 8), s),
                 )
         except Exception:
             pass

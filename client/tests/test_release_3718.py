@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_release_3718_docs_and_kept_fixes():
     version = (ROOT / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.20"
+    assert version == "3.7.21"
     notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.18" in notes
     section = notes.split("## 3.7.18", 1)[1].split("\n## ", 1)[0]
@@ -20,15 +20,15 @@ def test_release_3718_docs_and_kept_fixes():
     for kept in ("3.7.14", "3.7.15", "3.7.16", "3.7.17"):
         assert kept in section
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.20" in security
+    assert "Current release: 3.7.21" in security
     workflow = (ROOT / ".github/workflows/build-releases.yml").read_text(
         encoding="utf-8"
     )
     assert workflow.count("pyinstaller==6.9.0") == 2
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
         text = (ROOT / name).read_text(encoding="utf-8")
-        assert "3.7.20" in text
-        assert "3.7.19" not in text
+        assert "3.7.21" in text
+        assert "3.7.20" not in text
     migrations = list((ROOT / "supabase" / "migrations").glob("*.sql"))
     assert not any("3718" in item.name for item in migrations)
 

@@ -1,6 +1,6 @@
 # OrbitAutoPilot security and data note
 
-Last updated: 2026-12-18 · Current release: 3.7.20
+Last updated: 2026-12-18 · Current release: 3.7.21
 
 OrbitAutoPilot (published as **Global Exam Bot**) is a desktop application for
 macOS 11 or newer (Universal2) and Windows 10 or newer (x64). This document
@@ -169,7 +169,7 @@ confirmation.
 - The distributed macOS and Windows builds are unsigned unless the signing
   secrets are configured. The updater relies on HTTPS and the manifest SHA-256
   digest, and reports `signed` and `notarized` from the manifest.
-- Supported installs are 3.6.0 and newer. The current release is 3.7.20, which
+- Supported installs are 3.6.0 and newer. The current release is 3.7.21, which
   fixes fill-in-the-blank slides whose words are placed in the blanks without
   radio or checkbox inputs. The answer is now confirmed from the filled
   blanks, Valider is clicked, and a placement that still fails after one retry

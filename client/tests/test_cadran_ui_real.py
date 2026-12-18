@@ -215,6 +215,16 @@ def test_cadran_real_window_layout_all_tabs(light, language, tmp_path):
                     continue
                 if child.winfo_width() <= 1 or child.winfo_height() <= 1:
                     continue
+                scroll_cls = getattr(ctk, "CTkScrollableFrame", None)
+                if scroll_cls is not None and isinstance(child, scroll_cls):
+                    # The scroll body may be taller than its clipped viewport;
+                    # it must still stay inside the screen horizontally.
+                    assert child.winfo_rootx() >= frame.winfo_rootx() - 1
+                    assert (
+                        child.winfo_rootx() + child.winfo_width()
+                        <= frame.winfo_rootx() + frame.winfo_width() + 1
+                    )
+                    continue
                 assert _inside(child, frame), (
                     f"{language}/{'light' if light else 'dark'} {tab}: "
                     f"{child} is outside the screen at "
@@ -263,6 +273,9 @@ def test_cadran_real_window_layout_all_tabs(light, language, tmp_path):
                     root._cadran_backup_export_btn,
                     root._cadran_backup_restore_btn,
                 )
+            elif tab == "farm":
+                assert root._cadran_farm_btn.winfo_ismapped()
+                assert root._cadran_farm_target_lbl.winfo_ismapped()
             elif tab == "support":
                 assert root._cadran_ticket_send_btn.winfo_ismapped()
             for child in _descendants(frame):
@@ -304,6 +317,208 @@ def test_cadran_palette_contrast_meets_wcag_aa(light):
     for foreground, background in pairs:
         ratio = cadran.contrast_ratio(palette[foreground], palette[background])
         assert ratio >= 4.5, f"{foreground}/{background} contrast is {ratio:.2f}"
+
+
+def _scroll_frame(frame):
+    for child in _descendants(frame):
+        if child.__class__.__name__ == "CTkScrollableFrame":
+            return child
+    return None
+
+
+def _within(widget, ancestor):
+    current = widget
+    while current is not None:
+        if current is ancestor:
+            return True
+        current = getattr(current, "master", None)
+    return False
+
+
+def test_cadran_real_min_window_fits_and_scrolls_to_actions():
+    root = _make_dashboard(False, "en")
+    try:
+        root.geometry("1080x620+0+0")
+        for _ in range(4):
+            root.update_idletasks()
+            root.update()
+        for tab in cadran.TAB_IDS:
+            root._cadran_show_tab(tab, animate=False)
+            for _ in range(3):
+                root.update_idletasks()
+                root.update()
+            frame = root._cadran_screens[tab]
+            assert frame.winfo_width() >= 900
+            assert frame.winfo_height() >= 600
+            scroll = _scroll_frame(frame)
+            assert scroll is not None
+            canvas = scroll._parent_canvas
+            assert scroll.winfo_width() <= frame.winfo_width() + 1
+            tolerance = 2
+            for child in _descendants(frame):
+                if not child.winfo_ismapped():
+                    continue
+                if child.winfo_width() <= 1 or child.winfo_height() <= 1:
+                    continue
+                assert child.winfo_rootx() >= frame.winfo_rootx() - tolerance
+                assert (
+                    child.winfo_rootx() + child.winfo_width()
+                    <= frame.winfo_rootx() + frame.winfo_width() + tolerance
+                ), f"min size: {tab} {child} overflows horizontally"
+                if not _within(child, scroll):
+                    assert child.winfo_rooty() >= frame.winfo_rooty() - tolerance
+                    assert (
+                        child.winfo_rooty() + child.winfo_height()
+                        <= frame.winfo_rooty() + frame.winfo_height() + tolerance
+                    ), f"min size: {tab} {child} overflows vertically"
+            if tab == "farm":
+                assert _inside(root._cadran_farm_btn, frame)
+            actions = []
+            if tab == "planner":
+                actions = [
+                    root._cadran_plan_save_btn,
+                    root._cadran_catchup_card,
+                ]
+            elif tab == "settings":
+                actions = [
+                    root._cadran_live_test_btn,
+                    root._cadran_backup_export_btn,
+                    root._cadran_backup_restore_btn,
+                ]
+            if actions:
+                canvas.yview_moveto(1.0)
+                for _ in range(2):
+                    root.update_idletasks()
+                    root.update()
+                for action in actions:
+                    assert action.winfo_ismapped()
+                    assert _inside(action, frame), f"min size: {tab} {action} unreachable"
+    finally:
+        root._closed = True
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+
+@pytest.mark.parametrize("scale", [1.25, 1.5, 2.0])
+def test_cadran_real_high_dpi_scaling_scales_widgets(scale):
+    from customtkinter.windows.widgets.scaling.scaling_tracker import ScalingTracker
+
+    previous_widget = ScalingTracker.widget_scaling
+    previous_window = ScalingTracker.window_scaling
+    try:
+        ScalingTracker.set_widget_scaling(scale)
+        ScalingTracker.set_window_scaling(scale)
+        root = _make_dashboard(False, "en")
+        try:
+            root.update_idletasks()
+            root.update()
+            assert root._get_window_scaling() == pytest.approx(scale)
+            root._cadran_show_tab("farm", animate=False)
+            for _ in range(2):
+                root.update_idletasks()
+                root.update()
+            button = root._cadran_farm_btn
+            assert button._scale == pytest.approx(scale)
+            assert button.winfo_width() >= int(round(180 * scale)) - 4
+            assert button.winfo_height() >= int(round(42 * scale)) - 4
+            bar = root._cadran_farm_bar
+            assert bar._scale == pytest.approx(scale)
+            assert bar.winfo_height() >= int(round(8 * scale)) - 4
+            rail = root._cadran_rail_buttons["farm"]
+            assert rail._scale == pytest.approx(scale)
+            assert rail.winfo_width() >= int(round(cadran.RAIL_BUTTON_WIDTH * scale)) - 4
+            for tab in cadran.TAB_IDS:
+                root._cadran_show_tab(tab, animate=False)
+                root.update_idletasks()
+                root.update()
+                frame = root._cadran_screens[tab]
+                assert frame.winfo_width() >= int(900 * scale)
+                scroll = _scroll_frame(frame)
+                tolerance = 2 * scale
+                for child in _descendants(frame):
+                    if not child.winfo_ismapped():
+                        continue
+                    if child.winfo_width() <= 1 or child.winfo_height() <= 1:
+                        continue
+                    assert child.winfo_rootx() >= frame.winfo_rootx() - tolerance
+                    assert (
+                        child.winfo_rootx() + child.winfo_width()
+                        <= frame.winfo_rootx() + frame.winfo_width() + tolerance
+                    ), f"scale {scale}: {tab} {child} overflows horizontally"
+                    if scroll is not None and not _within(child, scroll):
+                        assert child.winfo_rooty() >= frame.winfo_rooty() - tolerance
+                        assert (
+                            child.winfo_rooty() + child.winfo_height()
+                            <= frame.winfo_rooty() + frame.winfo_height() + tolerance
+                        ), f"scale {scale}: {tab} {child} overflows vertically"
+        finally:
+            root._closed = True
+            try:
+                root.destroy()
+            except Exception:
+                pass
+            ctk.set_appearance_mode("dark")
+            i18n.set_language("en")
+    finally:
+        ScalingTracker.set_widget_scaling(previous_widget)
+        ScalingTracker.set_window_scaling(previous_window)
+
+
+def test_cadran_real_200_percent_on_1080p_window_stays_usable():
+    from customtkinter.windows.widgets.scaling.scaling_tracker import ScalingTracker
+
+    previous_widget = ScalingTracker.widget_scaling
+    previous_window = ScalingTracker.window_scaling
+    try:
+        ScalingTracker.set_widget_scaling(2.0)
+        ScalingTracker.set_window_scaling(2.0)
+        root = _make_dashboard(False, "en")
+        try:
+            root.geometry("920x481+0+0")
+            for _ in range(4):
+                root.update_idletasks()
+                root.update()
+            assert root.winfo_height() <= int(481 * 2) + 4
+            for tab in cadran.TAB_IDS:
+                root._cadran_show_tab(tab, animate=False)
+                for _ in range(2):
+                    root.update_idletasks()
+                    root.update()
+                frame = root._cadran_screens[tab]
+                assert frame.winfo_height() >= 900
+                scroll = _scroll_frame(frame)
+                assert scroll is not None
+                canvas = scroll._parent_canvas
+                tolerance = 4
+                for child in _descendants(frame):
+                    if not child.winfo_ismapped():
+                        continue
+                    if child.winfo_width() <= 1 or child.winfo_height() <= 1:
+                        continue
+                    assert child.winfo_rootx() >= frame.winfo_rootx() - tolerance
+                    assert (
+                        child.winfo_rootx() + child.winfo_width()
+                        <= frame.winfo_rootx() + frame.winfo_width() + tolerance
+                    ), f"200%: {tab} {child} overflows horizontally"
+                if tab == "planner":
+                    canvas.yview_moveto(1.0)
+                    for _ in range(2):
+                        root.update_idletasks()
+                        root.update()
+                    assert _inside(root._cadran_plan_save_btn, frame)
+        finally:
+            root._closed = True
+            try:
+                root.destroy()
+            except Exception:
+                pass
+            ctk.set_appearance_mode("dark")
+            i18n.set_language("en")
+    finally:
+        ScalingTracker.set_widget_scaling(previous_widget)
+        ScalingTracker.set_window_scaling(previous_window)
 
 
 def test_cadran_real_keyboard_focus_activation_and_tab_shortcuts():
