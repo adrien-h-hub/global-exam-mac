@@ -25,6 +25,8 @@ WEBHOOK_SECRET_KEYS = (
 )
 WEBHOOK_ENV_KEYS = ("DISCORD_WEBHOOK_URL", "GE_DISCORD_WEBHOOK_URL")
 DEFAULT_TIMEOUT = 5.0
+DIAGNOSTIC_LOG_LIMIT = 1400
+DISCORD_MESSAGE_LIMIT = 1950
 
 
 def _clean_line(value, limit=None):
@@ -64,6 +66,33 @@ def load_ping_user_id(secrets=None, environ=None, filename="ge_secrets.json"):
     return DISCORD_PING_USER_ID
 
 
+def _diagnostic_log_excerpt(report=None, diagnostic_log=None, limit=DIAGNOSTIC_LOG_LIMIT):
+    """Return a bounded text excerpt of the hidden diagnostic log."""
+    text = ""
+    if diagnostic_log is not None:
+        if isinstance(diagnostic_log, (list, tuple)):
+            text = "\n".join(str(line) for line in diagnostic_log)
+        else:
+            text = str(diagnostic_log)
+    elif isinstance(report, dict):
+        lines = report.get("log_tail")
+        if isinstance(lines, (list, tuple)):
+            text = "\n".join(str(line) for line in lines)
+        elif lines:
+            text = str(lines)
+        if not text.strip():
+            text = str(report.get("report_text") or "")
+    text = "\n".join(
+        line.rstrip() for line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    ).strip()
+    if not text:
+        return ""
+    limit = max(120, int(limit or DIAGNOSTIC_LOG_LIMIT))
+    if len(text) > limit:
+        text = text[-limit:]
+    return text
+
+
 def build_ticket_message(
     ticket_number,
     username,
@@ -71,6 +100,8 @@ def build_ticket_message(
     os_name,
     description="",
     ping_user_id=DISCORD_PING_USER_ID,
+    report=None,
+    diagnostic_log=None,
 ):
     """Short readable line for the owner's Discord channel, with a user ping."""
     number = str(ticket_number).strip()
@@ -79,10 +110,18 @@ def build_ticket_message(
     platform = _clean_line(os_name, 60) or "unknown"
     summary = _clean_line(description, DESCRIPTION_LIMIT)
     ping_id = _valid_ping_user_id(ping_user_id) or DISCORD_PING_USER_ID
-    return (
+    message = (
         f"<@{ping_id}> New support ticket #{number} from {user} "
         f"(v{app_version}, {platform}): {summary}"
     )
+    excerpt = _diagnostic_log_excerpt(report=report, diagnostic_log=diagnostic_log)
+    if excerpt:
+        header = "\n\nDiagnostic log (hidden from user):\n```\n"
+        footer = "\n```"
+        room = DISCORD_MESSAGE_LIMIT - len(message) - len(header) - len(footer)
+        if room >= 120:
+            message += header + excerpt[-room:] + footer
+    return message[:DISCORD_MESSAGE_LIMIT]
 
 
 def build_ticket_payload(
@@ -92,6 +131,8 @@ def build_ticket_payload(
     os_name,
     description="",
     ping_user_id=DISCORD_PING_USER_ID,
+    report=None,
+    diagnostic_log=None,
 ):
     """Exact Discord webhook JSON body; only the owner user ping is allowed."""
     ping_id = _valid_ping_user_id(ping_user_id) or DISCORD_PING_USER_ID
@@ -104,6 +145,8 @@ def build_ticket_payload(
             os_name,
             description,
             ping_user_id=ping_id,
+            report=report,
+            diagnostic_log=diagnostic_log,
         ),
         "allowed_mentions": {"users": [ping_id]},
     }
@@ -196,6 +239,8 @@ def notify_ticket_saved(
     version,
     os_name,
     description="",
+    report=None,
+    diagnostic_log=None,
     webhook_url=None,
     secrets=None,
     background=True,
@@ -227,6 +272,8 @@ def notify_ticket_saved(
             os_name,
             description,
             ping_user_id=ping_user_id,
+            report=report,
+            diagnostic_log=diagnostic_log,
         )
     except Exception:
         return False

@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
 from . import globalexam
+from . import guard
 from . import i18n
 from . import pacing
 from . import proc
@@ -1385,6 +1386,11 @@ class BotController:
         self._answer_registered = None
         # Stop, do not skip guard (default on, copied from Réglages).
         self.stop_on_missing_answer = True
+        # "Oeil de garde": watches for logged-out pages, stuck pages and
+        # unknown pop-ups while a batch runs.  It stops the batch once.
+        self.guard = guard.GuardWatch()
+        self.guard_alert = None
+        self.guard_dismiss_popup = False
 
     def set_rhythm(self, name):
         """Change the human rhythm; the next pause uses it at once."""
@@ -1629,6 +1635,58 @@ class BotController:
                 await asyncio.wait_for(resource.close(), timeout=3)
             except Exception:
                 pass
+
+    def reset_guard(self):
+        """Forget a previous alert before a new or resumed batch."""
+        self.guard = guard.GuardWatch()
+        self.guard_alert = None
+
+    async def _guard_observe(self):
+        """Check the three signs and return one alert dict or ``None``."""
+        page = getattr(self, "page", None)
+        if page is None:
+            return None
+        url = str(getattr(page, "url", "") or "")
+        try:
+            logged_out = await globalexam.looks_logged_out(page)
+            popup = await globalexam.detect_unknown_popup(page)
+        except Exception:
+            logged_out = False
+            popup = None
+        props = self.current_props if isinstance(self.current_props, dict) else {}
+        part_id = ""
+        question = getattr(self, "current_question", 0)
+        try:
+            if props:
+                part_id = self._part_id_from_props(props, url)
+                meta = (props.get("activityPagination") or {}).get("meta") or {}
+                if meta.get("current_question_number") is not None:
+                    question = meta.get("current_question_number")
+        except Exception:
+            pass
+        signature = guard.page_signature(url, part_id, question)
+        return self.guard.observe(
+            now=time.monotonic(),
+            url=url,
+            signature=signature,
+            logged_out=logged_out,
+            popup=popup,
+        )
+
+    def _handle_guard_alert(self, alert):
+        """Stop the batch cleanly on one watchdog sign and tell the UI."""
+        if not isinstance(alert, dict):
+            return
+        reason = str(alert.get("reason") or guard.STUCK)
+        action = guard.action_for(reason)
+        payload = dict(alert)
+        payload["reason"] = reason
+        payload["action"] = action
+        self.guard_alert = payload
+        self.running = False
+        self.log(i18n.t("guard.log." + reason))
+        self.set_status(i18n.t("guard.status." + reason))
+        self._emit_event("guard_alert", payload)
 
     def _record_engine_error(self, exc, first_line):
         """Write the durable failure record; a broken disk must not mask the stop."""
@@ -3959,12 +4017,25 @@ class BotController:
                 self.current_total_questions = total_q
                 self._emit_progress("running", total_q=total_q, force=True)
                 sabotage_slides = self.build_sabotage_set(total_q)
+                self.reset_guard()
 
                 while self.running and completed_activities < target_total:
                     self._check_restart()
                     await asyncio.sleep(1.3)
                     await self.dismiss_cookie_popup()
                     await self.close_popups()
+                    if getattr(self, "guard_dismiss_popup", False):
+                        self.guard_dismiss_popup = False
+                        try:
+                            await globalexam.dismiss_unknown_popup(
+                                self.page, log=self.log, sleep=self._sleep
+                            )
+                        except Exception:
+                            pass
+                    alert = await self._guard_observe()
+                    if alert:
+                        self._handle_guard_alert(alert)
+                        break
 
                     current_url = self.page.url
                     # The app JSON is only fresh on a full page load.  Reload

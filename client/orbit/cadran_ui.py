@@ -11,7 +11,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import cadran, config, history, i18n, planner, progress, support
+from . import cadran, config, guard, history, i18n, planner, progress, support
 
 
 class CadranMixin:
@@ -246,6 +246,7 @@ class CadranMixin:
             font=self._cadran_font("body", 10, "bold"),
         )
         self._cadran_toast_token = 0
+        self._cadran_guard_update(getattr(self, "_cadran_guard_alert", None))
         try:
             self.bind("<Left>", lambda _e: self._cadran_cycle_tab(-1))
             self.bind("<Right>", lambda _e: self._cadran_cycle_tab(1))
@@ -689,6 +690,8 @@ class CadranMixin:
 
         center = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
         center.pack(expand=True, fill="both")
+        self._cadran_activity_content = content
+        self._cadran_activity_center = center
         self._cadran_arch = cw.CadranArch(
             center,
             width=cadran.ARCH_WIDTH,
@@ -726,6 +729,44 @@ class CadranMixin:
             size=11,
         )
         self._cadran_live_btn.pack(side="left")
+        self._cadran_guard_card = c.CTkFrame(
+            content,
+            fg_color=pal["surface"],
+            corner_radius=12,
+            border_width=1,
+            border_color=cadran.ACCENT_YELLOW,
+        )
+        guard_left = c.CTkFrame(self._cadran_guard_card, fg_color=pal["surface"], corner_radius=0)
+        guard_left.pack(side="left", fill="x", expand=True, padx=16, pady=12)
+        self._cadran_guard_title = c.CTkLabel(
+            guard_left,
+            text="",
+            text_color=pal["accent"],
+            font=self._cadran_font("body", 10, "bold"),
+            anchor="w",
+        )
+        self._cadran_guard_title.pack(anchor="w")
+        self._cadran_guard_body = c.CTkLabel(
+            guard_left,
+            text="",
+            text_color=pal["text"],
+            font=self._cadran_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=560,
+        )
+        self._cadran_guard_body.pack(anchor="w", pady=(3, 0))
+        self._cadran_guard_btn = self._cadran_button(
+            self._cadran_guard_card,
+            "",
+            self._cadran_guard_action,
+            primary=True,
+            width=150,
+            height=38,
+            size=10,
+        )
+        self._cadran_guard_btn.pack(side="right", padx=16, pady=12)
+        self._cadran_guard_card.pack_forget()
         self._cadran_arch_number = ""
         self._cadran_arch_caption = ""
         self._cadran_arch_activity = ""
@@ -735,6 +776,9 @@ class CadranMixin:
         self._cadran_screens["activity"] = frame
 
     def _cadran_primary_action(self):
+        if isinstance(getattr(self, "_cadran_guard_alert", None), dict):
+            self._cadran_guard_action()
+            return
         bot = getattr(self, "bot", None)
         if getattr(bot, "running", False):
             stopper = getattr(self, "stop_bot", None)
@@ -916,6 +960,169 @@ class CadranMixin:
         except Exception:
             pass
         # While the tab is still animating in, keep ticking the intro quickly.
+
+    # -- Oeil de garde card ----------------------------------------------
+    def _cadran_guard_action(self):
+        alert = getattr(self, "_cadran_guard_alert", None)
+        if not isinstance(alert, dict):
+            alert = {}
+        reason = str(alert.get("reason") or guard.STUCK)
+        if reason not in guard.REASONS:
+            reason = guard.STUCK
+        self._cadran_guard_alert = None
+        self._cadran_guard_update(None)
+        self._cadran_guard_resume(reason)
+        try:
+            self._cadran_toast(self._tr("cadran.guard.resumed"))
+        except Exception:
+            pass
+        return reason
+
+    def _cadran_guard_event(self, payload):
+        """Keep one guard alert; called from the Tk thread."""
+        if not isinstance(payload, dict) or not payload:
+            return
+        alert = dict(payload)
+        reason = str(alert.get("reason") or guard.STUCK)
+        if reason not in guard.REASONS:
+            reason = guard.STUCK
+        alert["reason"] = reason
+        alert.setdefault("action", guard.action_for(reason))
+        self._cadran_guard_alert = alert
+        self._cadran_guard_update(alert)
+        if hasattr(self, "_cadran_screens") and "activity" in self._cadran_screens:
+            try:
+                self._cadran_show_tab("activity")
+            except Exception:
+                pass
+
+    def _cadran_guard_update(self, alert=None):
+        card = getattr(self, "_cadran_guard_card", None)
+        if card is None:
+            return
+        if not isinstance(alert, dict) or not alert:
+            try:
+                card.pack_forget()
+            except Exception:
+                pass
+            return
+        pal = getattr(self, "_cadran_pal", cadran.palette("dark"))
+        reason = str(alert.get("reason") or guard.STUCK)
+        if reason not in guard.REASONS:
+            reason = guard.STUCK
+        title_key = "cadran.guard." + reason + ".title"
+        body_key = "cadran.guard." + reason + ".body"
+        action_key = "cadran.guard." + reason + ".action"
+        try:
+            self._cadran_guard_title.configure(
+                text=self._tr(title_key), text_color=pal["accent"]
+            )
+            self._cadran_guard_body.configure(text=self._tr(body_key))
+            self._cadran_guard_btn.set_text(self._tr(action_key))
+            self._cadran_guard_card.configure(
+                fg_color=pal["surface"], border_color=pal["accent"]
+            )
+        except Exception:
+            pass
+        try:
+            center = getattr(self, "_cadran_activity_center", None)
+            if center is not None:
+                card.pack(fill="x", pady=(8, 0), before=center)
+            else:
+                card.pack(fill="x", pady=(8, 0))
+        except Exception:
+            try:
+                card.pack(fill="x", pady=(8, 0))
+            except Exception:
+                pass
+
+    def _cadran_guard_resume(self, reason):
+        """Resume the saved batch after the user picks the guard action."""
+        bot = getattr(self, "bot", None)
+        if bot is None:
+            return
+        if reason == guard.UNKNOWN_POPUP:
+            try:
+                bot.guard_dismiss_popup = True
+            except Exception:
+                pass
+        resetter = getattr(bot, "reset_guard", None)
+        if callable(resetter):
+            try:
+                resetter()
+            except Exception:
+                pass
+        if getattr(bot, "running", False):
+            return
+        self._cadran_guard_waiting = True
+        # A signed-out page must go through a fresh engine launch so the saved
+        # GlobalExam login runs again.  Retry/close can resume in place when
+        # the browser is still alive.
+        can_resume_in_place = (
+            reason != guard.LOGGED_OUT
+            and getattr(bot, "browser_ready", False)
+            and getattr(bot, "engine_alive", False)
+        )
+        if can_resume_in_place:
+            self._cadran_guard_start_batch()
+            return
+        restarter = getattr(self, "restart_engine", None)
+        if callable(restarter):
+            try:
+                restarter()
+            except Exception:
+                pass
+        self._cadran_guard_wait_ticks = 0
+        try:
+            self.after(500, self._cadran_guard_wait_resume)
+        except Exception:
+            pass
+
+    def _cadran_guard_start_batch(self):
+        bot = getattr(self, "bot", None)
+        starter = getattr(self, "_start_batch_now", None)
+        if callable(starter):
+            try:
+                starter()
+                self._cadran_guard_waiting = False
+                return True
+            except Exception:
+                pass
+        if bot is not None:
+            try:
+                bot.running = True
+            except Exception:
+                pass
+        self._cadran_guard_waiting = False
+        return bot is not None
+
+    def _cadran_guard_wait_resume(self):
+        if getattr(self, "_closed", False) or not getattr(self, "_cadran_guard_waiting", False):
+            self._cadran_guard_waiting = False
+            return
+        bot = getattr(self, "bot", None)
+        if bot is None:
+            self._cadran_guard_waiting = False
+            return
+        if getattr(bot, "running", False):
+            self._cadran_guard_waiting = False
+            return
+        if getattr(bot, "browser_ready", False) and getattr(bot, "engine_alive", False):
+            self._cadran_guard_start_batch()
+            return
+        ticks = int(getattr(self, "_cadran_guard_wait_ticks", 0)) + 1
+        self._cadran_guard_wait_ticks = ticks
+        if ticks > 120:
+            self._cadran_guard_waiting = False
+            try:
+                self._cadran_toast(self._tr("cadran.guard.resumed"))
+            except Exception:
+                pass
+            return
+        try:
+            self.after(500, self._cadran_guard_wait_resume)
+        except Exception:
+            self._cadran_guard_waiting = False
 
     # -- Planner screen --------------------------------------------------
     def _cadran_build_planner(self):
@@ -1117,8 +1324,72 @@ class CadranMixin:
                 self._cadran_goal_score_sub = sub
                 self._cadran_goal_score_bar = bar
 
+        self._cadran_catchup_card = c.CTkFrame(
+            content,
+            fg_color=pal["surface"],
+            corner_radius=12,
+            border_width=1,
+            border_color=pal["accent"],
+        )
+        catchup_left = c.CTkFrame(
+            self._cadran_catchup_card, fg_color=pal["surface"], corner_radius=0
+        )
+        catchup_left.pack(side="left", fill="x", expand=True, padx=16, pady=10)
+        self._cadran_catchup_title = c.CTkLabel(
+            catchup_left,
+            text=self._tr("cadran.catchup.title"),
+            text_color=pal["accent"],
+            font=self._cadran_font("body", 10, "bold"),
+            anchor="w",
+        )
+        self._cadran_catchup_title.pack(anchor="w")
+        self._cadran_catchup_body = c.CTkLabel(
+            catchup_left,
+            text="",
+            text_color=pal["text"],
+            font=self._cadran_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=520,
+        )
+        self._cadran_catchup_body.pack(anchor="w", pady=(3, 0))
+        catchup_actions = c.CTkFrame(
+            self._cadran_catchup_card, fg_color=pal["surface"], corner_radius=0
+        )
+        catchup_actions.pack(side="right", padx=14, pady=10)
+        self._cadran_catchup_now_btn = self._cadran_button(
+            catchup_actions,
+            self._tr("cadran.catchup.now"),
+            self._cadran_catchup_now,
+            primary=True,
+            width=150,
+            height=36,
+            size=10,
+        )
+        self._cadran_catchup_now_btn.pack(side="left", padx=(0, 8))
+        self._cadran_catchup_move_btn = self._cadran_button(
+            catchup_actions,
+            self._tr("cadran.catchup.move"),
+            self._cadran_catchup_move,
+            width=170,
+            height=36,
+            size=9,
+        )
+        self._cadran_catchup_move_btn.pack(side="left", padx=(0, 8))
+        self._cadran_catchup_dismiss_btn = self._cadran_button(
+            catchup_actions,
+            self._tr("cadran.catchup.dismiss"),
+            self._cadran_catchup_dismiss,
+            width=82,
+            height=36,
+            size=9,
+        )
+        self._cadran_catchup_dismiss_btn.pack(side="left")
+        self._cadran_catchup_card.pack_forget()
+
         footer = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
         footer.pack(side="bottom", fill="x", pady=(8, 0))
+        self._cadran_plan_footer = footer
         footer_left = c.CTkFrame(footer, fg_color="transparent")
         footer_left.pack(side="left", fill="x", expand=True, padx=18, pady=10)
         auto_row = c.CTkFrame(footer_left, fg_color="transparent")
@@ -1229,6 +1500,103 @@ class CadranMixin:
                 pass
         self._cadran_refresh_planner(animate=False)
 
+    def _cadran_catchup_state(self):
+        state = getattr(self, "_planner_state", None)
+        if not isinstance(state, dict):
+            state = planner.default_state()
+        return state
+
+    def _cadran_catchup_save(self, state):
+        self._planner_state = state
+        try:
+            planner.save_state(config.PLANNER_STATE_PATH, state)
+        except Exception:
+            pass
+        self._cadran_refresh_planner(animate=False)
+        ticker = getattr(self, "_planner_tick", None)
+        if callable(ticker):
+            try:
+                ticker(reschedule=False)
+            except TypeError:
+                try:
+                    ticker()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+    def _cadran_catchup_now(self):
+        state, entry = planner.start_catchup(
+            self._cadran_catchup_state(), now=datetime.now()
+        )
+        status = getattr(self, "_cadran_planner_status", None)
+        if entry is None:
+            if status is not None:
+                try:
+                    status.configure(
+                        text=self._tr("cadran.catchup.unavailable"),
+                        text_color=self._cadran_pal["danger"],
+                    )
+                except Exception:
+                    pass
+            return False
+        self._cadran_catchup_save(state)
+        if status is not None:
+            try:
+                status.configure(
+                    text=self._tr("cadran.catchup.done_now"),
+                    text_color=self._cadran_pal["accent"],
+                )
+            except Exception:
+                pass
+        self._cadran_toast(self._tr("cadran.catchup.done_now"))
+        return True
+
+    def _cadran_catchup_move(self):
+        state, entry = planner.move_catchup(
+            self._cadran_catchup_state(), now=datetime.now()
+        )
+        status = getattr(self, "_cadran_planner_status", None)
+        if entry is None:
+            if status is not None:
+                try:
+                    status.configure(
+                        text=self._tr("cadran.catchup.unavailable"),
+                        text_color=self._cadran_pal["danger"],
+                    )
+                except Exception:
+                    pass
+            return False
+        self._cadran_catchup_save(state)
+        text = self._tr(
+            "cadran.catchup.done_move",
+            date=entry.get("date", ""),
+            start=entry.get("start", ""),
+            end=entry.get("end", ""),
+        )
+        if status is not None:
+            try:
+                status.configure(text=text, text_color=self._cadran_pal["accent"])
+            except Exception:
+                pass
+        self._cadran_toast(text)
+        return True
+
+    def _cadran_catchup_dismiss(self):
+        state = planner.dismiss_catchup(self._cadran_catchup_state())
+        self._cadran_catchup_save(state)
+        status = getattr(self, "_cadran_planner_status", None)
+        if status is not None:
+            try:
+                status.configure(
+                    text=self._tr("cadran.catchup.dismissed"),
+                    text_color=self._cadran_pal["muted"],
+                )
+            except Exception:
+                pass
+        self._cadran_toast(self._tr("cadran.catchup.dismissed"))
+        return True
+
     def _cadran_refresh_planner(self, animate=False):
         if not hasattr(self, "_cadran_plan_days"):
             return
@@ -1334,6 +1702,33 @@ class CadranMixin:
             switch = getattr(self, "_cadran_plan_enabled", None)
             if switch is not None and bool(switch.get()) != bool(state.get("enabled")):
                 switch.set(bool(state.get("enabled")), notify=False)
+            catchup = state.get("catchup")
+            card = getattr(self, "_cadran_catchup_card", None)
+            if card is not None:
+                if isinstance(catchup, dict) and int(catchup.get("count") or 0) > 0:
+                    self._cadran_catchup_body.configure(
+                        text=self._tr(
+                            "cadran.catchup.body",
+                            count=int(catchup.get("count") or 0),
+                            minutes=planner.format_duration(int(catchup.get("minutes") or 0)),
+                        )
+                    )
+                    footer = getattr(self, "_cadran_plan_footer", None)
+                    try:
+                        if footer is not None:
+                            card.pack(fill="x", pady=(8, 0), before=footer)
+                        else:
+                            card.pack(fill="x", pady=(8, 0))
+                    except Exception:
+                        try:
+                            card.pack(fill="x", pady=(8, 0))
+                        except Exception:
+                            pass
+                else:
+                    try:
+                        card.pack_forget()
+                    except Exception:
+                        pass
         except Exception:
             pass
 

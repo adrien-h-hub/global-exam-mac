@@ -666,13 +666,16 @@ def create_ticket(
     try:
         from . import discord_alert
 
-        discord_alert.notify_ticket_saved(
-            ticket_number=number,
-            username=params["p_username"],
-            version=params["p_app_version"],
-            os_name=params["p_os"],
-            description=params["p_description"],
-        )
+        alert_kwargs = {
+            "ticket_number": number,
+            "username": params["p_username"],
+            "version": params["p_app_version"],
+            "os_name": params["p_os"],
+            "description": params["p_description"],
+        }
+        if isinstance(report, dict) and report:
+            alert_kwargs["report"] = report
+        discord_alert.notify_ticket_saved(**alert_kwargs)
     except Exception:
         pass
     return {"ok": True, "ticket_number": number}

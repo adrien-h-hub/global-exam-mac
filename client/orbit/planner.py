@@ -233,6 +233,72 @@ def _normalise_active(raw):
     }
 
 
+def _normalise_catchup(raw):
+    """Pending missed-slot offer; ``None`` when there is nothing to catch up."""
+    if not isinstance(raw, dict):
+        return None
+    count = _clamped_int(raw.get("count"), 0, 0, 10000)
+    minutes = _clamped_int(raw.get("minutes"), 0, 0, 7 * 24 * 60)
+    if count <= 0 or minutes <= 0:
+        return None
+    slots = []
+    for item in raw.get("slots") or []:
+        if not isinstance(item, dict):
+            continue
+        day = parse_deadline(item.get("date"))
+        start = parse_time(item.get("start"))
+        end = parse_end_time(item.get("end"))
+        if day is None or start is None or end is None or end <= start:
+            continue
+        slots.append(
+            {
+                "date": day.isoformat(),
+                "start": format_time(start),
+                "end": format_end_time(end),
+                "minutes": _clamped_int(
+                    item.get("minutes"), int(round((end - start))), 0, 24 * 60
+                ),
+            }
+        )
+    return {
+        "count": count,
+        "minutes": minutes,
+        "slots": slots[-5:],
+        "at": _timestamp(raw.get("at")),
+    }
+
+
+def _normalise_catchup_slots(raw):
+    """One-off catch-up slots moved to a free day or added right now."""
+    result = []
+    seen = set()
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        day = parse_deadline(item.get("date"))
+        start = parse_time(item.get("start"))
+        end = parse_end_time(item.get("end"))
+        if day is None or start is None or end is None or end <= start:
+            continue
+        slot_id = str(item.get("id") or "").strip() or (
+            f"catchup:{day.isoformat()}T{format_time(start)}-{format_end_time(end)}"
+        )
+        if slot_id in seen:
+            continue
+        seen.add(slot_id)
+        result.append(
+            {
+                "id": slot_id[:80],
+                "date": day.isoformat(),
+                "start": format_time(start),
+                "end": format_end_time(end),
+            }
+        )
+        if len(result) >= 50:
+            break
+    return sorted(result, key=lambda item: (item["date"], item["start"]))
+
+
 def default_state():
     return normalise_state({})
 
@@ -292,6 +358,8 @@ def normalise_state(raw):
         "minutes_done": round(max(0.0, _finite(raw.get("minutes_done"), 0.0)), 2),
         "processed_slots": processed,
         "missed_slots": _clamped_int(raw.get("missed_slots"), 0, 0, 10**6),
+        "catchup": _normalise_catchup(raw.get("catchup")),
+        "catchup_slots": _normalise_catchup_slots(raw.get("catchup_slots")),
         "sessions": sessions,
         "active_session": _normalise_active(raw.get("active_session")),
         "tracking_since": _timestamp(raw.get("tracking_since")),
@@ -447,6 +515,30 @@ def _occurrences(state, first_day, last_day):
                 "start_ts": start_dt.timestamp(),
                 "end_ts": end_dt.timestamp(),
             }
+    for extra in state.get("catchup_slots") or []:
+        if not isinstance(extra, dict):
+            continue
+        day = parse_deadline(extra.get("date"))
+        if day is None or day < first_day or day > last_day:
+            continue
+        start_minutes = parse_time(extra.get("start"))
+        end_minutes = parse_end_time(extra.get("end"))
+        if start_minutes is None or end_minutes is None or end_minutes <= start_minutes:
+            continue
+        start_dt = _combine_day_minutes(day, start_minutes)
+        end_dt = _combine_day_minutes(day, end_minutes)
+        yield {
+            "id": str(extra.get("id") or f"catchup:{day.isoformat()}T{format_time(start_minutes)}-{format_end_time(end_minutes)}"),
+            "date": day.isoformat(),
+            "weekday": day.weekday(),
+            "start": format_time(start_minutes),
+            "end": format_end_time(end_minutes),
+            "start_dt": start_dt,
+            "end_dt": end_dt,
+            "start_ts": start_dt.timestamp(),
+            "end_ts": end_dt.timestamp(),
+            "catchup": True,
+        }
 
 
 def _allocate(remaining_minutes, available_minutes):
@@ -958,13 +1050,22 @@ def tick(state, now=None, bot_running=False, batch_completed=False):
                 processed_now.add(slot_id)
                 add_processed(slot_id)
                 values["missed_slots"] = int(values["missed_slots"]) + 1
+                planned_minutes = max(
+                    1,
+                    int(
+                        round(
+                            (occurrence["end_dt"] - occurrence["start_dt"]).total_seconds()
+                            / 60.0
+                        )
+                    ),
+                )
                 record_session(
                     {
                         "id": slot_id,
                         "date": occurrence["date"],
                         "start": occurrence["start"],
                         "end": occurrence["end"],
-                        "planned_minutes": 0,
+                        "planned_minutes": planned_minutes,
                         "actual_minutes": 0.0,
                         "status": "missed",
                         "at": now_ts,
@@ -975,13 +1076,33 @@ def tick(state, now=None, bot_running=False, batch_completed=False):
                         "date": occurrence["date"],
                         "start": occurrence["start"],
                         "end": occurrence["end"],
+                        "minutes": planned_minutes,
                     }
                 )
             if missed:
+                total_minutes = sum(int(item.get("minutes") or 0) for item in missed)
+                previous = values.get("catchup")
+                if isinstance(previous, dict):
+                    catchup = {
+                        "count": int(previous.get("count") or 0) + len(missed),
+                        "minutes": int(previous.get("minutes") or 0) + total_minutes,
+                        "slots": (list(previous.get("slots") or []) + missed)[-5:],
+                        "at": now_ts,
+                    }
+                else:
+                    catchup = {
+                        "count": len(missed),
+                        "minutes": total_minutes,
+                        "slots": missed[-5:],
+                        "at": now_ts,
+                    }
+                values["catchup"] = catchup
+                changed = True
                 events.append(
                     {
                         "type": "slot_missed",
                         "count": len(missed),
+                        "minutes": total_minutes,
                         "slots": missed[-5:],
                     }
                 )
@@ -1064,3 +1185,135 @@ def tick(state, now=None, bot_running=False, batch_completed=False):
     if changed:
         values["updated_at"] = now_ts
     return values, actions, events, changed
+
+
+def _next_catchup_slot(values, moment, minutes, *, allow_today=True, max_days=60):
+    """Find a free one-off slot for a missed plan hour.
+
+    Prefers the next day that already has planner hours.  The catch-up is
+    placed right after the last existing window so it never overlaps and is
+    never counted twice.
+    """
+    minutes = max(15, min(23 * 60, int(minutes or 0)))
+    deadline = parse_deadline(values.get("deadline"))
+    today = moment.date()
+    first_offset = 0 if allow_today else 1
+    for offset in range(first_offset, max_days + 1):
+        day = today + timedelta(days=offset)
+        if deadline is not None and day > deadline:
+            break
+        weekly = values.get("slots", {}).get(str(day.weekday())) or []
+        extra = [
+            item
+            for item in values.get("catchup_slots") or []
+            if str(item.get("date") or "") == day.isoformat()
+        ]
+        intervals = []
+        for item in weekly + extra:
+            start = parse_time(item.get("start"))
+            end = parse_end_time(item.get("end"))
+            if start is None or end is None or end <= start:
+                continue
+            intervals.append((start, end))
+        intervals.sort()
+        if offset > 0 and not intervals:
+            continue
+        if offset == 0:
+            now_minutes = moment.hour * 60 + moment.minute
+            if moment.second or moment.microsecond:
+                now_minutes += 1
+            start_lower = now_minutes
+            if start_lower >= 24 * 60:
+                continue
+        else:
+            start_lower = 0
+        if intervals:
+            start = max(start_lower, intervals[-1][1])
+        else:
+            start = max(start_lower, 9 * 60) if offset > 0 else start_lower
+        end = start + minutes
+        if end > 24 * 60:
+            continue
+        candidate_id = f"catchup:{day.isoformat()}T{format_time(start)}-{format_end_time(end)}"
+        existing_ids = {
+            str(item.get("id") or "") for item in values.get("catchup_slots") or []
+        }
+        if candidate_id in existing_ids:
+            continue
+        return {
+            "id": candidate_id,
+            "date": day.isoformat(),
+            "start": format_time(start),
+            "end": format_end_time(end),
+            "minutes": minutes,
+        }
+    return None
+
+
+def start_catchup(state, now=None):
+    """Catch up now: add one-off time today and return ``(state, entry)``."""
+    values = copy.deepcopy(normalise_state(state))
+    catchup = values.get("catchup")
+    if not isinstance(catchup, dict):
+        return values, None
+    moment = now or datetime.now()
+    entry = _next_catchup_slot(
+        values,
+        moment,
+        int(catchup.get("minutes") or 0),
+        allow_today=True,
+        max_days=0,
+    )
+    if entry is None:
+        return values, None
+    values["catchup_slots"].append(
+        {
+            "id": entry["id"],
+            "date": entry["date"],
+            "start": entry["start"],
+            "end": entry["end"],
+        }
+    )
+    values["catchup"] = None
+    values["updated_at"] = moment.timestamp()
+    return values, entry
+
+
+def move_catchup(state, now=None):
+    """Move the missed time to the next free day: return ``(state, entry)``."""
+    values = copy.deepcopy(normalise_state(state))
+    catchup = values.get("catchup")
+    if not isinstance(catchup, dict):
+        return values, None
+    moment = now or datetime.now()
+    entry = _next_catchup_slot(
+        values,
+        moment,
+        int(catchup.get("minutes") or 0),
+        allow_today=False,
+        max_days=120,
+    )
+    if entry is None:
+        return values, None
+    values["catchup_slots"].append(
+        {
+            "id": entry["id"],
+            "date": entry["date"],
+            "start": entry["start"],
+            "end": entry["end"],
+        }
+    )
+    values["catchup"] = None
+    values["updated_at"] = moment.timestamp()
+    return values, entry
+
+
+def dismiss_catchup(state, now=None):
+    """Ignore the missed-slot offer without changing the schedule."""
+    values = copy.deepcopy(normalise_state(state))
+    if not isinstance(values.get("catchup"), dict):
+        return values
+    moment = now or datetime.now()
+    values["catchup"] = None
+    values["updated_at"] = moment.timestamp()
+    return values

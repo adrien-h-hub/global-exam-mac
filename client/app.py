@@ -5618,6 +5618,27 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
                     emitter(text)
         self._planner_handle_actions(actions)
         self._refresh_planner_ui(new_state)
+        cadran_refresh = getattr(self, "_cadran_refresh_planner", None)
+        if callable(cadran_refresh):
+            try:
+                cadran_refresh(animate=False)
+            except Exception:
+                pass
+        missed_event = next(
+            (event for event in events if event.get("type") == "slot_missed"), None
+        )
+        if missed_event and getattr(self, "_cadran_tab", None) != "planner":
+            toast = getattr(self, "_cadran_toast", None)
+            if callable(toast):
+                try:
+                    toast(
+                        self._tr(
+                            "cadran.catchup.notice",
+                            count=int(missed_event.get("count") or 1),
+                        )
+                    )
+                except Exception:
+                    pass
         if reschedule and not getattr(self, "_closed", False):
             try:
                 self._planner_tick_job = self.after(10000, self._planner_tick)
@@ -9925,6 +9946,22 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         def apply():
             if self._closed:
                 return
+            if name == "guard_alert":
+                payload_data = payload if isinstance(payload, dict) else {}
+                self.bot.running = False
+                self.countdown_active = False
+                handler = getattr(self, "_cadran_guard_event", None)
+                if callable(handler):
+                    try:
+                        handler(payload_data)
+                    except Exception:
+                        pass
+                setter = getattr(self, "_set_live_progress_state", None)
+                if callable(setter):
+                    setter(progress.STATE_PAUSED)
+                self._sync_action_buttons()
+                self._refresh_next_step()
+                return
             if name == "progress":
                 planner_recorder = getattr(self, "_planner_record_progress", None)
                 if callable(planner_recorder):
@@ -10480,11 +10517,6 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         self._support_ticket_pending = None
         self._support_ticket_sending = False
         self.append_log(self._tr("support.report_written", path=path))
-        opened, detail = support.open_folder(os.path.dirname(path))
-        if not opened:
-            self.append_log(
-                self._tr("support.report_open_failed", message=detail)
-            )
         window, close, content, footer, colors = self._open_dialog(
             "_support_report_window", "support.report", 640, 600, 520, 430
         )
@@ -10589,20 +10621,13 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             width=190,
             height=30,
         )
-        copy_button = self._dialog_button(
-            actions,
-            "support.copy_summary",
-            self.copy_support_summary,
-            width=130,
-            height=30,
-        )
         close_button = self._dialog_button(
             footer, "common.close", close, width=76, height=30
         )
         self._fit_dialog_footer(
             footer,
             actions,
-            [self._support_ticket_send_btn, copy_button],
+            [self._support_ticket_send_btn],
             close_button,
         )
         refresh_tickets = getattr(self, "refresh_my_tickets", None)

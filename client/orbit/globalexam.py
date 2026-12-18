@@ -864,6 +864,165 @@ async def close_popups(page, *, log=None, sleep=asyncio.sleep, max_rounds=12):
     return closed_count
 
 
+_UNKNOWN_POPUP_SCRIPT = r"""
+() => {
+    const norm = (value) => String(value || '')
+        .replace(/[\u2019\u2018]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const visible = (el) => {
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 8 && rect.height >= 8
+            && style.display !== 'none'
+            && style.visibility !== 'hidden'
+            && parseFloat(style.opacity || '1') >= 0.2;
+    };
+    const roots = Array.from(document.querySelectorAll(
+        '[role="dialog"], [aria-modal="true"]'
+    )).filter(visible);
+    for (const el of roots) {
+        if (el.closest(
+            '[data-testid="activity-header"], [data-testid="activity-footer"], '
+            + '[class*="activity-header" i], [class*="activityHeader" i], header, nav'
+        )) continue;
+        const marker = (norm(el.getAttribute('data-testid') || '') + ' '
+            + (typeof el.className === 'string' ? norm(el.className) : '')).toLowerCase();
+        const modal = el.getAttribute('aria-modal') === 'true';
+        if (!modal && !/(modal|popin|popup|overlay|tuto|guide|cookie|consent|survey|feedback|alert)/.test(marker)) {
+            continue;
+        }
+        const text = norm(el.innerText || el.textContent || '').slice(0, 120);
+        return {
+            unknown: true,
+            selector: el.getAttribute('role') === 'dialog' ? '[role="dialog"]' : '[aria-modal="true"]',
+            text,
+        };
+    }
+    return { unknown: false };
+}
+"""
+
+_LOGIN_FORM_SCRIPT = r"""
+() => {
+    const visible = (el) => {
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 8 && rect.height >= 8
+            && style.display !== 'none' && style.visibility !== 'hidden';
+    };
+    const password = Array.from(document.querySelectorAll('input[type="password"]')).some(visible);
+    const account = Array.from(document.querySelectorAll(
+        'input[type="email"], input[name="email"], input[name="username"], input[autocomplete="username"]'
+    )).some(visible);
+    return Boolean(password && account);
+}
+"""
+
+_DISMISS_UNKNOWN_POPUP_SCRIPT = r"""
+() => {
+    const norm = (value) => String(value || '')
+        .replace(/[\u2019\u2018]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    const visible = (el) => {
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 8 && rect.height >= 8
+            && style.display !== 'none'
+            && style.visibility !== 'hidden'
+            && parseFloat(style.opacity || '1') >= 0.2;
+    };
+    const roots = Array.from(document.querySelectorAll(
+        '[role="dialog"], [aria-modal="true"]'
+    )).filter(visible);
+    const wanted = /^(fermer|close|ok|d'accord|compris|continuer|continue|j'ai compris|got it|skip|passer|plus tard|later|×|✕|✖)$/i;
+    for (const root of roots) {
+        const controls = Array.from(root.querySelectorAll('button, [role="button"], a')).filter(visible);
+        const target = controls.find((el) => {
+            if (el.disabled) return false;
+            const text = norm(el.innerText || el.textContent || '');
+            const aria = norm(el.getAttribute('aria-label') || '');
+            const testid = norm(el.getAttribute('data-testid') || '');
+            return wanted.test(text) || wanted.test(aria)
+                || /(close|fermer|ok|dismiss|skip)/.test(testid);
+        }) || (controls.length === 1 ? controls[0] : null);
+        if (target && !target.disabled) {
+            target.click();
+            return { closed: true, label: norm(target.innerText || target.getAttribute('aria-label') || 'popup').slice(0, 60) };
+        }
+    }
+    return { closed: false };
+}
+"""
+
+
+async def detect_unknown_popup(page):
+    """Return ``{selector, text}`` for a visible pop-up that is still open."""
+    if page is None:
+        return None
+    try:
+        result = await _maybe_await(page.evaluate(_UNKNOWN_POPUP_SCRIPT))
+    except Exception:
+        return None
+    if isinstance(result, dict) and result.get("unknown"):
+        return {
+            "selector": str(result.get("selector") or '[role="dialog"]'),
+            "text": str(result.get("text") or "").strip()[:120],
+        }
+    return None
+
+
+async def looks_logged_out(page):
+    """True when the page shows a login URL or a visible sign-in form."""
+    if page is None:
+        return False
+    url = str(getattr(page, "url", "") or "")
+    if is_login_url(url):
+        return True
+    try:
+        result = await _maybe_await(page.evaluate(_LOGIN_FORM_SCRIPT))
+    except Exception:
+        return False
+    return bool(result)
+
+
+async def dismiss_unknown_popup(page, *, log=None, sleep=asyncio.sleep):
+    """Try to close an unknown pop-up with a safe button or Escape."""
+    if page is None:
+        return False
+    closed = False
+    label = "popup"
+    try:
+        result = await _maybe_await(page.evaluate(_DISMISS_UNKNOWN_POPUP_SCRIPT))
+    except Exception:
+        result = None
+    if isinstance(result, dict) and result.get("closed"):
+        closed = True
+        label = str(result.get("label") or "popup").strip()[:60]
+    if not closed:
+        keyboard = getattr(page, "keyboard", None)
+        press = getattr(keyboard, "press", None)
+        if callable(press):
+            try:
+                await _maybe_await(press("Escape"))
+                closed = True
+                label = "Escape"
+            except Exception:
+                closed = False
+    if closed:
+        if log:
+            log(f"[GUARD] Closed unknown pop-up: '{label}'.")
+        await _sleep(sleep, 0.25)
+    return closed
+
+
 async def looks_like_headless_block(page):
     """True when the page shows a bot challenge instead of the real site."""
     if page is None:
