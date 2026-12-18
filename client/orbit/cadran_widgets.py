@@ -97,16 +97,22 @@ class CadranButton(tk.Canvas):
         self._press_t = 0.0
         self._ripple = 0.0
         self._anim_token = 0
+        self._focused = False
         try:
             self.bind("<Enter>", self._on_enter)
             self.bind("<Leave>", self._on_leave)
             self.bind("<ButtonPress-1>", self._on_press)
             self.bind("<ButtonRelease-1>", self._on_release)
             self.bind("<Configure>", self._on_configure)
+            self.bind("<FocusIn>", lambda _e: self._set_focused(True))
+            self.bind("<FocusOut>", lambda _e: self._set_focused(False))
+            self.bind("<Return>", self._on_key)
+            self.bind("<space>", self._on_key)
+            self.bind("<KP_Enter>", self._on_key)
         except Exception:
             pass
-        if a11y_name:
-            ui.describe_widget(self, a11y_name, a11y_name)
+        label = str(a11y_name or text or caption or "Button")
+        ui.describe_widget(self, label, label)
         self._draw()
 
     def _exists(self):
@@ -160,6 +166,8 @@ class CadranButton(tk.Canvas):
             options.update({"outline": self._border, "width": 1})
         else:
             options.update({"outline": "", "width": 0})
+        if self._focused:
+            options.update({"outline": self._fg, "width": 2})
         try:
             self.create_polygon(*_flatten_points(points), **options)
             if self._layout == "card":
@@ -243,6 +251,17 @@ class CadranButton(tk.Canvas):
         self._ripple = 1.0
         self._animate("_press_t", 1.0, 70)
 
+    def _set_focused(self, focused):
+        self._focused = bool(focused)
+        self._draw()
+
+    def _on_key(self, _event=None):
+        if not self._enabled:
+            return "break"
+        self._on_press()
+        self._on_release()
+        return "break"
+
     def _on_release(self, _event=None):
         if not self._enabled or not self._pressed:
             return
@@ -293,6 +312,10 @@ class CadranButton(tk.Canvas):
 
     def set_enabled(self, enabled):
         self._enabled = bool(enabled)
+        try:
+            self.configure(takefocus=self._enabled)
+        except Exception:
+            pass
         self._draw()
 
     def set_height(self, height):
@@ -446,6 +469,8 @@ class CadranSwitch(tk.Canvas):
         knob_on="#0e0f0e",
         knob_off="#9aa09a",
         motion=True,
+        a11y_name=None,
+        focus_color=None,
     ):
         super().__init__(
             parent, width=44, height=24, bg=base_bg, highlightthickness=0, bd=0
@@ -459,10 +484,19 @@ class CadranSwitch(tk.Canvas):
         self._motion = bool(motion)
         self._t = 1.0 if self._value else 0.0
         self._anim_token = 0
+        self._focus_color = focus_color or cadran.ACCENT_YELLOW
+        self._focused = False
         try:
             self.bind("<ButtonRelease-1>", self._click)
+            self.bind("<FocusIn>", lambda _e: self._set_focused(True))
+            self.bind("<FocusOut>", lambda _e: self._set_focused(False))
+            self.bind("<Return>", self._on_key)
+            self.bind("<space>", self._on_key)
+            self.bind("<KP_Enter>", self._on_key)
         except Exception:
             pass
+        label = str(a11y_name or "Toggle")
+        ui.describe_widget(self, label, label)
         self._draw()
 
     def _draw(self):
@@ -477,8 +511,24 @@ class CadranSwitch(tk.Canvas):
             )
             cx = cadran.lerp(12.0, 32.0, eased)
             self.create_oval(cx - 9, 3, cx + 9, 21, fill=knob, outline="")
+            if self._focused:
+                ring = _rounded_points(1.5, 1.5, 42.5, 22.5, 11, steps=6)
+                self.create_polygon(
+                    *_flatten_points(ring),
+                    fill="",
+                    outline=self._focus_color,
+                    width=2,
+                )
         except Exception:
             pass
+
+    def _set_focused(self, focused):
+        self._focused = bool(focused)
+        self._draw()
+
+    def _on_key(self, _event=None):
+        self._click()
+        return "break"
 
     def _click(self, _event=None):
         self._value = not self._value

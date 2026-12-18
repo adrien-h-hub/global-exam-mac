@@ -195,6 +195,8 @@ SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
 BATCH_STATE_PATH = os.path.join(DATA_DIR, "batch.json")
 PLANNER_STATE_PATH = os.path.join(DATA_DIR, "planner.json")
 HISTORY_PATH = os.path.join(DATA_DIR, "history.jsonl")
+# Last saved-account GlobalExam check result shown in the Cadran Settings tab.
+LIVE_CHECK_RESULT_PATH = os.path.join(DATA_DIR, "live_check.json")
 LEGACY_HISTORY_PATH = os.path.join(DATA_DIR, "history.json")
 # Written when the engine stops on an unexpected error, so a later support
 # bundle still contains the failure after the window or the app is restarted.
@@ -205,6 +207,8 @@ LICENCE_CACHE_PATH = os.path.join(DATA_DIR, "licence_cache.json")
 UPDATE_RESULT_PATH = os.path.join(DATA_DIR, "update_result.json")
 # Held while one OrbitAutoPilot copy (or its 24-7 supervisor) runs.
 INSTANCE_LOCK_PATH = os.path.join(DATA_DIR, "instance.lock")
+# Written by a notification click so the running app opens the guard card.
+GUARD_FOCUS_PATH = os.path.join(DATA_DIR, "guard_focus.request")
 
 
 def log_directory():

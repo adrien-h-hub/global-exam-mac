@@ -235,7 +235,7 @@ def test_app_guard_event_stops_batch_and_keeps_card_payload(monkeypatch):
         _set_live_progress_state=lambda state: None,
         _sync_action_buttons=lambda: None,
         _refresh_next_step=lambda: None,
-        _send_notification=lambda *args: notifications.append(args),
+        _send_notification=lambda *args, **kwargs: notifications.append((args, kwargs)),
         _tr=lambda key, **kwargs: i18n.t(key, **kwargs),
     )
     monkeypatch.setattr(app, "schedule_ui", lambda widget, callback, *args: callback(*args))
@@ -244,9 +244,12 @@ def test_app_guard_event_stops_batch_and_keeps_card_payload(monkeypatch):
     assert dashboard.bot.running is False
     assert dashboard.countdown_active is False
     assert received == [payload]
-    # A user on another tab or in the tray still gets a desktop notification.
+    # A user on another tab or in the tray still gets a clickable notification.
     assert notifications == [
-        (i18n.t("cadran.guard.stuck.title"), i18n.t("cadran.guard.stuck.body"))
+        (
+            (i18n.t("cadran.guard.stuck.title"), i18n.t("cadran.guard.stuck.body")),
+            {"action": "guard"},
+        )
     ]
 
 
@@ -261,7 +264,7 @@ def test_app_guard_notification_uses_each_reason(monkeypatch):
             _set_live_progress_state=lambda state: None,
             _sync_action_buttons=lambda: None,
             _refresh_next_step=lambda: None,
-            _send_notification=lambda *args: notifications.append(args),
+            _send_notification=lambda *args, **kwargs: notifications.append((args, kwargs)),
             _tr=lambda key, **kwargs: i18n.t(key, **kwargs),
         )
         app.GlobalExamDashboard.on_engine_event(
@@ -269,8 +272,11 @@ def test_app_guard_notification_uses_each_reason(monkeypatch):
         )
         assert notifications == [
             (
-                i18n.t("cadran.guard." + reason + ".title"),
-                i18n.t("cadran.guard." + reason + ".body"),
+                (
+                    i18n.t("cadran.guard." + reason + ".title"),
+                    i18n.t("cadran.guard." + reason + ".body"),
+                ),
+                {"action": "guard"},
             )
         ]
 

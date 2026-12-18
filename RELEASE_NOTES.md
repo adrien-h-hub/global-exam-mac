@@ -1,5 +1,35 @@
 # OrbitAutoPilot release notes
 
+## 3.7.19
+
+### Français
+
+Cette version ajoute une vérification GlobalExam sans réponse, améliore le rattrapage du planificateur et renforce les contrôles de publication. Tout reste gratuit, sans migration de base de données. Les fonctions et correctifs de la 3.7.18 restent en place.
+
+- **Vérification GlobalExam en lecture seule.** La commande `python main.py --live-check` relit le compte GlobalExam enregistré, ouvre une session dans un profil de navigateur temporaire, se connecte et ouvre une activité. Elle s'arrête ensuite sans répondre à aucune question et sans cliquer sur Valider. Le résultat donne l'étape en échec : lancement du navigateur, connexion ou ouverture de l'activité. Un bouton Tester la connexion GlobalExam dans Réglages lance la même vérification sur le compte enregistré et affiche l'étape, le résultat et l'heure de la dernière vérification.
+- **Rattrapage plus souple.** Un créneau manqué peut être déplacé vers un jour vide du planning. Plusieurs créneaux manqués sont répartis sur des créneaux de rattrapage distincts. Le déplacement est complet ou refusé, pour ne jamais perdre de temps. Le Planificateur affiche les rattrapages prévus et faits, et l'Historique marque les jours de rattrapage avec un résumé.
+- **Vérification automatique des versions publiées.** Un script et une tâche GitHub vérifient, après publication, le manifeste, le ZIP Windows, le DMG macOS, les empreintes SHA-256 et le lien de la dernière version. La tâche échoue clairement si un fichier manque ou si une empreinte est différente.
+- **Tests réels de l'interface Cadran.** La CI installe Chromium et lance les tests du navigateur. Les tests d'interface ouvrent une vraie fenêtre sous Xvfb en français et en anglais, en thème clair et sombre, puis contrôlent les cadres, les chevauchements et les captures.
+- **Alerte de l'Oeil de garde hors de l'onglet Activité.** Les alertes de compte déconnecté, de page bloquée ou de fenêtre inconnue envoient aussi une notification de bureau. Cliquer la notification ramène la fenêtre, ouvre l'onglet Activité et affiche la carte de l'Oeil de garde ; Windows utilise le protocole `orbitautopilot:` et macOS propose un bouton Ouvrir.
+- **Sauvegarde et restauration.** Les Réglages, le Planificateur et l'Historique se sauvegardent dans un fichier JSON et se restaurent depuis l'onglet Réglages. Le fichier est vérifié et prévisualisé avant confirmation, et les fichiers précédents reviennent si l'écriture échoue. Aucun mot de passe, clé de licence ou identifiant de navigateur n'est inclus.
+- **Clavier et accessibilité.** Les boutons et interrupteurs Cadran reçoivent le focus au clavier et s'activent avec Entrée ou Espace, avec un anneau de focus visible et un nom accessible. Ctrl+1 à Ctrl+5 (Cmd sur macOS) ouvre les onglets et les flèches ne changent plus d'onglet pendant la saisie. Le thème clair atteint le contraste WCAG AA.
+- **Journal de diagnostic plus sûr.** Les tests vérifient la taille du message Discord et le masquage des réponses, des réglages et des lignes `labels:`. Le journal envoyé à Discord est masqué avant d'être coupé.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.19-windows-x64.zip` et `Global-Exam-Bot-3.7.19-macOS.dmg`.
+
+### English
+
+This release adds a read-only GlobalExam check, improves planner catch-up and strengthens release checks. Everything stays free, with no database migration. The 3.7.18 features and fixes remain in place.
+
+- **Read-only GlobalExam check.** The command `python main.py --live-check` reads the saved GlobalExam account, opens a session in a temporary browser profile, signs in and opens one activity. It then stops without answering any question and without clicking Validate. The result names the failing stage: browser launch, sign-in or activity opening. A Test GlobalExam connection button in Settings runs the same saved-account check and shows the stage, the result and the last check time.
+- **More flexible catch-up.** A missed slot can move to an empty planner day. Several missed slots are split into separate one-off catch-up slots. A move is complete or refused, so no time is lost. The Planner shows planned and finished catch-up counts, and History marks catch-up days with a summary.
+- **Automatic check for published releases.** A script and a GitHub job check the manifest, Windows ZIP, macOS DMG, SHA-256 digests and latest-version link after publishing. The job fails clearly when a file is missing or a digest differs.
+- **Real Cadran interface tests.** CI installs Chromium and runs the browser tests. The interface tests open a real window under Xvfb in French and English, light and dark, then check widget bounds, overlaps and screenshots.
+- **Watchdog alert outside the Activity tab.** Logged-out, stuck-page and unknown-popup alerts also send a desktop notification. Clicking the notification restores the window, opens the Activity tab and shows the guard card; Windows uses the `orbitautopilot:` protocol and macOS shows an Open button.
+- **Backup and restore.** Settings, Planner and History export to one JSON file and restore from the Settings tab. The file is checked and previewed before confirmation, and previous files come back if a write fails. No password, licence key or browser profile is included.
+- **Keyboard and accessibility.** Cadran buttons and switches take keyboard focus and activate with Return or Space, with a visible focus ring and an accessible name. Ctrl+1 to Ctrl+5 (Cmd on macOS) opens tabs and arrow keys no longer switch tabs while typing. The light theme meets WCAG AA contrast.
+- **Safer diagnostic log.** Tests check the Discord message size and the masking of answers, settings and `labels:` lines. The log sent to Discord is masked before it is shortened.
+- **Planned release files.** `Global-Exam-Bot-3.7.19-windows-x64.zip` and `Global-Exam-Bot-3.7.19-macOS.dmg`.
+
 ## 3.7.18
 
 ### Français

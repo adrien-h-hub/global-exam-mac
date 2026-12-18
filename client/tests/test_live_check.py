@@ -1,6 +1,9 @@
 """Tests for the safe live GlobalExam check."""
 
 import asyncio
+import os
+import stat
+from datetime import datetime, timezone
 
 import pytest
 
@@ -153,6 +156,63 @@ def test_main_routes_live_check_flag(monkeypatch):
     monkeypatch.setattr(live_check, "run_cli", lambda: calls.append(True) or 0)
     assert app.main(["--live-check"]) == 0
     assert calls == [True]
+
+
+def test_check_saved_account_uses_saved_credentials_or_reports_missing(monkeypatch):
+    monkeypatch.setattr(live_check, "load_saved_account", lambda **kwargs: None)
+    missing = live_check.check_saved_account()
+    assert missing["ok"] is False
+    assert missing["stage"] == "account"
+    assert missing["answered"] is False
+
+    monkeypatch.setattr(
+        live_check,
+        "load_saved_account",
+        lambda **kwargs: {"email": "owner@example.com", "password": "TOP-SECRET"},
+    )
+    seen = []
+
+    async def fake_check(email, password, log=None, **kwargs):
+        seen.append((email, password))
+        return {"ok": True, "stage": "done", "detail": "", "answered": False}
+
+    monkeypatch.setattr(live_check, "run_live_check", fake_check)
+    result = live_check.check_saved_account()
+    assert seen == [("owner@example.com", "TOP-SECRET")]
+    assert result["ok"] is True
+    assert result["stage"] == "done"
+    assert "password" not in result
+
+
+def test_last_result_round_trip_has_time_and_no_secrets(tmp_path):
+    path = str(tmp_path / "live_check.json")
+    assert live_check.load_last_result(path) is None
+    record = live_check.save_last_result(
+        {
+            "ok": False,
+            "stage": "login",
+            "detail": "bad password\nsecond line",
+            "password": "TOP-SECRET",
+            "log": ["SECRET-LOG"],
+        },
+        path=path,
+        now=datetime(2026, 12, 18, 14, 5, tzinfo=timezone.utc),
+    )
+    assert record["checked_at"] == "2026-12-18T14:05:00Z"
+    assert record["stage"] == "login"
+    assert record["detail"] == "bad password"
+    raw = open(path, encoding="utf-8").read()
+    assert "TOP-SECRET" not in raw
+    assert "SECRET-LOG" not in raw
+    if os.name == "posix":
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    loaded = live_check.load_last_result(path)
+    assert loaded == record
+
+    for text in ("{bad", "[]", '{"stage": "login"}', '{"checked_at": "x"}'):
+        bad = tmp_path / "bad.json"
+        bad.write_text(text, encoding="utf-8")
+        assert live_check.load_last_result(str(bad)) is None
 
 
 def test_launch_attempts_are_hidden_then_offscreen_on_desktop(monkeypatch):

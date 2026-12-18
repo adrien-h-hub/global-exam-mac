@@ -438,6 +438,18 @@ def clear_history(path):
     return True
 
 
+def replace_entries(path, entries):
+    """Replace the history with valid entries given newest first."""
+    if not path:
+        return False
+    ordered = []
+    for raw in reversed(list(entries or ())):
+        entry = normalise_entry(raw)
+        if entry is not None:
+            ordered.append(entry)
+    return _write_entries(path, ordered)
+
+
 ACCOUNT_FILTERS = ("all", "1", "2")
 
 

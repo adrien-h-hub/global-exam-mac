@@ -248,14 +248,113 @@ def test_cadran_real_window_layout_all_tabs(light, language, tmp_path):
                     for second in cards[index + 1 :]:
                         assert not _overlaps(first, second)
                 assert "1" in root._cadran_history_catchup_lbl.cget("text")
+            elif tab == "settings":
+                assert root._cadran_live_test_btn.winfo_ismapped()
+                assert root._cadran_live_test_stage.winfo_ismapped()
+                assert root._cadran_live_test_last.winfo_ismapped()
+                assert root._cadran_live_test_result.winfo_ismapped()
+                assert not _overlaps(
+                    root._cadran_live_test_btn,
+                    root._cadran_live_test_result,
+                )
+                assert root._cadran_backup_export_btn.winfo_ismapped()
+                assert root._cadran_backup_restore_btn.winfo_ismapped()
+                assert not _overlaps(
+                    root._cadran_backup_export_btn,
+                    root._cadran_backup_restore_btn,
+                )
             elif tab == "support":
                 assert root._cadran_ticket_send_btn.winfo_ismapped()
+            for child in _descendants(frame):
+                if isinstance(
+                    child,
+                    (app.cadran_widgets.CadranButton, app.cadran_widgets.CadranSwitch),
+                ):
+                    assert bool(child.cget("takefocus")) is True
+                    assert str(getattr(child, "_a11y_name", "")).strip()
             show = _grab(
                 root,
                 tmp_path / f"cadran-{language}-{'light' if light else 'dark'}-{tab}.png",
             )
             if show is not None:
                 assert show, f"blank screenshot for {tab}"
+    finally:
+        root._closed = True
+        try:
+            root.destroy()
+        except Exception:
+            pass
+        ctk.set_appearance_mode("dark")
+        i18n.set_language(previous_language)
+
+
+@pytest.mark.parametrize("light", [False, True])
+def test_cadran_palette_contrast_meets_wcag_aa(light):
+    palette = cadran.palette("light" if light else "dark")
+    pairs = (
+        ("text", "bg"),
+        ("text", "surface"),
+        ("muted", "bg"),
+        ("muted", "surface"),
+        ("muted", "field"),
+        ("accent", "bg"),
+        ("accent", "surface"),
+        ("accent_text", "accent"),
+    )
+    for foreground, background in pairs:
+        ratio = cadran.contrast_ratio(palette[foreground], palette[background])
+        assert ratio >= 4.5, f"{foreground}/{background} contrast is {ratio:.2f}"
+
+
+def test_cadran_real_keyboard_focus_activation_and_tab_shortcuts():
+    previous_language = i18n.get_language()
+    root = _make_dashboard(False, "en")
+    try:
+        clicks = []
+        button = app.cadran_widgets.CadranButton(
+            root, text="Probe button", command=lambda: clicks.append("click")
+        )
+        button.pack(side="bottom")
+        root.update_idletasks()
+        root.update()
+        assert bool(button.cget("takefocus")) is True
+        assert button._a11y_name == "Probe button"
+        button.focus_force()
+        root.update()
+        button.event_generate("<Return>")
+        root.update()
+        button.event_generate("<space>")
+        root.update()
+        assert clicks == ["click", "click"]
+        assert button._focused is True
+
+        switch = app.cadran_widgets.CadranSwitch(
+            root, value=False, command=lambda value: clicks.append(value), motion=False
+        )
+        switch.pack(side="bottom")
+        root.update_idletasks()
+        root.update()
+        assert bool(switch.cget("takefocus")) is True
+        assert str(getattr(switch, "_a11y_name", "")).strip()
+        switch.focus_force()
+        root.update()
+        switch.event_generate("<Return>")
+        root.update()
+        assert switch.get() is True
+        assert clicks[-1] is True
+
+        root.focus_force()
+        root._cadran_show_tab("activity", animate=False)
+        root.update()
+        root.event_generate("<Control-Key-2>")
+        root.update()
+        assert root._cadran_tab == "planner"
+        entry_event = types.SimpleNamespace(
+            widget=types.SimpleNamespace(winfo_class=lambda: "Entry")
+        )
+        root._cadran_tab = "activity"
+        assert root._cadran_arrow_key(1, entry_event) is None
+        assert root._cadran_tab == "activity"
     finally:
         root._closed = True
         try:

@@ -142,6 +142,115 @@ def test_send_notification_swallows_an_unexpected_fake_error():
     assert notify.send_notification("t", "m", runner=runner, is_mac=True) is False
 
 
+def test_guard_notification_command_has_open_button_and_action():
+    command = notify.guard_notification_command(
+        "Session expired",
+        "The account is signed out.",
+        ["C:\\Program Files\\Global Exam Bot.exe", "--focus-guard"],
+        open_label="Ouvrir",
+        later_label="Plus tard",
+    )
+    assert command[:2] == ["osascript", "-e"]
+    script = command[2]
+    assert "buttons {\"Plus tard\", \"Ouvrir\"}" in script
+    assert 'default button "Ouvrir"' in script
+    assert "do shell script" in script
+    assert "--focus-guard" in script
+
+
+def test_windows_guard_toast_uses_protocol_activation():
+    command = notify.windows_guard_notification_command("Page stuck", "Retry")
+    script = command[-1]
+    assert "ToastNotificationManager" in script
+    assert "SetAttribute('activationType', 'protocol')" in script
+    assert notify.GUARD_LAUNCH_URI in script
+
+
+def test_windows_protocol_registration_uses_per_user_command():
+    calls = []
+
+    class FakeKey:
+        pass
+
+    class FakeWinreg:
+        HKEY_CURRENT_USER = object()
+        REG_SZ = 1
+
+        @staticmethod
+        def CreateKey(root, path):
+            calls.append(("create", path))
+            return FakeKey()
+
+        @staticmethod
+        def SetValueEx(key, name, reserved, kind, value):
+            calls.append(("set", name, value))
+
+        @staticmethod
+        def CloseKey(key):
+            calls.append(("close",))
+
+    ok = notify.ensure_windows_protocol(
+        ["C:\\Program Files\\Global Exam Bot.exe", "--focus-guard"],
+        winreg_module=FakeWinreg,
+    )
+    assert ok is True
+    assert ("create", "Software\\Classes\\orbitautopilot") in calls
+    assert any(
+        call[0] == "set" and call[1] == "URL Protocol" for call in calls
+    )
+    assert any(
+        call[0] == "set"
+        and "Global Exam Bot.exe" in call[2]
+        and "--focus-guard" in call[2]
+        and "%1" in call[2]
+        for call in calls
+    )
+
+
+def test_focus_command_uses_pythonw_or_frozen_exe():
+    frozen = notify.focus_command(
+        executable=r"C:\\Apps\\Global Exam Bot.exe", frozen=True
+    )
+    assert frozen == [r"C:\\Apps\\Global Exam Bot.exe", "--focus-guard"]
+    source = notify.focus_command(
+        executable="/venv/bin/python",
+        script="/repo/main.py",
+        frozen=False,
+    )
+    assert source == ["/venv/bin/python", "/repo/main.py", "--focus-guard"]
+
+
+def test_focus_request_round_trip(tmp_path):
+    path = str(tmp_path / "guard_focus.request")
+    assert notify.consume_focus_request(path) is False
+    assert notify.write_focus_request(path) is True
+    assert notify.consume_focus_request(path) is True
+    assert notify.consume_focus_request(path) is False
+
+
+def test_send_guard_notification_uses_action_command(tmp_path):
+    calls = []
+
+    def runner(command, **kwargs):
+        calls.append((command, kwargs))
+        return Completed(0)
+
+    ok = notify.send_guard_notification(
+        "Page stuck",
+        "Retry",
+        action_command=["C:\\Apps\\Global Exam Bot.exe", "--focus-guard"],
+        runner=runner,
+        is_mac=True,
+        is_windows=False,
+        open_label="Open",
+        later_label="Later",
+    )
+    assert ok is True
+    assert calls[0][0][0] == "osascript"
+    assert "--focus-guard" in calls[0][0][2]
+    assert calls[0][1]["timeout"] == 300
+
+
 def test_notification_text_catalog():
     title, message = notify.notification_text("batch_complete", target=25, completed=25)
     assert title == "Batch complete"

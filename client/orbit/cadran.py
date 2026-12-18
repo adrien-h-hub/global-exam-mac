@@ -45,10 +45,10 @@ THEMES = {
         "border": "#e6e2d6",
         "track": "#e3dfd3",
         "text": "#1c1d1a",
-        "muted": "#6f746e",
-        "faint": "#6f746e",
-        "accent": "#a8741a",
-        "accent_text": "#1c1d1a",
+        "muted": "#646963",
+        "faint": "#646963",
+        "accent": "#8a5d12",
+        "accent_text": "#ffffff",
         "accent_soft": "#4a3b12",
         "accent_hover": "#b98224",
         "tooltip_bg": "#1c1d1a",
@@ -201,6 +201,28 @@ def _hex_rgb(value):
         return tuple(int(text[index : index + 2], 16) for index in (0, 2, 4))
     except ValueError:
         return None
+
+
+def relative_luminance(value):
+    """WCAG relative luminance for a ``#rrggbb`` colour, or ``None``."""
+    rgb = _hex_rgb(value)
+    if rgb is None:
+        return None
+    channels = []
+    for channel in rgb:
+        part = channel / 255.0
+        channels.append(part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def contrast_ratio(first, second):
+    """WCAG contrast ratio between two ``#rrggbb`` colours (1..21)."""
+    left = relative_luminance(first)
+    right = relative_luminance(second)
+    if left is None or right is None:
+        return 0.0
+    high, low = max(left, right), min(left, right)
+    return (high + 0.05) / (low + 0.05)
 
 
 def rail_heights(

@@ -2535,6 +2535,10 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         # check for a newer release without blocking startup.
         self.after(300, self._check_update_result)
         self.after(3000, self._run_startup_update_check)
+        try:
+            self.after(250, self._poll_guard_focus_request)
+        except tk.TclError:
+            pass
         if not self._onboarded:
             # Guided first run: a setup check instead of a cryptic engine error.
             self.after(900, self.open_setup_check)
@@ -9964,6 +9968,7 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
                         sender(
                             self._tr("cadran.guard." + reason + ".title"),
                             self._tr("cadran.guard." + reason + ".body"),
+                            action="guard",
                         )
                     except Exception:
                         pass
@@ -10114,13 +10119,22 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
 
         schedule_ui(self, apply)
 
-    def _send_notification(self, title, message):
+    def _send_notification(self, title, message, action=None):
         if not self.settings.get("notifications", True):
             return
+        if action == "guard":
+            target = notify.send_guard_notification
+            kwargs = {
+                "enabled": True,
+                "action_command": notify.focus_command(),
+            }
+        else:
+            target = notify.send_notification
+            kwargs = {"enabled": True}
         threading.Thread(
-            target=notify.send_notification,
+            target=target,
             args=(title, message),
-            kwargs={"enabled": True},
+            kwargs=kwargs,
             daemon=True,
         ).start()
 
@@ -13944,6 +13958,38 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             except (tk.TclError, AttributeError):
                 pass
 
+    def focus_guard_card(self):
+        """Show the window on Activity with the waiting watchdog card."""
+        self._show_from_tray()
+        show_tab = getattr(self, "_cadran_show_tab", None)
+        if callable(show_tab):
+            try:
+                show_tab("activity", animate=False)
+            except Exception:
+                pass
+        alert = getattr(self, "_cadran_guard_alert", None)
+        update = getattr(self, "_cadran_guard_update", None)
+        if isinstance(alert, dict) and alert and callable(update):
+            try:
+                update(alert)
+            except Exception:
+                pass
+
+    def _poll_guard_focus_request(self):
+        if getattr(self, "_closed", False):
+            return
+        try:
+            if notify.consume_focus_request(config.GUARD_FOCUS_PATH):
+                self.focus_guard_card()
+        except Exception:
+            pass
+        finally:
+            if not getattr(self, "_closed", False):
+                try:
+                    self.after(300, self._poll_guard_focus_request)
+                except Exception:
+                    pass
+
     def quit_app(self):
         """Explicit Quit button / tray menu: really stop the app."""
         self._force_quit = True
@@ -14861,6 +14907,12 @@ def main(argv=None):
             config.emit("[!] " + str(exc))
             return 1
         config.emit(i18n.t("update.ready", version=manifest["version"]))
+        return 0
+    if "--focus-guard" in argv or any(
+        str(item).lower().startswith(notify.FOCUS_SCHEME + ":")
+        for item in argv
+    ):
+        notify.write_focus_request(config.GUARD_FOCUS_PATH)
         return 0
 
     # A manually extracted Windows exe or a second macOS copy is removed

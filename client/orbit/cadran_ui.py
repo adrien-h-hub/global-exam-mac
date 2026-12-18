@@ -11,7 +11,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import cadran, config, guard, history, i18n, planner, progress, support
+from . import backup, cadran, config, guard, history, i18n, live_check, planner, progress, support
 
 
 class CadranMixin:
@@ -248,10 +248,11 @@ class CadranMixin:
         self._cadran_toast_token = 0
         self._cadran_guard_update(getattr(self, "_cadran_guard_alert", None))
         try:
-            self.bind("<Left>", lambda _e: self._cadran_cycle_tab(-1))
-            self.bind("<Right>", lambda _e: self._cadran_cycle_tab(1))
+            self.bind("<Left>", lambda event: self._cadran_arrow_key(-1, event))
+            self.bind("<Right>", lambda event: self._cadran_arrow_key(1, event))
         except Exception:
             pass
+        self._cadran_bind_shortcuts()
 
         self._cadran_tab = None
         target = start_tab or getattr(self, "_cadran_last_tab_requested", None) or "activity"
@@ -427,13 +428,17 @@ class CadranMixin:
         }
         if target_id == "theme":
             key = "cadran.theme.light" if not getattr(self, "_cadran_light", False) else "cadran.theme.dark"
+            tip = self._tr(key)
         else:
             key = labels.get(target_id, "cadran.tab.activity")
+            tip = self._tr(key)
+            if target_id in cadran.TAB_IDS:
+                tip += f"  Ctrl+{cadran.TAB_IDS.index(target_id) + 1}"
         geometry = getattr(self, "_cadran_rail_geo", {}) or {}
         y, height = geometry.get(target_id, (40, 60))
         center = y + height / 2.0
         try:
-            tooltip.configure(text=self._tr(key))
+            tooltip.configure(text=tip)
             tooltip.place(x=6, y=int(center), anchor="w")
             tooltip.lift()
         except Exception:
@@ -470,6 +475,50 @@ class CadranMixin:
         new_index = index + int(step)
         if 0 <= new_index < len(ids):
             self._cadran_show_tab(ids[new_index])
+
+    def _cadran_text_focus(self, event=None):
+        widget = getattr(event, "widget", None) if event is not None else None
+        if widget is None:
+            try:
+                widget = self.focus_get()
+            except Exception:
+                widget = None
+        if widget is None:
+            return False
+        try:
+            name = str(widget.winfo_class())
+        except Exception:
+            name = widget.__class__.__name__
+        return name in (
+            "Entry",
+            "TEntry",
+            "Text",
+            "Spinbox",
+            "TSpinbox",
+            "TCombobox",
+            "CTkEntry",
+            "CTkTextbox",
+        )
+
+    def _cadran_arrow_key(self, step, event=None):
+        if self._cadran_text_focus(event):
+            return None
+        self._cadran_cycle_tab(step)
+        return "break"
+
+    def _cadran_bind_shortcuts(self):
+        for index, tab_id in enumerate(cadran.TAB_IDS, start=1):
+            for sequence in (
+                f"<Control-Key-{index}>",
+                f"<Command-Key-{index}>",
+            ):
+                try:
+                    self.bind(
+                        sequence,
+                        lambda _event, target=tab_id: self._cadran_show_tab(target) or "break",
+                    )
+                except Exception:
+                    pass
 
     def _cadran_show_tab(self, name, animate=True, from_down=False, force=False):
         screens = getattr(self, "_cadran_screens", {}) or {}
@@ -1173,6 +1222,7 @@ class CadranMixin:
                 base_bg=pal["bg"],
                 layout="card",
                 motion=motion,
+                a11y_name=caption,
             )
             button.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 4, 0 if index == 6 else 4))
             self._cadran_plan_days.append(button)
@@ -1206,6 +1256,7 @@ class CadranMixin:
                 font=self._cadran_canvas_font("body", 10, "bold"),
                 base_bg=pal["bg"],
                 motion=motion,
+                a11y_name=f"{hour:02d}:00",
             )
             button.grid(row=row, column=column, sticky="ew", padx=3, pady=3)
             self._cadran_hour_buttons[hour] = button
@@ -1410,6 +1461,8 @@ class CadranMixin:
             knob_on=cadran.ACCENT_ON_YELLOW,
             knob_off=pal["muted"],
             motion=motion,
+            a11y_name=self._tr("cadran.planner.auto"),
+            focus_color=pal["accent"],
         )
         self._cadran_plan_enabled.pack(side="left", padx=(10, 0))
         self._cadran_plan_deadline_foot = c.CTkLabel(
@@ -2029,7 +2082,7 @@ class CadranMixin:
         account = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
         account.pack(fill="x", pady=(12, 0))
         account_inner = c.CTkFrame(account, fg_color=pal["surface"], corner_radius=0)
-        account_inner.pack(fill="x", padx=18, pady=14)
+        account_inner.pack(fill="x", padx=18, pady=10)
         c.CTkLabel(
             account_inner,
             text=self._tr("cadran.settings.account"),
@@ -2048,7 +2101,8 @@ class CadranMixin:
             placeholder_text_color=pal["faint"],
             font=self._cadran_font("body", 11),
         )
-        self._cadran_email_entry.pack(fill="x", pady=(8, 6))
+        self._cadran_email_entry.pack(fill="x", pady=(6, 4))
+        self._cadran_describe(self._cadran_email_entry, "globalexam.email")
         if getattr(self, "_globalexam_email", ""):
             try:
                 self._cadran_email_entry.insert(0, self._globalexam_email)
@@ -2064,7 +2118,7 @@ class CadranMixin:
         )
 
         password_row = c.CTkFrame(account_inner, fg_color=pal["field"], corner_radius=10)
-        password_row.pack(fill="x", pady=(0, 6))
+        password_row.pack(fill="x", pady=(0, 4))
         self._cadran_password_entry = c.CTkEntry(
             password_row,
             height=44,
@@ -2078,6 +2132,7 @@ class CadranMixin:
             show="" if getattr(self, "_globalexam_show_password", False) else "*",
         )
         self._cadran_password_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self._cadran_describe(self._cadran_password_entry, "globalexam.password")
         if getattr(self, "_globalexam_password", ""):
             try:
                 self._cadran_password_entry.insert(0, self._globalexam_password)
@@ -2135,6 +2190,8 @@ class CadranMixin:
             knob_on=cadran.ACCENT_ON_YELLOW,
             knob_off=pal["muted"],
             motion=motion,
+            a11y_name=self._tr("cadran.settings.remember"),
+            focus_color=pal["accent"],
         )
         self._cadran_remember_switch.pack(side="left")
         c.CTkLabel(
@@ -2162,10 +2219,71 @@ class CadranMixin:
         )
         self._cadran_account_status.pack(anchor="w", pady=(4, 0))
 
+        live_row = c.CTkFrame(account_inner, fg_color=pal["surface"], corner_radius=0)
+        live_row.pack(fill="x", pady=(6, 0))
+        self._cadran_live_test_btn = cw.CadranButton(
+            live_row,
+            self._tr("cadran.live_test.button"),
+            lambda: self._cadran_live_test(),
+            width=214,
+            height=36,
+            bg=pal["field"],
+            fg=pal["accent"],
+            hover_bg=pal["surface_2"],
+            radius=8,
+            font=self._cadran_canvas_font("body", 9, "bold"),
+            base_bg=pal["surface"],
+            motion=motion,
+            a11y_name=self._tr("cadran.live_test.button"),
+        )
+        self._cadran_live_test_btn.pack(side="left")
+        live_info = c.CTkFrame(live_row, fg_color=pal["surface"], corner_radius=0)
+        live_info.pack(side="left", fill="x", expand=True, padx=(12, 0))
+        live_line = c.CTkFrame(live_info, fg_color=pal["surface"], corner_radius=0)
+        live_line.pack(fill="x")
+        self._cadran_live_test_stage = c.CTkLabel(
+            live_line,
+            text=self._tr("cadran.live_test.stage", stage="—"),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 8, "bold"),
+            anchor="w",
+        )
+        self._cadran_live_test_stage.pack(side="left")
+        self._cadran_live_test_last = c.CTkLabel(
+            live_line,
+            text=self._tr(
+                "cadran.live_test.last", time=self._tr("cadran.live_test.never")
+            ),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 8),
+            anchor="w",
+        )
+        self._cadran_live_test_last.pack(side="left", padx=(12, 0))
+        self._cadran_live_test_result = c.CTkLabel(
+            live_info,
+            text=self._tr("cadran.live_test.idle"),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 8),
+            anchor="w",
+            justify="left",
+            wraplength=420,
+        )
+        self._cadran_live_test_result.pack(anchor="w", pady=(2, 0))
+        render_live = getattr(self, "_cadran_live_test_render", None)
+        if callable(render_live):
+            try:
+                previous_live = live_check.load_last_result()
+            except Exception:
+                previous_live = None
+            try:
+                render_live(previous_live)
+            except Exception:
+                pass
+
         app_panel = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
-        app_panel.pack(fill="x", pady=(12, 0))
+        app_panel.pack(fill="x", pady=(8, 0))
         app_inner = c.CTkFrame(app_panel, fg_color=pal["surface"], corner_radius=0)
-        app_inner.pack(fill="x", padx=18, pady=12)
+        app_inner.pack(fill="x", padx=18, pady=8)
         c.CTkLabel(
             app_inner,
             text=self._tr("cadran.settings.app"),
@@ -2203,14 +2321,16 @@ class CadranMixin:
                 knob_on=cadran.ACCENT_ON_YELLOW,
                 knob_off=pal["muted"],
                 motion=motion,
+                a11y_name=self._tr(label_key),
+                focus_color=pal["accent"],
             )
             switch.pack(side="right", padx=12, pady=10)
             self._cadran_switches[key] = switch
 
         language_panel = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
-        language_panel.pack(fill="x", pady=(12, 0))
+        language_panel.pack(fill="x", pady=(8, 0))
         language_inner = c.CTkFrame(language_panel, fg_color=pal["surface"], corner_radius=0)
-        language_inner.pack(fill="x", padx=18, pady=12)
+        language_inner.pack(fill="x", padx=18, pady=8)
         c.CTkLabel(
             language_inner,
             text=self._tr("settings.language"),
@@ -2241,11 +2361,54 @@ class CadranMixin:
             button.pack(side="left", padx=(0, 8))
             self._cadran_lang_buttons[code] = button
 
+        backup_panel = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
+        backup_panel.pack(fill="x", pady=(8, 0))
+        backup_inner = c.CTkFrame(backup_panel, fg_color=pal["surface"], corner_radius=0)
+        backup_inner.pack(fill="x", padx=18, pady=8)
+        backup_text = c.CTkFrame(backup_inner, fg_color=pal["surface"], corner_radius=0)
+        backup_text.pack(side="left", fill="x", expand=True)
+        c.CTkLabel(
+            backup_text,
+            text=self._tr("cadran.settings.backup"),
+            text_color=pal["muted"],
+            font=self._cadran_font("mono", 8, "bold"),
+            anchor="w",
+        ).pack(anchor="w")
+        c.CTkLabel(
+            backup_text,
+            text=self._tr("cadran.settings.backup_hint"),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 8),
+            anchor="w",
+            justify="left",
+            wraplength=430,
+        ).pack(anchor="w", pady=(2, 0))
+        backup_buttons = c.CTkFrame(backup_inner, fg_color=pal["surface"], corner_radius=0)
+        backup_buttons.pack(side="right")
+        self._cadran_backup_export_btn = self._cadran_button(
+            backup_buttons,
+            self._tr("cadran.backup.export"),
+            lambda: self._cadran_backup_export(),
+            width=126,
+            height=34,
+            size=9,
+        )
+        self._cadran_backup_export_btn.pack(side="left", padx=(0, 8))
+        self._cadran_backup_restore_btn = self._cadran_button(
+            backup_buttons,
+            self._tr("cadran.backup.restore"),
+            lambda: self._cadran_backup_restore(),
+            width=126,
+            height=34,
+            size=9,
+        )
+        self._cadran_backup_restore_btn.pack(side="left")
+
         footer = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
         try:
-            footer.pack(fill="x", pady=(14, 0), side="bottom", before=account)
+            footer.pack(fill="x", pady=(8, 0), side="bottom", before=account)
         except Exception:
-            footer.pack(fill="x", pady=(14, 0), side="bottom")
+            footer.pack(fill="x", pady=(8, 0), side="bottom")
         c.CTkLabel(
             footer,
             text=self._tr("cadran.settings.version", version=getattr(self, "version", config.CURRENT_VERSION)),
@@ -2281,6 +2444,156 @@ class CadranMixin:
         self._cadran_refresh_account_state()
         self._cadran_screens["settings"] = frame
 
+    def _cadran_describe(self, widget, key):
+        ui_module = getattr(self, "_cadran_ui", None)
+        if ui_module is None:
+            return
+        try:
+            label = self._tr(key)
+            ui_module.describe_widget(widget, label, label)
+        except Exception:
+            pass
+
+    def _cadran_backup_error_text(self, exc):
+        if isinstance(exc, backup.BackupError):
+            text = self._tr(exc.key)
+            if exc.detail:
+                text += f" ({exc.detail})"
+            return text
+        return str(exc) or exc.__class__.__name__
+
+    def _cadran_backup_show_error(self, key, exc):
+        text = self._tr(key, detail=self._cadran_backup_error_text(exc))
+        try:
+            from tkinter import messagebox
+
+            messagebox.showerror(
+                self._tr("cadran.settings.backup"), text, parent=self
+            )
+        except Exception:
+            pass
+        try:
+            self._cadran_toast(text)
+        except Exception:
+            pass
+
+    def _cadran_backup_export(self):
+        try:
+            from tkinter import filedialog
+
+            path = filedialog.asksaveasfilename(
+                parent=self,
+                title=self._tr("cadran.backup.export"),
+                defaultextension=".json",
+                initialfile=(
+                    "orbitautopilot-backup-"
+                    + datetime.now().strftime("%Y-%m-%d")
+                    + ".json"
+                ),
+                filetypes=[("JSON", "*.json"), ("All files", "*.*")],
+            )
+        except Exception as exc:
+            self._cadran_backup_show_error("cadran.backup.failed", exc)
+            return False
+        if not path:
+            return False
+        try:
+            backup.export_backup(
+                path,
+                settings_path=config.SETTINGS_PATH,
+                planner_path=config.PLANNER_STATE_PATH,
+                history_path=config.HISTORY_PATH,
+                version=getattr(self, "version", config.CURRENT_VERSION),
+            )
+        except Exception as exc:
+            self._cadran_backup_show_error("cadran.backup.failed", exc)
+            return False
+        text = self._tr("cadran.backup.exported")
+        try:
+            self._cadran_toast(text)
+        except Exception:
+            pass
+        return True
+
+    def _cadran_backup_restore(self):
+        try:
+            from tkinter import filedialog, messagebox
+
+            path = filedialog.askopenfilename(
+                parent=self,
+                title=self._tr("cadran.backup.restore"),
+                filetypes=[("JSON", "*.json"), ("All files", "*.*")],
+            )
+        except Exception as exc:
+            self._cadran_backup_show_error("cadran.backup.restore_failed", exc)
+            return False
+        if not path:
+            return False
+        try:
+            payload = backup.load_backup(path)
+            info = backup.preview(payload)
+        except Exception as exc:
+            self._cadran_backup_show_error("cadran.backup.restore_failed", exc)
+            return False
+        body = self._tr(
+            "cadran.backup.confirm_body",
+            date=(info["created_at"] or "?")[:10],
+            version=info["app_version"] or "?",
+            history=info["history"],
+            sessions=info["planner_sessions"],
+            slots=info["weekly_slots"],
+        )
+        try:
+            confirmed = messagebox.askyesno(
+                self._tr("cadran.backup.confirm_title"), body, parent=self
+            )
+        except Exception:
+            confirmed = False
+        if not confirmed:
+            return False
+        try:
+            restored = backup.restore_backup(
+                payload,
+                settings_path=config.SETTINGS_PATH,
+                planner_path=config.PLANNER_STATE_PATH,
+                history_path=config.HISTORY_PATH,
+            )
+        except Exception as exc:
+            self._cadran_backup_show_error("cadran.backup.restore_failed", exc)
+            return False
+        self._cadran_apply_restored_backup(restored)
+        text = self._tr("cadran.backup.restored")
+        try:
+            self._cadran_toast(text)
+        except Exception:
+            pass
+        return True
+
+    def _cadran_apply_restored_backup(self, restored):
+        self.settings = dict(restored["settings"])
+        self._planner_state = restored["planner"]
+        appearance = str(self.settings.get("appearance") or "").lower()
+        if appearance in ("light", "dark"):
+            self._cadran_light = appearance == "light"
+        language = str(self.settings.get("language") or "auto").lower()
+        try:
+            i18n.set_language(i18n.resolve_language(language))
+        except Exception:
+            pass
+        rebuild = getattr(self, "_cadran_rebuild", None)
+        if callable(rebuild) and hasattr(self, "_cadran_ctk"):
+            try:
+                rebuild(tab="settings")
+                return
+            except Exception:
+                pass
+        refresher = getattr(self, "_refresh_planner_ui", None)
+        if callable(refresher):
+            try:
+                refresher(self._planner_state)
+            except Exception:
+                pass
+
     def _cadran_refresh_account_state(self):
         pal = getattr(self, "_cadran_pal", cadran.palette("dark"))
         saved = bool(getattr(self, "_globalexam_password_saved", False))
@@ -2293,6 +2606,137 @@ class CadranMixin:
                 ),
                 text_color=pal["accent"] if saved else pal["muted"],
             )
+        except Exception:
+            pass
+
+    def _cadran_live_test_render(self, result, checked_at=None):
+        pal = getattr(self, "_cadran_pal", cadran.palette("dark"))
+        data = result if isinstance(result, dict) else {}
+        if not data:
+            stage_text = self._tr("cadran.live_test.stage", stage="—")
+            result_text = self._tr("cadran.live_test.idle")
+            color = pal["muted"]
+        else:
+            stage = str(data.get("stage") or "launch")
+            key = "live_check.stage." + stage
+            label = self._tr(key)
+            if label == key:
+                label = stage
+            stage_text = self._tr("cadran.live_test.stage", stage=label)
+            if data.get("ok"):
+                result_text = self._tr("cadran.live_test.result.ok")
+                color = pal["accent"]
+            elif stage == "account":
+                result_text = self._tr("live_check.no_account")
+                color = pal["muted"]
+            else:
+                detail = str(data.get("detail") or self._tr("cadran.live_test.unknown"))
+                result_text = self._tr(
+                    "cadran.live_test.result.failed", detail=detail
+                )
+                color = pal["danger"]
+        stamp = checked_at or data.get("checked_at")
+        if stamp:
+            self._cadran_live_test_checked_at = str(stamp)
+        last = getattr(self, "_cadran_live_test_checked_at", None)
+        if last:
+            try:
+                moment = datetime.fromisoformat(str(last).replace("Z", "+00:00"))
+                time_text = moment.astimezone().strftime("%Y-%m-%d %H:%M")
+            except Exception:
+                time_text = str(last)
+            last_text = self._tr("cadran.live_test.last", time=time_text)
+        else:
+            last_text = self._tr(
+                "cadran.live_test.last", time=self._tr("cadran.live_test.never")
+            )
+        for attr, text, text_color in (
+            ("_cadran_live_test_stage", stage_text, pal["muted"]),
+            ("_cadran_live_test_last", last_text, pal["muted"]),
+            ("_cadran_live_test_result", result_text, color),
+        ):
+            widget = getattr(self, attr, None)
+            if widget is None:
+                continue
+            try:
+                widget.configure(text=text, text_color=text_color)
+            except Exception:
+                pass
+        return result_text
+
+    def _cadran_live_test(self):
+        if getattr(self, "_cadran_live_testing", False):
+            return False
+        self._cadran_live_testing = True
+        pal = getattr(self, "_cadran_pal", cadran.palette("dark"))
+        button = getattr(self, "_cadran_live_test_btn", None)
+        try:
+            if button is not None:
+                button.set_enabled(False)
+                button.set_text(self._tr("cadran.live_test.running"))
+            stage = getattr(self, "_cadran_live_test_stage", None)
+            if stage is not None:
+                stage.configure(
+                    text=self._tr(
+                        "cadran.live_test.stage",
+                        stage=self._tr("cadran.live_test.stage.running"),
+                    ),
+                    text_color=pal["muted"],
+                )
+            result_lbl = getattr(self, "_cadran_live_test_result", None)
+            if result_lbl is not None:
+                result_lbl.configure(
+                    text=self._tr("cadran.live_test.running"),
+                    text_color=pal["muted"],
+                )
+        except Exception:
+            pass
+
+        def worker():
+            try:
+                outcome = live_check.check_saved_account()
+            except Exception as exc:
+                outcome = {
+                    "ok": False,
+                    "stage": "launch",
+                    "detail": live_check._first_line(exc),
+                    "answered": False,
+                }
+            payload = dict(outcome or {})
+            payload.pop("log", None)
+            payload["checked_at"] = None
+            if payload.get("stage") != "account":
+                try:
+                    saved = live_check.save_last_result(outcome)
+                    payload["checked_at"] = saved.get("checked_at")
+                except Exception:
+                    pass
+            scheduler = getattr(self, "_cadran_schedule", None)
+            if callable(scheduler):
+                scheduler(self, self._cadran_live_test_done, payload)
+            else:
+                try:
+                    self.after(0, lambda: self._cadran_live_test_done(payload))
+                except Exception:
+                    self._cadran_live_test_done(payload)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def _cadran_live_test_done(self, result):
+        self._cadran_live_testing = False
+        if getattr(self, "_closed", False):
+            return
+        button = getattr(self, "_cadran_live_test_btn", None)
+        try:
+            if button is not None:
+                button.set_enabled(True)
+                button.set_text(self._tr("cadran.live_test.button"))
+        except Exception:
+            pass
+        text = self._cadran_live_test_render(result)
+        try:
+            self._cadran_toast(text)
         except Exception:
             pass
 
