@@ -48,6 +48,9 @@ from .orbit import config
 from .orbit import (
     analyzer,
     auth,
+    cadran,
+    cadran_ui,
+    cadran_widgets,
     health,
     history,
     i18n,
@@ -148,6 +151,13 @@ WINDOW_HEIGHT = design_b.WINDOW_HEIGHT
 # badge/text palettes are re-synced by the dashboard's low-frequency watcher.
 ctk.set_appearance_mode("system")
 ctk.set_default_color_theme("blue")
+
+# Cadran animated canvas widgets (exposed for tests that swap the toolkit).
+CadranButton = cadran_widgets.CadranButton
+CadranBar = cadran_widgets.CadranBar
+CadranSwitch = cadran_widgets.CadranSwitch
+CadranArch = cadran_widgets.CadranArch
+CadranPlot = cadran_widgets.CadranPlot
 
 
 def _font(role, size, weight="normal"):
@@ -2269,7 +2279,7 @@ class AccountRequestWindow(ctk.CTkToplevel):
             pass
 
 
-class GlobalExamDashboard(ctk.CTk):
+class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
     def __init__(self, authorized_email, supabase_client, username, db_connected=False, version=CURRENT_VERSION, license_key="", license_data=None):
         super().__init__()
         _prepare_ctk_trackers(self)
@@ -2465,9 +2475,30 @@ class GlobalExamDashboard(ctk.CTk):
         self._live_progress_state = progress.STATE_IDLE
         self._scale_dpi = None
         self._scale_job = None
+        if not hasattr(self, "_use_cadran"):
+            self._use_cadran = True
+        if not hasattr(self, "_cadran_light"):
+            self._cadran_light = str(self.settings.get("appearance", "system")).lower() == "light"
+        if not hasattr(self, "_cadran_plan_day"):
+            self._cadran_plan_day = datetime.now().weekday()
+        if not hasattr(self, "_cadran_remember"):
+            self._cadran_remember = True
+        if not hasattr(self, "_cadran_minimize_to_tray"):
+            self._cadran_minimize_to_tray = True
+        if not hasattr(self, "_cadran_auto_update"):
+            self._cadran_auto_update = True
+        if not hasattr(self, "_cadran_tab"):
+            self._cadran_tab = "activity"
 
         apply_scaling(tk, self)
         self._build_ui()
+        if getattr(self, "_use_cadran", False):
+            self._cadran_ctk = ctk
+            self._cadran_widgets = cadran_widgets
+            self._cadran_make_font = _font
+            self._cadran_schedule = schedule_ui
+            self._cadran_ui = ui
+            self._cadran_mount()
         if getattr(self, "_multi_startup_reset", False):
             self.append_log(self._tr("multi.reset_on_start_log"))
             self._multi_startup_reset = False
@@ -10849,6 +10880,8 @@ class GlobalExamDashboard(ctk.CTk):
     def _run_startup_update_check(self):
         if getattr(self, "_closed", False):
             return
+        if getattr(self, "_cadran_auto_update", True) is False:
+            return
         try:
             self.check_for_updates(silent=True)
         except Exception:
@@ -14211,6 +14244,7 @@ class GlobalExamDashboard(ctk.CTk):
             and not getattr(self, "_licence_invalid", False)
             and getattr(self, "exit_code", keepalive.EXIT_OK) == keepalive.EXIT_OK
             and getattr(self, "_tray_ready", False)
+            and getattr(self, "_cadran_minimize_to_tray", True)
             and not getattr(self, "_update_restart_pending", False)
         ):
             self.hide_to_tray()

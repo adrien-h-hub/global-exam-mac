@@ -1,0 +1,2395 @@
+"""Cadran dashboard mixin.
+
+The mixin builds the visible Cadran interface on top of the existing dashboard
+logic.  The older Design B widgets stay alive but hidden, so every existing
+feature (hidden browser automation, planner state machine, history store,
+support tickets, tray, updates, licence checks and language switch) keeps its
+tested code path while the user sees the owner-approved Cadran screens.
+"""
+
+import threading
+import time
+from datetime import datetime
+
+from . import cadran, config, history, i18n, planner, progress, support
+
+
+class CadranMixin:
+    # -- small helpers ---------------------------------------------------
+    def _cadran_motion(self):
+        return not bool(getattr(self, "settings", {}).get("reduce_motion"))
+
+    def _cadran_font(self, role, size, weight="normal"):
+        maker = getattr(self, "_cadran_make_font", None)
+        if callable(maker):
+            return maker(role, size, weight)
+        family = self._cadran_ui_family(role) if hasattr(self, "_cadran_ui_family") else "Helvetica"
+        return (family, int(size), weight)
+
+    def _cadran_canvas_font(self, role, size, weight="normal"):
+        from . import ui
+
+        return (ui.font_family(role), int(size), weight)
+
+    def _cadran_label(self, parent, text, role="text", size=10, weight="normal", **kwargs):
+        c = self._cadran_ctk
+        pal = self._cadran_pal
+        options = {
+            "text": text,
+            "text_color": pal.get(role, pal["text"]),
+            "font": self._cadran_font("body", size, weight),
+        }
+        options.update(kwargs)
+        return c.CTkLabel(parent, **options)
+
+    def _cadran_caption(self, parent, text, **kwargs):
+        return self._cadran_label(parent, text, "muted", 8, "bold", **kwargs)
+
+    def _cadran_panel(self, parent, **kwargs):
+        c = self._cadran_ctk
+        pal = self._cadran_pal
+        options = {"fg_color": pal["surface"], "corner_radius": cadran.CARD_RADIUS}
+        options.update(kwargs)
+        return c.CTkFrame(parent, **options)
+
+    def _cadran_button(self, parent, text, command=None, *, primary=False, width=150, height=42, radius=cadran.BUTTON_RADIUS, size=11, font_role="body", **kwargs):
+        pal = self._cadran_pal
+        cw = self._cadran_widgets
+        options = {
+            "text": text,
+            "command": command,
+            "width": width,
+            "height": height,
+            "radius": radius,
+            "base_bg": pal.get("bg", pal["bg"]),
+            "font": self._cadran_canvas_font(font_role, size, "bold"),
+            "motion": getattr(self, "_cadran_motion_on", True),
+        }
+        if primary:
+            options.update(
+                {
+                    "bg": cadran.ACCENT_YELLOW,
+                    "fg": cadran.ACCENT_ON_YELLOW,
+                    "hover_bg": pal["accent_hover"],
+                }
+            )
+        else:
+            options.update(
+                {
+                    "bg": pal["surface"],
+                    "fg": pal["text"],
+                    "hover_bg": pal["surface_2"],
+                    "border_color": pal.get("border"),
+                }
+            )
+        options.update(kwargs)
+        return cw.CadranButton(parent, **options)
+
+    # -- mount / rebuild -------------------------------------------------
+    def _cadran_mount(self, start_tab=None):
+        c = self._cadran_ctk
+        cw = self._cadran_widgets
+        self._cadran_gen = int(getattr(self, "_cadran_gen", 0)) + 1
+        gen = self._cadran_gen
+        self._cadran_busy = False
+        self._cadran_pal = cadran.palette("light" if getattr(self, "_cadran_light", False) else "dark")
+        pal = self._cadran_pal
+        self._cadran_motion_on = self._cadran_motion()
+        if not hasattr(self, "_cadran_minimize_to_tray"):
+            self._cadran_minimize_to_tray = True
+        if not hasattr(self, "_cadran_auto_update"):
+            self._cadran_auto_update = True
+        if not hasattr(self, "_cadran_remember"):
+            self._cadran_remember = True
+        if not hasattr(self, "_cadran_last_action"):
+            self._cadran_last_action = ""
+        if not hasattr(self, "_cadran_tab"):
+            self._cadran_tab = None
+        if not hasattr(self, "_cadran_plan_day"):
+            self._cadran_plan_day = datetime.now().weekday()
+
+        if not getattr(self, "_cadran_log_wrapped", False):
+            original_append = self.append_log
+
+            def cadran_append(message, _original=original_append):
+                _original(message)
+                text = str(message or "").strip()
+                if text:
+                    lines = [line.strip() for line in text.splitlines() if line.strip()]
+                    if lines:
+                        self._cadran_last_action = lines[-1][:160]
+
+            self.append_log = cadran_append
+            self._cadran_log_wrapped = True
+
+        try:
+            self.configure(fg_color=pal["bg"])
+        except Exception:
+            pass
+        for widget in (
+            getattr(self, "rail_frame", None),
+            getattr(self, "main_frame", None),
+        ):
+            if widget is not None:
+                try:
+                    widget.pack_forget()
+                except Exception:
+                    pass
+        for attr in ("_cadran_rail", "_cadran_host"):
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                try:
+                    widget.destroy()
+                except Exception:
+                    pass
+        self._cadran_rail = c.CTkFrame(
+            self,
+            fg_color=pal["rail"],
+            corner_radius=0,
+            width=cadran.RAIL_WIDTH,
+        )
+        self._cadran_rail.pack(side="left", fill="y")
+        try:
+            self._cadran_rail.pack_propagate(False)
+        except Exception:
+            pass
+        self._cadran_host = c.CTkFrame(self, fg_color=pal["bg"], corner_radius=0)
+        self._cadran_host.pack(side="left", fill="both", expand=True)
+        try:
+            self._cadran_rail.bind("<Configure>", self._cadran_rail_configured)
+        except Exception:
+            pass
+
+        motion = self._cadran_motion_on
+        self._cadran_rail_buttons = {}
+        self._cadran_rail_geo = {}
+        for tab in cadran.TABS:
+            tab_id = tab["id"]
+            if tab_id == "activity":
+                text = "GE"
+                label = self._tr("cadran.tab.activity")
+                font = self._cadran_canvas_font("body", 11, "bold")
+            else:
+                text = tab["icon"]
+                label = self._tr(tab["label_key"])
+                font = self._cadran_canvas_font("body", 17, "bold")
+
+            def hover(active, value=tab_id):
+                self._cadran_rail_hover(value, active)
+
+            button = cw.CadranButton(
+                self._cadran_rail,
+                text,
+                command=lambda value=tab_id: self._cadran_show_tab(value),
+                width=cadran.RAIL_BUTTON_WIDTH,
+                height=120,
+                bg=pal["rail"],
+                fg=pal["accent"] if tab_id == "activity" else pal["muted"],
+                hover_bg=pal["surface_2"],
+                radius=12,
+                font=font,
+                base_bg=pal["rail"],
+                motion=motion,
+                on_hover=hover,
+                a11y_name=label,
+            )
+            self._cadran_rail_buttons[tab_id] = button
+            try:
+                ui_module = getattr(self, "_cadran_ui", None)
+                if ui_module is not None:
+                    ui_module.describe_widget(button, label, label)
+            except Exception:
+                pass
+
+        theme_label = self._tr("cadran.theme.light" if not self._cadran_light else "cadran.theme.dark")
+        self._cadran_theme_btn = cw.CadranButton(
+            self._cadran_rail,
+            "☀" if not getattr(self, "_cadran_light", False) else "☾",
+            command=self._cadran_toggle_theme,
+            width=cadran.RAIL_BUTTON_WIDTH,
+            height=cadran.RAIL_THEME_HEIGHT,
+            bg=pal["rail"],
+            fg=pal["muted"],
+            hover_bg=pal["surface_2"],
+            radius=10,
+            font=self._cadran_canvas_font("body", 13, "bold"),
+            base_bg=pal["rail"],
+            motion=motion,
+            on_hover=lambda active: self._cadran_rail_hover("theme", active),
+            a11y_name=theme_label,
+        )
+
+        self._cadran_screens = {}
+        self._cadran_build_activity()
+        self._cadran_build_planner()
+        self._cadran_build_history()
+        self._cadran_build_settings()
+        self._cadran_build_support()
+
+        self._cadran_tooltip = c.CTkLabel(
+            self._cadran_host,
+            text="",
+            text_color=pal["text"],
+            fg_color=pal["tooltip_bg"],
+            corner_radius=7,
+            height=26,
+            font=self._cadran_font("body", 9),
+        )
+        self._cadran_toast_label = c.CTkLabel(
+            self._cadran_host,
+            text="",
+            text_color=cadran.ACCENT_ON_YELLOW,
+            fg_color=cadran.ACCENT_YELLOW,
+            corner_radius=10,
+            height=38,
+            padx=16,
+            font=self._cadran_font("body", 10, "bold"),
+        )
+        self._cadran_toast_token = 0
+        try:
+            self.bind("<Left>", lambda _e: self._cadran_cycle_tab(-1))
+            self.bind("<Right>", lambda _e: self._cadran_cycle_tab(1))
+        except Exception:
+            pass
+
+        self._cadran_tab = None
+        target = start_tab or getattr(self, "_cadran_last_tab_requested", None) or "activity"
+        self._cadran_show_tab(target, animate=False, force=True)
+        total_height = self._cadran_total_height()
+        self._cadran_rail_heights = None
+        self._cadran_layout_rail(animate=False, total_height=total_height)
+        try:
+            self.after(60, lambda g=gen: self._cadran_after_mount_rail(g))
+            self._cadran_tick_job = self.after(120, lambda g=gen: self._cadran_tick(g))
+        except Exception:
+            self._cadran_tick_job = None
+        return gen
+
+    def _cadran_total_height(self):
+        try:
+            height = int(self._cadran_rail.winfo_height())
+            if height > 120:
+                return height
+        except Exception:
+            pass
+        try:
+            return int(getattr(self, "_full_size", (1120, 760))[1])
+        except Exception:
+            return 760
+
+    def _cadran_rebuild(self, tab=None):
+        target = tab or getattr(self, "_cadran_tab", None) or "activity"
+        self._cadran_last_tab_requested = target
+        try:
+            self._cadran_mount(start_tab=target)
+        finally:
+            self._cadran_last_tab_requested = None
+
+    def _cadran_after_mount_rail(self, gen):
+        if gen != getattr(self, "_cadran_gen", 0) or getattr(self, "_closed", False):
+            return
+        self._cadran_layout_rail(animate=True)
+
+    def _cadran_toggle_theme(self):
+        self._cadran_light = not bool(getattr(self, "_cadran_light", False))
+        try:
+            self.settings["appearance"] = "light" if self._cadran_light else "dark"
+            self._save_settings_now()
+        except Exception:
+            pass
+        target = getattr(self, "_cadran_tab", None) or "activity"
+        self._cadran_rebuild(tab=target)
+        if self._cadran_light:
+            self._cadran_toast(self._tr("cadran.theme.toast"))
+
+    def _cadran_set_language(self, language):
+        current = i18n.get_language()
+        if str(language).lower() == current:
+            return
+        target = getattr(self, "_cadran_tab", None) or "activity"
+        self.set_language_choice("en" if str(language).lower() == "en" else "fr")
+        self._cadran_rebuild(tab=target)
+
+    # -- rail layout, tooltip and transitions ----------------------------
+    def _cadran_rail_configured(self, _event=None):
+        gen = getattr(self, "_cadran_gen", 0)
+        job = getattr(self, "_cadran_rail_job", None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        try:
+            self._cadran_rail_job = self.after(
+                60, lambda: self._cadran_rail_layout_after(gen)
+            )
+        except Exception:
+            self._cadran_rail_job = None
+
+    def _cadran_rail_layout_after(self, gen):
+        self._cadran_rail_job = None
+        if gen != getattr(self, "_cadran_gen", 0) or getattr(self, "_closed", False):
+            return
+        self._cadran_layout_rail(animate=True)
+
+    def _cadran_layout_rail(self, animate=False, total_height=None):
+        if not hasattr(self, "_cadran_rail_buttons"):
+            return
+        total = int(total_height or self._cadran_total_height())
+        heights = cadran.rail_heights(total, len(cadran.RAIL_NAV_IDS))
+        top = cadran.RAIL_PADDING
+        logo_h = cadran.RAIL_LOGO_HEIGHT
+        gap = cadran.RAIL_GAP
+        ys = {}
+        y = top + logo_h + gap
+        for tab_id, height in zip(cadran.RAIL_NAV_IDS, heights):
+            ys[tab_id] = (y, height)
+            y += height + gap
+        ys["activity"] = (top, logo_h)
+        theme_y = max(top + logo_h + gap, total - cadran.RAIL_PADDING - cadran.RAIL_THEME_HEIGHT)
+        ys["theme"] = (theme_y, cadran.RAIL_THEME_HEIGHT)
+        current = getattr(self, "_cadran_rail_heights", None)
+        if not animate or not self._cadran_motion_on or not current:
+            self._cadran_rail_heights = {key: value[1] for key, value in ys.items()}
+            self._cadran_rail_geo = dict(ys)
+            self._cadran_place_rail(ys, self._cadran_rail_heights)
+            return
+        start_heights = dict(current)
+        start_ys = dict(getattr(self, "_cadran_rail_geo", {}) or ys)
+        gen = getattr(self, "_cadran_gen", 0)
+        token = getattr(self, "_cadran_rail_token", 0) + 1
+        self._cadran_rail_token = token
+        started = time.monotonic()
+
+        def step():
+            if (
+                token != getattr(self, "_cadran_rail_token", 0)
+                or gen != getattr(self, "_cadran_gen", 0)
+                or getattr(self, "_closed", False)
+            ):
+                return
+            k = min(1.0, (time.monotonic() - started) * 1000.0 / 180.0)
+            eased = cadran.ease_out_cubic(k)
+            blended_ys = {}
+            blended_h = {}
+            for key, (target_y, target_h) in ys.items():
+                base_y, base_h = start_ys.get(key, (target_y, target_h))
+                base_h = start_heights.get(key, base_h)
+                height = int(round(cadran.lerp(base_h, target_h, eased)))
+                yy = int(round(cadran.lerp(base_y, target_y, eased)))
+                blended_ys[key] = (yy, height)
+                blended_h[key] = height
+            self._cadran_rail_geo = blended_ys
+            self._cadran_rail_heights = blended_h
+            self._cadran_place_rail(blended_ys, blended_h)
+            if k < 1.0:
+                try:
+                    self.after(16, step)
+                except Exception:
+                    pass
+
+        step()
+
+    def _cadran_place_rail(self, geometry, heights):
+        buttons = getattr(self, "_cadran_rail_buttons", {})
+        for tab_id, button in buttons.items():
+            y, height = geometry.get(tab_id, (cadran.RAIL_PADDING, 120))
+            try:
+                button.set_height(height)
+                button.place(x=cadran.RAIL_PADDING, y=y, width=cadran.RAIL_BUTTON_WIDTH, height=height)
+            except Exception:
+                pass
+        theme_btn = getattr(self, "_cadran_theme_btn", None)
+        if theme_btn is not None:
+            y, height = geometry.get("theme", (0, cadran.RAIL_THEME_HEIGHT))
+            try:
+                theme_btn.place(x=cadran.RAIL_PADDING, y=y, width=cadran.RAIL_BUTTON_WIDTH, height=height)
+            except Exception:
+                pass
+
+    def _cadran_rail_hover(self, target_id, active):
+        tooltip = getattr(self, "_cadran_tooltip", None)
+        if tooltip is None:
+            return
+        if not active:
+            try:
+                tooltip.place_forget()
+            except Exception:
+                pass
+            return
+        labels = {
+            "activity": "cadran.tab.activity",
+            "planner": "cadran.tab.planner",
+            "history": "cadran.tab.history",
+            "settings": "cadran.tab.settings",
+            "support": "cadran.tab.support",
+        }
+        if target_id == "theme":
+            key = "cadran.theme.light" if not getattr(self, "_cadran_light", False) else "cadran.theme.dark"
+        else:
+            key = labels.get(target_id, "cadran.tab.activity")
+        geometry = getattr(self, "_cadran_rail_geo", {}) or {}
+        y, height = geometry.get(target_id, (40, 60))
+        center = y + height / 2.0
+        try:
+            tooltip.configure(text=self._tr(key))
+            tooltip.place(x=6, y=int(center), anchor="w")
+            tooltip.lift()
+        except Exception:
+            pass
+
+    def _cadran_update_nav(self):
+        pal = self._cadran_pal
+        active_tab = getattr(self, "_cadran_tab", "activity")
+        for tab_id, button in getattr(self, "_cadran_rail_buttons", {}).items():
+            active = tab_id == active_tab
+            try:
+                if tab_id == "activity":
+                    button.set_colors(
+                        bg=cadran.ACCENT_YELLOW if active else pal["rail"],
+                        fg=cadran.ACCENT_ON_YELLOW if active else pal["accent"],
+                        hover_bg=cadran.ACCENT_YELLOW if active else pal["surface_2"],
+                    )
+                else:
+                    button.set_colors(
+                        bg=cadran.ACCENT_YELLOW if active else pal["rail"],
+                        fg=cadran.ACCENT_ON_YELLOW if active else pal["muted"],
+                        hover_bg=cadran.ACCENT_YELLOW if active else pal["surface_2"],
+                    )
+            except Exception:
+                pass
+
+    def _cadran_cycle_tab(self, step):
+        ids = list(cadran.TAB_IDS)
+        current = getattr(self, "_cadran_tab", "activity")
+        try:
+            index = ids.index(current)
+        except ValueError:
+            index = 0
+        new_index = index + int(step)
+        if 0 <= new_index < len(ids):
+            self._cadran_show_tab(ids[new_index])
+
+    def _cadran_show_tab(self, name, animate=True, from_down=False, force=False):
+        screens = getattr(self, "_cadran_screens", {}) or {}
+        if name not in screens:
+            return
+        previous = getattr(self, "_cadran_tab", None)
+        if not force and name == previous:
+            self._cadran_on_tab_enter(name, animate=False)
+            return
+        if self._cadran_busy and animate:
+            return
+        self._cadran_tab = name
+        self._cadran_update_nav()
+        self._cadran_on_tab_enter(name, animate=animate)
+        old = screens.get(previous) if previous and previous != name else None
+        new = screens.get(name)
+        motion = self._cadran_motion_on
+        if old is None or not animate or not motion:
+            for tab_name, frame in screens.items():
+                try:
+                    if tab_name == name:
+                        frame.place(x=0, y=0, relwidth=1, relheight=1)
+                        frame.lift()
+                    else:
+                        frame.place_forget()
+                except Exception:
+                    pass
+            return
+        old_dx, old_dy, new_dx, new_dy = cadran.transition_offsets(
+            previous, name, from_down=from_down
+        )
+        try:
+            old.place(x=0, y=0, relwidth=1, relheight=1)
+            old.lift()
+            new.place(x=new_dx, y=new_dy, relwidth=1, relheight=1)
+            new.lift()
+        except Exception:
+            pass
+        self._cadran_busy = True
+        gen = getattr(self, "_cadran_gen", 0)
+        token = getattr(self, "_cadran_tab_token", 0) + 1
+        self._cadran_tab_token = token
+        started = time.monotonic()
+        duration = float(cadran.TRANSITION_MS)
+
+        def step():
+            if (
+                token != getattr(self, "_cadran_tab_token", 0)
+                or gen != getattr(self, "_cadran_gen", 0)
+                or getattr(self, "_closed", False)
+            ):
+                return
+            k = min(1.0, (time.monotonic() - started) * 1000.0 / duration)
+            eased = cadran.ease_out_cubic(k)
+            try:
+                old.place(
+                    x=int(round(cadran.lerp(0, old_dx, eased))),
+                    y=int(round(cadran.lerp(0, old_dy, eased))),
+                    relwidth=1,
+                    relheight=1,
+                )
+                new.place(
+                    x=int(round(cadran.lerp(new_dx, 0, eased))),
+                    y=int(round(cadran.lerp(new_dy, 0, eased))),
+                    relwidth=1,
+                    relheight=1,
+                )
+            except Exception:
+                pass
+            if k < 1.0:
+                try:
+                    self.after(16, step)
+                except Exception:
+                    self._cadran_busy = False
+                    return
+            else:
+                try:
+                    old.place_forget()
+                    new.place(x=0, y=0, relwidth=1, relheight=1)
+                    new.lift()
+                except Exception:
+                    pass
+                self._cadran_busy = False
+
+        step()
+
+    def _cadran_on_tab_enter(self, name, animate=False):
+        if name == "activity":
+            self._cadran_arch_started = time.monotonic()
+            self._cadran_arch_anim = True
+            self._cadran_update_activity(force_draw=True)
+        elif name == "planner":
+            self._cadran_refresh_planner(animate=animate)
+        elif name == "history":
+            self._cadran_refresh_history(animate=animate)
+        elif name == "settings":
+            self._cadran_refresh_account_state()
+        elif name == "support":
+            self._cadran_tickets_loading = True
+            self._cadran_refresh_tickets()
+            refresher = getattr(self, "refresh_my_tickets", None)
+            if callable(refresher):
+                try:
+                    refresher()
+                except Exception:
+                    pass
+            gen = getattr(self, "_cadran_gen", 0)
+            try:
+                self.after(700, lambda g=gen: self._cadran_tickets_loaded_timeout(g))
+            except Exception:
+                pass
+
+    def _cadran_tickets_loaded_timeout(self, gen):
+        if gen != getattr(self, "_cadran_gen", 0) or getattr(self, "_closed", False):
+            return
+        if getattr(self, "_cadran_tickets_loading", False):
+            self._cadran_tickets_loading = False
+            self._cadran_refresh_tickets()
+
+    # -- toast -----------------------------------------------------------
+    def _cadran_toast(self, text):
+        toast = getattr(self, "_cadran_toast_label", None)
+        if toast is None:
+            return
+        self._cadran_toast_token = int(getattr(self, "_cadran_toast_token", 0)) + 1
+        token = self._cadran_toast_token
+        try:
+            toast.configure(text=str(text))
+            toast.place(relx=0.5, rely=1.0, x=0, y=-18, anchor="s")
+            toast.lift()
+        except Exception:
+            return
+        gen = getattr(self, "_cadran_gen", 0)
+
+        def slide(step):
+            if (
+                token != getattr(self, "_cadran_toast_token", 0)
+                or gen != getattr(self, "_cadran_gen", 0)
+                or getattr(self, "_closed", False)
+            ):
+                return
+            try:
+                toast.place(relx=0.5, rely=1.0, x=0, y=-34, anchor="s")
+            except Exception:
+                pass
+
+        def hide():
+            if (
+                token != getattr(self, "_cadran_toast_token", 0)
+                or gen != getattr(self, "_cadran_gen", 0)
+                or getattr(self, "_closed", False)
+            ):
+                return
+            try:
+                toast.place_forget()
+            except Exception:
+                pass
+
+        try:
+            if self._cadran_motion_on:
+                self.after(15, lambda: slide(0))
+            else:
+                slide(0)
+            self.after(cadran.TOAST_MS, hide)
+        except Exception:
+            pass
+
+    # -- Activity screen -------------------------------------------------
+    def _cadran_build_activity(self):
+        c = self._cadran_ctk
+        cw = self._cadran_widgets
+        pal = self._cadran_pal
+        motion = self._cadran_motion_on
+        frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
+        content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
+        content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=22)
+        name = str(getattr(self, "username", "") or "").strip()
+        display = (name[:1].upper() + name[1:]) if name else ""
+        self._cadran_welcome = c.CTkLabel(
+            content,
+            text=self._tr("cadran.welcome", name=display),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 13),
+        )
+        self._cadran_welcome.pack(pady=(4, 10))
+
+        bottom = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=cadran.CARD_RADIUS)
+        bottom.pack(side="bottom", fill="x", pady=(16, 0))
+        for column in range(3):
+            bottom.grid_columnconfigure(column, weight=1, uniform="activity")
+        self._cadran_bottom_values = {}
+        specs = (
+            ("status", "cadran.status.caption"),
+            ("batch", "cadran.batch.caption"),
+            ("log", "cadran.log.caption"),
+        )
+        for column, (key, caption_key) in enumerate(specs):
+            cell = c.CTkFrame(bottom, fg_color="transparent")
+            cell.grid(row=0, column=column, sticky="nsew", padx=16, pady=12)
+            c.CTkLabel(
+                cell,
+                text=self._tr(caption_key),
+                text_color=pal["muted"],
+                font=self._cadran_font("mono", 8, "bold"),
+                anchor="w",
+            ).pack(anchor="w")
+            value = c.CTkLabel(
+                cell,
+                text="—",
+                text_color=pal["text"],
+                font=self._cadran_font("body", 10, "bold"),
+                anchor="w",
+                justify="left",
+                wraplength=280,
+            )
+            value.pack(anchor="w", pady=(4, 0))
+            self._cadran_bottom_values[key] = value
+
+        center = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        center.pack(expand=True, fill="both")
+        self._cadran_arch = cw.CadranArch(
+            center,
+            width=cadran.ARCH_WIDTH,
+            height=cadran.ARCH_HEIGHT,
+            palette=pal,
+            base_bg=pal["bg"],
+            motion=motion,
+        )
+        self._cadran_arch.pack(pady=(4, 0))
+        self._cadran_arch_summary = c.CTkLabel(
+            center,
+            text="",
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 11),
+        )
+        self._cadran_arch_summary.pack(pady=(12, 14))
+        actions = c.CTkFrame(center, fg_color=pal["bg"], corner_radius=0)
+        actions.pack()
+        self._cadran_primary_btn = self._cadran_button(
+            actions,
+            self._tr("start"),
+            self._cadran_primary_action,
+            primary=True,
+            width=180,
+            height=44,
+            size=12,
+        )
+        self._cadran_primary_btn.pack(side="left", padx=(0, 10))
+        self._cadran_live_btn = self._cadran_button(
+            actions,
+            self._tr("cadran.live"),
+            lambda: getattr(self, "open_live_screen", lambda: None)(),
+            width=160,
+            height=44,
+            size=11,
+        )
+        self._cadran_live_btn.pack(side="left")
+        self._cadran_arch_number = ""
+        self._cadran_arch_caption = ""
+        self._cadran_arch_activity = ""
+        self._cadran_primary_mode = None
+        self._cadran_arch_started = time.monotonic()
+        self._cadran_arch_anim = True
+        self._cadran_screens["activity"] = frame
+
+    def _cadran_primary_action(self):
+        bot = getattr(self, "bot", None)
+        if getattr(bot, "running", False):
+            stopper = getattr(self, "stop_bot", None)
+            if callable(stopper):
+                stopper()
+        else:
+            starter = getattr(self, "start_bot", None)
+            if callable(starter):
+                starter()
+        self._cadran_update_activity(force_draw=True)
+
+    def _cadran_snapshot(self):
+        now = time.monotonic()
+        payload = getattr(self, "_live_progress_payload", None) or {}
+        tracker = getattr(self, "_live_progress_tracker", None)
+        if tracker is not None and payload:
+            try:
+                return tracker.snapshot(now)
+            except Exception:
+                pass
+        bot = getattr(self, "bot", None)
+        running = bool(getattr(bot, "running", False))
+        target = int(getattr(bot, "target_activities", 0) or 0)
+        completed = int(getattr(bot, "completed_activities", 0) or 0)
+        if not running and not target:
+            try:
+                saved_batch = self._cadran_saved_batch()
+            except Exception:
+                saved_batch = None
+            if saved_batch:
+                try:
+                    target = int(saved_batch.get("target", 0) or 0)
+                    completed = int(saved_batch.get("completed", 0) or 0)
+                except (TypeError, ValueError):
+                    pass
+        try:
+            default_questions = int(getattr(self, "question_count", 20) or 20)
+        except (TypeError, ValueError):
+            default_questions = 20
+        base = {
+            "running": running,
+            "state": "in_progress" if running else "idle",
+            "completed": completed,
+            "target": target,
+            "question": 0,
+            "questions": 0,
+            "activity": "",
+            "answers": int(getattr(bot, "answers_given", 0) or 0),
+            "correct": int(getattr(bot, "score_correct", 0) or 0),
+            "score_total": int(getattr(bot, "score_total", 0) or 0),
+            "score_available": bool(getattr(bot, "score_available", False)),
+            "elapsed_seconds": 0.0,
+            "pause_seconds": 0.0,
+        }
+        try:
+            snapshot = progress.build_snapshot(base)
+        except Exception:
+            snapshot = {
+                "state": base["state"],
+                "activity": "",
+                "question": 0,
+                "questions": 0,
+                "completed": completed,
+                "target": target,
+                "remaining_seconds": 0.0,
+            }
+        snapshot["_default_questions"] = default_questions
+        return snapshot
+
+    def _cadran_saved_batch(self):
+        from . import state as orbit_state
+
+        try:
+            return orbit_state.load_batch(config.BATCH_STATE_PATH)
+        except Exception:
+            return None
+
+    def _cadran_update_activity(self, force_draw=False):
+        arch = getattr(self, "_cadran_arch", None)
+        if arch is None:
+            return
+        bot = getattr(self, "bot", None)
+        running = bool(getattr(bot, "running", False))
+        snapshot = self._cadran_snapshot()
+        questions = int(snapshot.get("questions") or 0)
+        question = int(snapshot.get("question") or 0)
+        completed = int(snapshot.get("completed") or 0)
+        target = int(snapshot.get("target") or 0)
+        if questions > 0:
+            ratio = cadran.arch_progress(question, questions)
+            number = f"{question} / {questions}"
+            left_num = question
+        else:
+            default_questions = int(snapshot.get("_default_questions") or 20)
+            total = target or int(getattr(self, "question_count", default_questions) or default_questions)
+            ratio = cadran.arch_progress(completed, total)
+            number = f"{completed} / {total}"
+            left_num = completed
+        error = bool(getattr(bot, "engine_error", None) or getattr(self, "_status_error", False))
+        if error:
+            caption = self._tr("cadran.state.error")
+        elif running:
+            caption = self._tr("cadran.state.running")
+        elif getattr(bot, "browser_ready", False):
+            caption = self._tr("cadran.state.idle")
+        else:
+            caption = self._tr("cadran.state.waiting")
+        activity = str(snapshot.get("activity") or "").strip()
+        if not activity:
+            if running and target:
+                try:
+                    activity = self._tr(
+                        "progress.activity_name", number=min(target, completed + 1)
+                    )
+                except Exception:
+                    activity = ""
+            if not activity:
+                activity = self._tr("cadran.activity.idle")
+        remaining = snapshot.get("remaining_seconds")
+        if running and questions > 0 and remaining is not None:
+            summary = self._tr(
+                "cadran.activity.summary",
+                questions=questions,
+                time=cadran.remaining_text(remaining, self._tr),
+            )
+        elif running and target > 0 and remaining is not None:
+            summary = self._tr(
+                "cadran.activity.summary",
+                questions=target,
+                time=cadran.remaining_text(remaining, self._tr),
+            )
+        else:
+            summary = self._tr("cadran.activity.ready")
+
+        # Intro animation: the arch fills from zero during the first 1.1 s.
+        now = time.monotonic()
+        started = getattr(self, "_cadran_arch_started", now)
+        animating = bool(getattr(self, "_cadran_arch_anim", False)) and self._cadran_motion_on
+        if animating:
+            k = min(1.0, (now - started) * 1000.0 / float(cadran.INTRO_MS))
+            eased = cadran.ease_out_cubic(k)
+            ratio_draw = ratio * eased
+            number = f"{int(round(left_num * eased))} / {number.split(' / ')[-1]}"
+            if k >= 1.0:
+                self._cadran_arch_anim = False
+        else:
+            ratio_draw = ratio
+        arch.set_state(ratio_draw, caption, number, activity)
+        try:
+            self._cadran_arch_summary.configure(text=summary)
+        except Exception:
+            pass
+        mode = "pause" if running else "start"
+        if mode != getattr(self, "_cadran_primary_mode", None) or force_draw:
+            self._cadran_primary_mode = mode
+            try:
+                self._cadran_primary_btn.set_text(self._tr("pause" if running else "start"))
+            except Exception:
+                pass
+        values = getattr(self, "_cadran_bottom_values", {})
+        try:
+            if "status" in values:
+                status_text = getattr(self, "_last_status", "") or self._tr(
+                    "cadran.state.running" if running else "cadran.state.idle"
+                )
+                values["status"].configure(text=self._tr("status.prefix") + " " + status_text)
+            if "batch" in values:
+                total = target or int(getattr(self, "question_count", 0) or 0)
+                if total:
+                    values["batch"].configure(
+                        text=self._tr("cadran.batch.value", done=completed, target=total)
+                    )
+                else:
+                    values["batch"].configure(text="—")
+            if "log" in values:
+                values["log"].configure(
+                    text=getattr(self, "_cadran_last_action", "") or "—"
+                )
+        except Exception:
+            pass
+        # While the tab is still animating in, keep ticking the intro quickly.
+
+    # -- Planner screen --------------------------------------------------
+    def _cadran_build_planner(self):
+        c = self._cadran_ctk
+        cw = self._cadran_widgets
+        pal = self._cadran_pal
+        motion = self._cadran_motion_on
+        frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
+        content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
+        content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=22)
+        header = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        header.pack(fill="x")
+        c.CTkLabel(
+            header,
+            text=self._tr("cadran.tab.planner"),
+            text_color=pal["text"],
+            font=self._cadran_font("display", 21, "bold"),
+            anchor="w",
+        ).pack(side="left")
+        self._cadran_week_lbl = c.CTkLabel(
+            header,
+            text=cadran.week_label(datetime.now(), i18n.get_language()),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="e",
+        )
+        self._cadran_week_lbl.pack(side="right")
+
+        days = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        days.pack(fill="x", pady=(12, 8))
+        self._cadran_plan_days = []
+        for index in range(7):
+            days.grid_columnconfigure(index, weight=1, uniform="day")
+            caption = cadran.weekday_short(index, i18n.get_language(), upper=True)
+            button = cw.CadranButton(
+                days,
+                "0 h",
+                command=lambda value=index: self._cadran_select_day(value),
+                width=90,
+                height=92,
+                bg=pal["surface"],
+                fg=pal["text"],
+                hover_bg=pal["surface_2"],
+                radius=10,
+                font=self._cadran_canvas_font("body", 13, "bold"),
+                caption=caption,
+                caption_color=pal["muted"],
+                base_bg=pal["bg"],
+                layout="card",
+                motion=motion,
+            )
+            button.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 4, 0 if index == 6 else 4))
+            self._cadran_plan_days.append(button)
+
+        self._cadran_hours_heading = c.CTkLabel(
+            content,
+            text="",
+            text_color=pal["accent"],
+            font=self._cadran_font("mono", 8, "bold"),
+            anchor="w",
+        )
+        self._cadran_hours_heading.pack(fill="x", pady=(6, 4))
+        hours = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        hours.pack(fill="x", pady=(0, 8))
+        self._cadran_hour_buttons = {}
+        for column in range(12):
+            hours.grid_columnconfigure(column, weight=1, uniform="hour")
+        for hour in range(6, 24):
+            position = hour - 6
+            row, column = divmod(position, 12)
+            button = cw.CadranButton(
+                hours,
+                f"{hour:02d}",
+                command=lambda value=hour: self._cadran_hour_clicked(value),
+                width=48,
+                height=40,
+                bg=pal["surface"],
+                fg=pal["muted"],
+                hover_bg=pal["surface_2"],
+                radius=6,
+                font=self._cadran_canvas_font("body", 10, "bold"),
+                base_bg=pal["bg"],
+                motion=motion,
+            )
+            button.grid(row=row, column=column, sticky="ew", padx=3, pady=3)
+            self._cadran_hour_buttons[hour] = button
+
+        form = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        form.pack(fill="x", pady=(6, 8))
+        self._cadran_planner_entries = {}
+        state = getattr(self, "_planner_state", None)
+        if not isinstance(state, dict):
+            state = planner.default_state()
+        fields = (
+            ("deadline", "cadran.planner.deadline", self._tr("planner.deadline.hint"), str(state.get("deadline") or "")),
+            (
+                "needed",
+                "cadran.planner.hours_goal",
+                self._tr("planner.needed.hint"),
+                ("%g" % (float(state.get("needed_minutes") or 0) / 60.0)) if state.get("needed_minutes") else "",
+            ),
+            (
+                "activities",
+                "cadran.planner.activities_goal",
+                self._tr("planner.goal.activities_hint"),
+                str(state.get("goal_activities") or "") if state.get("goal_activities") else "",
+            ),
+            (
+                "score",
+                "cadran.planner.score_goal",
+                self._tr("planner.goal.score_hint"),
+                ("%g" % float(state.get("target_score_percent") or 0.0)) if state.get("target_score_percent") else "",
+            ),
+        )
+        for column, (key, caption_key, placeholder, initial) in enumerate(fields):
+            form.grid_columnconfigure(column, weight=1, uniform="form")
+            cell = c.CTkFrame(form, fg_color=pal["bg"], corner_radius=0)
+            cell.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 9, 0))
+            c.CTkLabel(
+                cell,
+                text=self._tr(caption_key),
+                text_color=pal["muted"],
+                font=self._cadran_font("mono", 7, "bold"),
+                anchor="w",
+            ).pack(anchor="w")
+            entry = c.CTkEntry(
+                cell,
+                height=34,
+                corner_radius=10,
+                border_width=0,
+                fg_color=pal["field"],
+                text_color=pal["text"],
+                placeholder_text=placeholder,
+                placeholder_text_color=pal["faint"],
+                font=self._cadran_font("body", 10),
+            )
+            entry.pack(fill="x", pady=(3, 0))
+            if initial:
+                try:
+                    entry.insert(0, initial)
+                except Exception:
+                    pass
+            self._cadran_planner_entries[key] = entry
+
+        cards = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        cards.pack(fill="x", pady=(2, 6))
+        cards.grid_columnconfigure(0, weight=1, uniform="card")
+        cards.grid_columnconfigure(1, weight=1, uniform="card")
+        self._cadran_goal_act_card = c.CTkFrame(cards, fg_color=pal["surface"], corner_radius=12, height=124)
+        self._cadran_goal_act_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        self._cadran_goal_score_card = c.CTkFrame(cards, fg_color=pal["surface"], corner_radius=12, height=124)
+        self._cadran_goal_score_card.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        for card, prefix in ((self._cadran_goal_act_card, "act"), (self._cadran_goal_score_card, "score")):
+            try:
+                card.grid_propagate(False)
+            except Exception:
+                pass
+            inner = c.CTkFrame(card, fg_color=pal["surface"], corner_radius=0)
+            inner.pack(fill="both", expand=True, padx=18, pady=12)
+            c.CTkLabel(
+                inner,
+                text=self._tr("cadran.planner.objective" if prefix == "act" else "cadran.planner.score_goal").upper(),
+                text_color=pal["muted"],
+                font=self._cadran_font("mono", 8, "bold"),
+                anchor="w",
+            ).pack(anchor="w")
+            value = c.CTkLabel(
+                inner,
+                text="—",
+                text_color=pal["text"],
+                font=self._cadran_font("display", 18, "bold"),
+                anchor="w",
+            )
+            value.pack(anchor="w", pady=(6, 6))
+            sub = c.CTkLabel(
+                inner,
+                text="",
+                text_color=pal["muted"],
+                font=self._cadran_font("body", 9),
+                anchor="w",
+            )
+            sub.pack(anchor="w")
+            bar = cw.CadranBar(
+                inner,
+                height=8,
+                width=280,
+                track=pal["track"],
+                accent=cadran.ACCENT_YELLOW,
+                base_bg=pal["surface"],
+                motion=motion,
+            )
+            bar.pack(fill="x", pady=(8, 0))
+            if prefix == "act":
+                self._cadran_goal_act_value = value
+                self._cadran_goal_act_sub = sub
+                self._cadran_goal_act_bar = bar
+            else:
+                self._cadran_goal_score_value = value
+                self._cadran_goal_score_sub = sub
+                self._cadran_goal_score_bar = bar
+
+        footer = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
+        footer_left = c.CTkFrame(footer, fg_color="transparent")
+        footer_left.pack(side="left", fill="x", expand=True, padx=18, pady=10)
+        auto_row = c.CTkFrame(footer_left, fg_color="transparent")
+        auto_row.pack(anchor="w")
+        c.CTkLabel(
+            auto_row,
+            text=self._tr("cadran.planner.auto"),
+            text_color=pal["text"],
+            font=self._cadran_font("body", 9, "bold"),
+        ).pack(side="left")
+        self._cadran_plan_enabled = cw.CadranSwitch(
+            auto_row,
+            value=bool(state.get("enabled")),
+            command=self._cadran_planner_enabled_changed,
+            base_bg=pal["surface"],
+            track_on=cadran.ACCENT_YELLOW,
+            track_off=pal["track"],
+            knob_on=cadran.ACCENT_ON_YELLOW,
+            knob_off=pal["muted"],
+            motion=motion,
+        )
+        self._cadran_plan_enabled.pack(side="left", padx=(10, 0))
+        self._cadran_plan_deadline_foot = c.CTkLabel(
+            footer_left,
+            text="",
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="w",
+        )
+        self._cadran_plan_deadline_foot.pack(anchor="w", pady=(4, 0))
+        self._cadran_plan_save_btn = self._cadran_button(
+            footer,
+            self._tr("cadran.save"),
+            self._cadran_save_planner,
+            primary=True,
+            width=150,
+            height=40,
+            size=11,
+        )
+        self._cadran_plan_save_btn.pack(side="right", padx=16, pady=12)
+        self._cadran_planner_status = c.CTkLabel(
+            content,
+            text="",
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="w",
+        )
+        self._cadran_planner_status.pack(side="bottom", fill="x", pady=(4, 0))
+        self._cadran_screens["planner"] = frame
+
+    def _cadran_select_day(self, index):
+        self._cadran_plan_day = int(index) % 7
+        self._cadran_refresh_planner(animate=False)
+
+    def _cadran_hour_clicked(self, hour):
+        day = int(getattr(self, "_cadran_plan_day", 0))
+        selected_map = getattr(self, "_planner_selected_hours", None)
+        if not isinstance(selected_map, dict):
+            selected_map = {}
+            self._planner_selected_hours = selected_map
+        day_set = selected_map.get(day)
+        if day_set is None:
+            day_set = set()
+            selected_map[day] = day_set
+        old_buttons = getattr(self, "planner_hour_buttons", {}) or {}
+        if day in old_buttons and hour in (old_buttons.get(day) or {}):
+            toggler = getattr(self, "toggle_planner_hour", None)
+            if callable(toggler):
+                try:
+                    toggler(day, hour)
+                except Exception:
+                    pass
+                active = hour in selected_map.get(day, set())
+            else:
+                active = hour not in day_set
+                if active:
+                    day_set.add(hour)
+                else:
+                    day_set.discard(hour)
+        else:
+            active = hour not in day_set
+            if active:
+                day_set.add(hour)
+            else:
+                day_set.discard(hour)
+        if active:
+            try:
+                self._cadran_hour_buttons[hour].pop()
+            except Exception:
+                pass
+        self._cadran_refresh_planner(animate=False)
+
+    def _cadran_planner_enabled_changed(self, value):
+        old_switch = getattr(self, "planner_enabled_switch", None)
+        if old_switch is not None:
+            try:
+                if value:
+                    old_switch.select()
+                else:
+                    old_switch.deselect()
+            except Exception:
+                pass
+        handler = getattr(self, "on_planner_enabled_toggle", None)
+        if callable(handler):
+            try:
+                handler()
+            except Exception:
+                pass
+        self._cadran_refresh_planner(animate=False)
+
+    def _cadran_refresh_planner(self, animate=False):
+        if not hasattr(self, "_cadran_plan_days"):
+            return
+        pal = self._cadran_pal
+        language = i18n.get_language()
+        state = getattr(self, "_planner_state", None)
+        if not isinstance(state, dict):
+            state = planner.default_state()
+        selected_map = getattr(self, "_planner_selected_hours", None)
+        if not isinstance(selected_map, dict):
+            selected_map = {}
+        day = int(getattr(self, "_cadran_plan_day", datetime.now().weekday())) % 7
+        for index, button in enumerate(self._cadran_plan_days):
+            hours = selected_map.get(index) or set()
+            active = index == day
+            try:
+                button.set_text(
+                    text=cadran.hours_label(len(hours)),
+                    caption=cadran.weekday_short(index, language, upper=True),
+                )
+                button.set_colors(
+                    bg=cadran.ACCENT_YELLOW if active else pal["surface"],
+                    fg=cadran.ACCENT_ON_YELLOW if active else pal["text"],
+                    hover_bg=cadran.ACCENT_YELLOW if active else pal["surface_2"],
+                    caption_color=pal["accent_soft"] if active else pal["muted"],
+                )
+            except Exception:
+                pass
+        day_hours = selected_map.get(day) or set()
+        for hour, button in getattr(self, "_cadran_hour_buttons", {}).items():
+            active = hour in day_hours
+            try:
+                button.set_colors(
+                    bg=cadran.ACCENT_YELLOW if active else pal["surface"],
+                    fg=cadran.ACCENT_ON_YELLOW if active else pal["muted"],
+                    hover_bg=cadran.ACCENT_YELLOW if active else pal["surface_2"],
+                    caption_color=cadran.ACCENT_ON_YELLOW if active else pal["muted"],
+                )
+            except Exception:
+                pass
+        try:
+            self._cadran_hours_heading.configure(
+                text=self._tr(
+                    "cadran.planner.hours",
+                    day=cadran.weekday_title(day, language).upper(),
+                )
+            )
+        except Exception:
+            pass
+        cards = cadran.planner_cards(state)
+        try:
+            if cards["goal_activities"] > 0:
+                act_text = self._tr(
+                    "cadran.planner.activities_value",
+                    done=cards["activities_done"],
+                    goal=cards["goal_activities"],
+                )
+            else:
+                act_text = self._tr(
+                    "cadran.planner.activities_none", done=cards["activities_done"]
+                )
+            self._cadran_goal_act_value.configure(text=act_text)
+            self._cadran_goal_act_sub.configure(
+                text=self._tr(
+                    "cadran.planner.time_progress",
+                    done=planner.format_duration(cards["done_minutes"]),
+                    needed=planner.format_duration(cards["needed_minutes"]),
+                )
+            )
+            self._cadran_goal_act_bar.set(cards["activities_ratio"], animate=animate)
+            target = cards["target_score"]
+            current = cards["score_percent"]
+            if target > 0:
+                if current is not None:
+                    score_text = self._tr(
+                        "cadran.planner.score_target",
+                        target=("%g" % target),
+                        current=("%g" % float(current)),
+                    )
+                else:
+                    score_text = self._tr(
+                        "cadran.planner.score_target_none", target=("%g" % target)
+                    )
+            elif current is not None:
+                score_text = self._tr(
+                    "cadran.planner.score_only", current=("%g" % float(current))
+                )
+            else:
+                score_text = self._tr("cadran.planner.score_none")
+            self._cadran_goal_score_value.configure(text=score_text)
+            self._cadran_goal_score_sub.configure(text="")
+            self._cadran_goal_score_bar.set(cards["score_ratio"], animate=animate)
+            if cards["deadline"] and cards["days_left"] is not None:
+                foot = self._tr(
+                    "cadran.planner.deadline_foot",
+                    date=cards["deadline"],
+                    days=cards["days_left"],
+                )
+            else:
+                foot = self._tr("cadran.planner.deadline_foot_none")
+            self._cadran_plan_deadline_foot.configure(text=foot)
+            self._cadran_week_lbl.configure(text=cadran.week_label(datetime.now(), language))
+            switch = getattr(self, "_cadran_plan_enabled", None)
+            if switch is not None and bool(switch.get()) != bool(state.get("enabled")):
+                switch.set(bool(state.get("enabled")), notify=False)
+        except Exception:
+            pass
+
+    def _cadran_sync_planner_entries_to_old(self):
+        mapping = (
+            ("deadline", "planner_deadline_entry"),
+            ("needed", "planner_needed_entry"),
+            ("activities", "planner_activities_entry"),
+            ("score", "planner_score_entry"),
+        )
+        for key, attr in mapping:
+            cadran_entry = getattr(self, "_cadran_planner_entries", {}).get(key)
+            old_entry = getattr(self, attr, None)
+            if cadran_entry is None or old_entry is None:
+                continue
+            try:
+                value = str(cadran_entry.get() or "")
+            except Exception:
+                value = ""
+            try:
+                old_entry.delete(0, "end")
+                if value:
+                    old_entry.insert(0, value)
+            except Exception:
+                pass
+
+    def _cadran_save_planner(self):
+        self._cadran_sync_planner_entries_to_old()
+        reader = getattr(self, "_read_planner_form", None)
+        status = getattr(self, "_cadran_planner_status", None)
+        if callable(reader):
+            try:
+                _payload, error = reader()
+            except Exception:
+                error = None
+            if error is not None:
+                try:
+                    key, kwargs = error
+                    status.configure(
+                        text=self._tr(key, **kwargs),
+                        text_color=self._cadran_pal["danger"],
+                    )
+                except Exception:
+                    pass
+                return False
+        saver = getattr(self, "save_planner", None)
+        saved = False
+        if callable(saver):
+            try:
+                saved = bool(saver(silent=True))
+            except Exception:
+                saved = False
+        if not saved:
+            try:
+                if status is not None:
+                    status.configure(
+                        text=self._tr("planner.save_failed"),
+                        text_color=self._cadran_pal["danger"],
+                    )
+            except Exception:
+                pass
+            return False
+        try:
+            if status is not None:
+                status.configure(
+                    text=self._tr("planner.saved"),
+                    text_color=self._cadran_pal["accent"],
+                )
+        except Exception:
+            pass
+        self._cadran_refresh_planner(animate=False)
+        self._cadran_toast(self._tr("cadran.plan_saved"))
+        gen = getattr(self, "_cadran_gen", 0)
+
+        def back_to_activity():
+            if gen != getattr(self, "_cadran_gen", 0) or getattr(self, "_closed", False):
+                return
+            if getattr(self, "_cadran_tab", "") == "planner":
+                self._cadran_show_tab("activity", from_down=True)
+
+        try:
+            self.after(650, back_to_activity)
+        except Exception:
+            pass
+        return True
+
+    # -- History screen --------------------------------------------------
+    def _cadran_build_history(self):
+        c = self._cadran_ctk
+        cw = self._cadran_widgets
+        pal = self._cadran_pal
+        motion = self._cadran_motion_on
+        frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
+        content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
+        content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=22)
+        header = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        header.pack(fill="x")
+        c.CTkLabel(
+            header,
+            text=self._tr("cadran.tab.history"),
+            text_color=pal["text"],
+            font=self._cadran_font("display", 21, "bold"),
+            anchor="w",
+        ).pack(side="left")
+        c.CTkLabel(
+            header,
+            text=self._tr("cadran.this_week"),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="e",
+        ).pack(side="right")
+        charts_holder = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        charts_holder.pack(fill="both", expand=True, pady=(12, 0))
+        self._cadran_charts = {}
+        for kind in ("time", "score", "activity"):
+            card = c.CTkFrame(charts_holder, fg_color=pal["surface"], corner_radius=12)
+            card.pack(fill="both", expand=True, pady=(0, 8))
+            inner = c.CTkFrame(card, fg_color=pal["surface"], corner_radius=0)
+            inner.pack(fill="both", expand=True, padx=16, pady=(10, 8))
+            top = c.CTkFrame(inner, fg_color=pal["surface"], corner_radius=0)
+            top.pack(fill="x")
+            c.CTkLabel(
+                top,
+                text=self._tr("cadran.chart." + kind),
+                text_color=pal["muted"],
+                font=self._cadran_font("mono", 8, "bold"),
+                anchor="w",
+            ).pack(side="left")
+            value_lbl = c.CTkLabel(
+                top,
+                text="—",
+                text_color=pal["accent"],
+                font=self._cadran_font("body", 9, "bold"),
+                anchor="e",
+            )
+            value_lbl.pack(side="right")
+            plot = cw.CadranPlot(
+                inner,
+                height=cadran.PLOT_HEIGHT,
+                width=660,
+                palette=pal,
+                base_bg=pal["surface"],
+                motion=motion,
+            )
+            plot.pack(fill="both", expand=True, pady=(2, 0))
+            self._cadran_charts[kind] = {
+                "card": card,
+                "value": value_lbl,
+                "plot": plot,
+            }
+        self._cadran_screens["history"] = frame
+
+    def _cadran_refresh_history(self, animate=True):
+        if not hasattr(self, "_cadran_charts"):
+            return
+        loader = getattr(self, "_history_entries", None)
+        try:
+            entries = loader() if callable(loader) else history.load_entries(config.HISTORY_PATH)
+        except Exception:
+            entries = []
+        language = i18n.get_language()
+        try:
+            model = cadran.chart_models(
+                entries,
+                getattr(self, "_planner_state", None) or {},
+                now=datetime.now().astimezone(),
+                language=language,
+            )
+        except Exception:
+            return
+        summary = model["summary"]
+        values = {
+            "time": self._tr(
+                "cadran.chart.value_time",
+                value=cadran.format_minutes_short(summary["time_minutes"]),
+            ),
+            "score": (
+                self._tr("cadran.chart.value_score", value=summary["score_average"])
+                if summary["score_average"] is not None
+                else self._tr("cadran.chart.value_score_none")
+            ),
+            "activity": self._tr(
+                "cadran.chart.value_activity", count=summary["activities"]
+            ),
+        }
+        goals = {
+            "time": self._tr(
+                "cadran.chart.goal_time",
+                value=cadran.format_minutes_short(summary["time_goal"]),
+            ),
+            "score": self._tr(
+                "cadran.chart.goal_score", value=("%g" % summary["score_goal"])
+            ),
+            "activity": self._tr(
+                "cadran.chart.goal_activity", value=("%g" % summary["activity_goal"])
+            ),
+        }
+        for chart in model["charts"]:
+            kind = chart["kind"]
+            slot = self._cadran_charts.get(kind)
+            if slot is None:
+                continue
+            try:
+                slot["value"].configure(text=values.get(kind, "—"))
+                slot["plot"].set_data(
+                    chart["ratios"],
+                    chart["goal_ratio"],
+                    goals.get(kind, ""),
+                    chart["day_labels"],
+                    animate=animate,
+                )
+            except Exception:
+                pass
+
+    # -- Settings screen -------------------------------------------------
+    def _cadran_build_settings(self):
+        c = self._cadran_ctk
+        cw = self._cadran_widgets
+        pal = self._cadran_pal
+        motion = self._cadran_motion_on
+        frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
+        content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
+        content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=22)
+        header = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        header.pack(fill="x")
+        c.CTkLabel(
+            header,
+            text=self._tr("cadran.tab.settings"),
+            text_color=pal["text"],
+            font=self._cadran_font("display", 21, "bold"),
+            anchor="w",
+        ).pack(side="left")
+        c.CTkLabel(
+            header,
+            text=self._tr("cadran.settings.sub"),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="e",
+        ).pack(side="right")
+
+        account = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
+        account.pack(fill="x", pady=(12, 0))
+        account_inner = c.CTkFrame(account, fg_color=pal["surface"], corner_radius=0)
+        account_inner.pack(fill="x", padx=18, pady=14)
+        c.CTkLabel(
+            account_inner,
+            text=self._tr("cadran.settings.account"),
+            text_color=pal["muted"],
+            font=self._cadran_font("mono", 8, "bold"),
+            anchor="w",
+        ).pack(anchor="w")
+        self._cadran_email_entry = c.CTkEntry(
+            account_inner,
+            height=44,
+            corner_radius=10,
+            border_width=0,
+            fg_color=pal["field"],
+            text_color=pal["text"],
+            placeholder_text="email@example.com",
+            placeholder_text_color=pal["faint"],
+            font=self._cadran_font("body", 11),
+        )
+        self._cadran_email_entry.pack(fill="x", pady=(8, 6))
+        if getattr(self, "_globalexam_email", ""):
+            try:
+                self._cadran_email_entry.insert(0, self._globalexam_email)
+            except Exception:
+                pass
+        self._cadran_account_tick_email = c.CTkLabel(
+            account_inner,
+            text="",
+            text_color=pal["accent"],
+            font=self._cadran_font("body", 10, "bold"),
+            anchor="e",
+            width=24,
+        )
+
+        password_row = c.CTkFrame(account_inner, fg_color=pal["field"], corner_radius=10)
+        password_row.pack(fill="x", pady=(0, 6))
+        self._cadran_password_entry = c.CTkEntry(
+            password_row,
+            height=44,
+            corner_radius=10,
+            border_width=0,
+            fg_color=pal["field"],
+            text_color=pal["text"],
+            placeholder_text="••••••••",
+            placeholder_text_color=pal["faint"],
+            font=self._cadran_font("body", 11),
+            show="" if getattr(self, "_globalexam_show_password", False) else "*",
+        )
+        self._cadran_password_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        if getattr(self, "_globalexam_password", ""):
+            try:
+                self._cadran_password_entry.insert(0, self._globalexam_password)
+            except Exception:
+                pass
+        self._cadran_account_tick_password = c.CTkLabel(
+            password_row,
+            text="",
+            text_color=pal["accent"],
+            font=self._cadran_font("body", 10, "bold"),
+            anchor="e",
+            width=24,
+        )
+        self._cadran_account_tick_password.pack(side="left")
+        self._cadran_show_btn = cw.CadranButton(
+            password_row,
+            self._tr("login.hide_short" if getattr(self, "_globalexam_show_password", False) else "login.show_short"),
+            self._cadran_toggle_password,
+            width=74,
+            height=32,
+            bg=pal["field"],
+            fg=pal["accent"],
+            hover_bg=pal["surface_2"],
+            radius=8,
+            font=self._cadran_canvas_font("body", 9, "bold"),
+            base_bg=pal["field"],
+            motion=motion,
+        )
+        self._cadran_show_btn.pack(side="right", padx=6, pady=6)
+        self._cadran_edit_btn = cw.CadranButton(
+            password_row,
+            self._tr("cadran.settings.modify"),
+            lambda: getattr(self, "_cadran_email_entry", None) and self._cadran_email_entry.focus_set(),
+            width=74,
+            height=32,
+            bg=pal["field"],
+            fg=pal["accent"],
+            hover_bg=pal["surface_2"],
+            radius=8,
+            font=self._cadran_canvas_font("body", 9, "bold"),
+            base_bg=pal["field"],
+            motion=motion,
+        )
+        self._cadran_edit_btn.pack(side="right", padx=(0, 4), pady=6)
+
+        remember_row = c.CTkFrame(account_inner, fg_color=pal["surface"], corner_radius=0)
+        remember_row.pack(fill="x", pady=(2, 0))
+        self._cadran_remember_switch = cw.CadranSwitch(
+            remember_row,
+            value=bool(getattr(self, "_cadran_remember", True)),
+            command=self._cadran_remember_changed,
+            base_bg=pal["surface"],
+            track_on=cadran.ACCENT_YELLOW,
+            track_off=pal["track"],
+            knob_on=cadran.ACCENT_ON_YELLOW,
+            knob_off=pal["muted"],
+            motion=motion,
+        )
+        self._cadran_remember_switch.pack(side="left")
+        c.CTkLabel(
+            remember_row,
+            text=self._tr("cadran.settings.remember"),
+            text_color=pal["text"],
+            font=self._cadran_font("body", 9),
+        ).pack(side="left", padx=(10, 0))
+        self._cadran_saved_cap = c.CTkLabel(
+            remember_row,
+            text="",
+            text_color=pal["accent"],
+            font=self._cadran_font("mono", 8, "bold"),
+            anchor="e",
+        )
+        self._cadran_saved_cap.pack(side="right")
+        self._cadran_account_status = c.CTkLabel(
+            account_inner,
+            text="",
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=640,
+        )
+        self._cadran_account_status.pack(anchor="w", pady=(4, 0))
+
+        app_panel = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
+        app_panel.pack(fill="x", pady=(12, 0))
+        app_inner = c.CTkFrame(app_panel, fg_color=pal["surface"], corner_radius=0)
+        app_inner.pack(fill="x", padx=18, pady=12)
+        c.CTkLabel(
+            app_inner,
+            text=self._tr("cadran.settings.app"),
+            text_color=pal["muted"],
+            font=self._cadran_font("mono", 8, "bold"),
+            anchor="w",
+        ).pack(anchor="w", pady=(0, 4))
+        self._cadran_switches = {}
+        switch_specs = (
+            ("startup", "cadran.settings.startup", self._cadran_switch_startup, bool(getattr(self, "settings", {}).get("auto_start", False))),
+            ("tray", "cadran.settings.tray", self._cadran_switch_tray, bool(getattr(self, "_cadran_minimize_to_tray", True))),
+            ("autoupdate", "cadran.settings.autoupdate", self._cadran_switch_autoupdate, bool(getattr(self, "_cadran_auto_update", True))),
+        )
+        for key, label_key, handler, value in switch_specs:
+            row = c.CTkFrame(app_inner, fg_color=pal["field"], corner_radius=10, height=44)
+            row.pack(fill="x", pady=(0, 6))
+            try:
+                row.pack_propagate(False)
+            except Exception:
+                pass
+            c.CTkLabel(
+                row,
+                text=self._tr(label_key),
+                text_color=pal["text"],
+                font=self._cadran_font("body", 10),
+                anchor="w",
+            ).pack(side="left", padx=12, pady=10)
+            switch = cw.CadranSwitch(
+                row,
+                value=value,
+                command=handler,
+                base_bg=pal["field"],
+                track_on=cadran.ACCENT_YELLOW,
+                track_off=pal["track"],
+                knob_on=cadran.ACCENT_ON_YELLOW,
+                knob_off=pal["muted"],
+                motion=motion,
+            )
+            switch.pack(side="right", padx=12, pady=10)
+            self._cadran_switches[key] = switch
+
+        language_panel = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
+        language_panel.pack(fill="x", pady=(12, 0))
+        language_inner = c.CTkFrame(language_panel, fg_color=pal["surface"], corner_radius=0)
+        language_inner.pack(fill="x", padx=18, pady=12)
+        c.CTkLabel(
+            language_inner,
+            text=self._tr("settings.language"),
+            text_color=pal["muted"],
+            font=self._cadran_font("mono", 8, "bold"),
+            anchor="w",
+        ).pack(anchor="w", pady=(0, 6))
+        lang_row = c.CTkFrame(language_inner, fg_color=pal["surface"], corner_radius=0)
+        lang_row.pack(fill="x")
+        self._cadran_lang_buttons = {}
+        current_lang = i18n.get_language()
+        for code, label in (("fr", "Français"), ("en", "English")):
+            active = code == current_lang
+            button = cw.CadranButton(
+                lang_row,
+                label,
+                command=lambda value=code: self._cadran_set_language(value),
+                width=104,
+                height=36,
+                bg=cadran.ACCENT_YELLOW if active else pal["field"],
+                fg=cadran.ACCENT_ON_YELLOW if active else pal["muted"],
+                hover_bg=cadran.ACCENT_YELLOW if active else pal["surface_2"],
+                radius=8,
+                font=self._cadran_canvas_font("body", 10, "bold"),
+                base_bg=pal["surface"],
+                motion=motion,
+            )
+            button.pack(side="left", padx=(0, 8))
+            self._cadran_lang_buttons[code] = button
+
+        footer = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        try:
+            footer.pack(fill="x", pady=(14, 0), side="bottom", before=account)
+        except Exception:
+            footer.pack(fill="x", pady=(14, 0), side="bottom")
+        c.CTkLabel(
+            footer,
+            text=self._tr("cadran.settings.version", version=getattr(self, "version", config.CURRENT_VERSION)),
+            text_color=pal["muted"],
+            font=self._cadran_font("mono", 8, "bold"),
+            anchor="w",
+        ).pack(side="left")
+        self._cadran_save_btn = self._cadran_button(
+            footer,
+            self._tr("cadran.save"),
+            self._cadran_save_settings,
+            primary=True,
+            width=150,
+            height=40,
+            size=11,
+        )
+        self._cadran_save_btn.pack(side="right")
+        self._cadran_update_btn = cw.CadranButton(
+            footer,
+            self._tr("cadran.settings.updates"),
+            self._cadran_check_updates,
+            width=190,
+            height=36,
+            bg=pal["surface"],
+            fg=pal["muted"],
+            hover_bg=pal["surface_2"],
+            radius=8,
+            font=self._cadran_canvas_font("body", 9, "bold"),
+            base_bg=pal["bg"],
+            motion=motion,
+        )
+        self._cadran_update_btn.pack(side="right", padx=(0, 10))
+        self._cadran_refresh_account_state()
+        self._cadran_screens["settings"] = frame
+
+    def _cadran_refresh_account_state(self):
+        pal = getattr(self, "_cadran_pal", cadran.palette("dark"))
+        saved = bool(getattr(self, "_globalexam_password_saved", False))
+        try:
+            self._cadran_account_tick_email.configure(text="✓" if saved else "")
+            self._cadran_account_tick_password.configure(text="✓" if saved else "")
+            self._cadran_saved_cap.configure(
+                text=self._tr(
+                    "cadran.settings.saved" if saved else "cadran.settings.not_saved"
+                ),
+                text_color=pal["accent"] if saved else pal["muted"],
+            )
+        except Exception:
+            pass
+
+    def _cadran_toggle_password(self):
+        self._globalexam_show_password = not bool(
+            getattr(self, "_globalexam_show_password", False)
+        )
+        try:
+            self._cadran_password_entry.configure(
+                show="" if self._globalexam_show_password else "*"
+            )
+            self._cadran_show_btn.set_text(
+                self._tr(
+                    "login.hide_short"
+                    if self._globalexam_show_password
+                    else "login.show_short"
+                )
+            )
+        except Exception:
+            pass
+
+    def _cadran_remember_changed(self, value):
+        self._cadran_remember = bool(value)
+        old_label = getattr(self, "globalexam_password_saved_lbl", None)
+        if not value:
+            store = getattr(self, "_globalexam_store", None)
+            if store is not None:
+                try:
+                    store.clear()
+                except Exception:
+                    pass
+            self._globalexam_password_saved = False
+            if old_label is not None:
+                try:
+                    old_label.configure(text="")
+                except Exception:
+                    pass
+        self._cadran_refresh_account_state()
+
+    def _cadran_switch_startup(self, value):
+        settings = getattr(self, "settings", None)
+        if isinstance(settings, dict):
+            settings["auto_start"] = bool(value)
+        for attr in ("_auto_start_switch", "planner_login_switch"):
+            switch = getattr(self, attr, None)
+            if switch is not None:
+                try:
+                    if value:
+                        switch.select()
+                    else:
+                        switch.deselect()
+                except Exception:
+                    pass
+        try:
+            self._save_settings_now()
+        except Exception:
+            pass
+        apply_auto = getattr(self, "_apply_auto_start", None)
+        if callable(apply_auto):
+            try:
+                apply_auto(bool(value))
+            except Exception:
+                pass
+
+    def _cadran_switch_tray(self, value):
+        self._cadran_minimize_to_tray = bool(value)
+
+    def _cadran_switch_autoupdate(self, value):
+        self._cadran_auto_update = bool(value)
+
+    def _cadran_copy_credentials_to_old(self):
+        try:
+            email = str(self._cadran_email_entry.get() or "").strip()
+        except Exception:
+            email = ""
+        try:
+            password = str(self._cadran_password_entry.get() or "")
+        except Exception:
+            password = ""
+        for attr, value in (
+            ("globalexam_email_entry", email),
+            ("globalexam_password_entry", password),
+        ):
+            entry = getattr(self, attr, None)
+            if entry is None:
+                continue
+            try:
+                entry.delete(0, "end")
+                if value:
+                    entry.insert(0, value)
+            except Exception:
+                pass
+        return email, password
+
+    def _cadran_save_settings(self):
+        email, password = self._cadran_copy_credentials_to_old()
+        status = getattr(self, "_cadran_account_status", None)
+        pal = getattr(self, "_cadran_pal", cadran.palette("dark"))
+        if not email or not password:
+            self._globalexam_password_saved = False
+            if status is not None:
+                try:
+                    status.configure(
+                        text=self._tr("globalexam.missing"),
+                        text_color=pal["danger"],
+                    )
+                except Exception:
+                    pass
+            self._cadran_refresh_account_state()
+            return False
+        if getattr(self, "_cadran_remember", True):
+            saver = getattr(self, "save_globalexam_account", None)
+            if callable(saver):
+                try:
+                    saver()
+                except Exception:
+                    pass
+        else:
+            self._globalexam_email = email
+            self._globalexam_password = password
+            self._globalexam_password_saved = False
+            store = getattr(self, "_globalexam_store", None)
+            if store is not None:
+                try:
+                    store.clear()
+                except Exception:
+                    pass
+            setter = getattr(getattr(self, "bot", None), "set_globalexam_credentials", None)
+            if callable(setter):
+                try:
+                    setter(email, password)
+                except Exception:
+                    pass
+        if status is not None:
+            if getattr(self, "_globalexam_password_saved", False):
+                try:
+                    status.configure(
+                        text=self._tr("globalexam.saved"),
+                        text_color=pal["accent"],
+                    )
+                except Exception:
+                    pass
+            elif getattr(self, "_cadran_remember", True):
+                try:
+                    status.configure(
+                        text=self._tr("globalexam.save_failed"),
+                        text_color=pal["danger"],
+                    )
+                except Exception:
+                    pass
+            else:
+                try:
+                    status.configure(
+                        text=self._tr("cadran.settings.not_saved"),
+                        text_color=pal["muted"],
+                    )
+                except Exception:
+                    pass
+        try:
+            self._save_settings_now()
+        except Exception:
+            pass
+        self._cadran_refresh_account_state()
+        self._cadran_toast(self._tr("cadran.settings_saved"))
+        return True
+
+    def _cadran_check_updates(self):
+        checker = getattr(self, "check_for_updates", None)
+        if callable(checker):
+            try:
+                checker()
+            except Exception:
+                pass
+
+    # -- Support screen --------------------------------------------------
+    def _cadran_build_support(self):
+        c = self._cadran_ctk
+        cw = self._cadran_widgets
+        pal = self._cadran_pal
+        motion = self._cadran_motion_on
+        frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
+        content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
+        content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=22)
+        header = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
+        header.pack(fill="x")
+        c.CTkLabel(
+            header,
+            text=self._tr("cadran.tab.support"),
+            text_color=pal["text"],
+            font=self._cadran_font("display", 21, "bold"),
+            anchor="w",
+        ).pack(side="left")
+        c.CTkLabel(
+            header,
+            text=self._tr("cadran.support.sub"),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="e",
+        ).pack(side="right")
+
+        form = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
+        form.pack(fill="x", pady=(12, 0))
+        form_inner = c.CTkFrame(form, fg_color=pal["surface"], corner_radius=0)
+        form_inner.pack(fill="x", padx=18, pady=14)
+        c.CTkLabel(
+            form_inner,
+            text=self._tr("cadran.support.new"),
+            text_color=pal["muted"],
+            font=self._cadran_font("mono", 8, "bold"),
+            anchor="w",
+        ).pack(anchor="w")
+        self._cadran_ticket_subject = c.CTkEntry(
+            form_inner,
+            height=40,
+            corner_radius=10,
+            border_width=0,
+            fg_color=pal["field"],
+            text_color=pal["text"],
+            placeholder_text=self._tr("cadran.support.subject_placeholder"),
+            placeholder_text_color=pal["faint"],
+            font=self._cadran_font("body", 10),
+        )
+        self._cadran_ticket_subject.pack(fill="x", pady=(8, 8))
+        self._cadran_ticket_message = c.CTkTextbox(
+            form_inner,
+            height=110,
+            corner_radius=10,
+            border_width=0,
+            fg_color=pal["field"],
+            text_color=pal["text"],
+            font=self._cadran_font("body", 10),
+        )
+        self._cadran_ticket_message.pack(fill="x")
+        try:
+            self._cadran_ticket_message.configure(wrap="word")
+        except Exception:
+            pass
+        form_footer = c.CTkFrame(form_inner, fg_color=pal["surface"], corner_radius=0)
+        form_footer.pack(fill="x", pady=(10, 0))
+        c.CTkLabel(
+            form_footer,
+            text=self._tr("cadran.support.discord_note"),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="w",
+        ).pack(side="left")
+        self._cadran_ticket_send_btn = self._cadran_button(
+            form_footer,
+            self._tr("cadran.support.send"),
+            self._cadran_send_ticket,
+            primary=True,
+            width=140,
+            height=40,
+            size=11,
+        )
+        self._cadran_ticket_send_btn.pack(side="right")
+        self._cadran_support_status = c.CTkLabel(
+            form_inner,
+            text="",
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="w",
+            justify="left",
+            wraplength=640,
+        )
+        self._cadran_support_status.pack(anchor="w", pady=(6, 0))
+
+        tickets_panel = c.CTkFrame(content, fg_color=pal["surface"], corner_radius=12)
+        tickets_panel.pack(fill="both", expand=True, pady=(12, 0))
+        tickets_inner = c.CTkFrame(tickets_panel, fg_color=pal["surface"], corner_radius=0)
+        tickets_inner.pack(fill="both", expand=True, padx=18, pady=14)
+        c.CTkLabel(
+            tickets_inner,
+            text=self._tr("cadran.support.your_tickets"),
+            text_color=pal["muted"],
+            font=self._cadran_font("mono", 8, "bold"),
+            anchor="w",
+        ).pack(anchor="w", pady=(0, 8))
+        self._cadran_ticket_list = c.CTkFrame(
+            tickets_inner, fg_color=pal["surface"], corner_radius=0
+        )
+        self._cadran_ticket_list.pack(fill="both", expand=True)
+        support_footer = c.CTkLabel(
+            content,
+            text=self._tr(
+                "cadran.support.footer", version=getattr(self, "version", config.CURRENT_VERSION)
+            ),
+            text_color=pal["muted"],
+            font=self._cadran_font("body", 9),
+            anchor="w",
+        )
+        try:
+            support_footer.pack(fill="x", pady=(10, 0), side="bottom", before=form)
+        except Exception:
+            support_footer.pack(fill="x", pady=(10, 0), side="bottom")
+        self._cadran_ticket_rows_sig = None
+        self._cadran_tickets_loading = False
+        self._cadran_screens["support"] = frame
+
+    def _cadran_refresh_tickets(self, fresh_number=None):
+        holder = getattr(self, "_cadran_ticket_list", None)
+        if holder is None:
+            return
+        pal = self._cadran_pal
+        c = self._cadran_ctk
+        try:
+            for child in list(holder.winfo_children()):
+                child.destroy()
+        except Exception:
+            pass
+        if getattr(self, "_cadran_tickets_loading", False):
+            try:
+                c.CTkLabel(
+                    holder,
+                    text=self._tr("cadran.support.loading"),
+                    text_color=pal["muted"],
+                    font=self._cadran_font("body", 9),
+                    anchor="w",
+                ).pack(anchor="w", pady=(4, 0))
+            except Exception:
+                pass
+            return
+        rows = cadran.ticket_rows(getattr(self, "_support_ticket_rows", []) or [], limit=3)
+        if not rows:
+            try:
+                c.CTkLabel(
+                    holder,
+                    text=self._tr("cadran.support.empty"),
+                    text_color=pal["muted"],
+                    font=self._cadran_font("body", 9),
+                    anchor="w",
+                ).pack(anchor="w", pady=(4, 0))
+            except Exception:
+                pass
+            return
+        for row in rows:
+            card = c.CTkFrame(holder, fg_color=pal["field"], corner_radius=10)
+            card.pack(fill="x", pady=(0, 8))
+            left = c.CTkFrame(card, fg_color=pal["field"], corner_radius=0)
+            left.pack(side="left", fill="x", expand=True, padx=14, pady=10)
+            title = f"#{row['number']} · {row['description'][:72]}"
+            c.CTkLabel(
+                left,
+                text=title,
+                text_color=pal["text"],
+                font=self._cadran_font("body", 10, "bold"),
+                anchor="w",
+            ).pack(anchor="w")
+            c.CTkLabel(
+                left,
+                text=row["date"],
+                text_color=pal["faint"],
+                font=self._cadran_font("body", 8),
+                anchor="w",
+            ).pack(anchor="w", pady=(2, 0))
+            status_key = "cadran.support.status." + row["status"]
+            status_text = self._tr(status_key)
+            if status_text == status_key:
+                status_text = row["status"]
+            is_open = row["status"] in ("open", "new", "seen", "pending")
+            status_lbl = c.CTkLabel(
+                card,
+                text=status_text,
+                text_color=pal["accent"] if is_open else pal["faint"],
+                font=self._cadran_font("body", 9, "bold"),
+                anchor="e",
+            )
+            status_lbl.pack(side="right", padx=14)
+            try:
+                card.bind("<Enter>", lambda _e, w=card, l=left, p=pal["ticket_hover"]: (w.configure(fg_color=p), l.configure(fg_color=p)))
+                card.bind("<Leave>", lambda _e, w=card, l=left, p=pal["field"]: (w.configure(fg_color=p), l.configure(fg_color=p)))
+            except Exception:
+                pass
+
+    def _cadran_send_ticket(self):
+        if getattr(self, "_support_ticket_sending", False):
+            return
+        try:
+            subject = str(self._cadran_ticket_subject.get() or "").strip()[:120]
+        except Exception:
+            subject = ""
+        try:
+            message = str(self._cadran_ticket_message.get("1.0", "end-1c") or "").strip()[:1800]
+        except Exception:
+            message = ""
+        status = getattr(self, "_cadran_support_status", None)
+        pal = self._cadran_pal
+        if not subject or not message:
+            if status is not None:
+                try:
+                    status.configure(
+                        text=self._tr("cadran.support.missing"),
+                        text_color=pal["danger"],
+                    )
+                except Exception:
+                    pass
+            return
+        self._support_ticket_sending = True
+        try:
+            self._cadran_ticket_send_btn.set_enabled(False)
+            self._cadran_ticket_send_btn.set_text(self._tr("cadran.support.sending"))
+        except Exception:
+            pass
+        if status is not None:
+            try:
+                status.configure(text=self._tr("cadran.support.sending"), text_color=pal["muted"])
+            except Exception:
+                pass
+
+        def worker():
+            try:
+                path, report_text = support.write_support_report(
+                    data_dir=config.DATA_DIR,
+                    log_path=config.LOG_PATH,
+                    settings_path=config.SETTINGS_PATH,
+                    batch_path=config.BATCH_STATE_PATH,
+                    version=getattr(self, "version", config.CURRENT_VERSION),
+                    language=i18n.get_language(),
+                    return_text=True,
+                )
+                report = support.build_ticket_report(path, report_text)
+            except Exception as exc:
+                result = {
+                    "ok": False,
+                    "error": "report_failed",
+                    "detail": f"{exc.__class__.__name__}: {exc}",
+                }
+            else:
+                try:
+                    from .hwid import candidate_hwids
+
+                    hwids = candidate_hwids()
+                    hwid = hwids[0] if hwids else ""
+                except Exception:
+                    hwid = ""
+                result = support.create_ticket(
+                    getattr(self, "supabase", None),
+                    username=getattr(self, "username", ""),
+                    license_key=getattr(self, "license_key", ""),
+                    hwid=hwid,
+                    version=getattr(self, "version", config.CURRENT_VERSION),
+                    os_name=support.system_label(),
+                    description=f"{subject}\n\n{message}"[:500],
+                    report=report,
+                )
+            scheduler = getattr(self, "_cadran_schedule", None)
+            if callable(scheduler):
+                scheduler(self, self._cadran_ticket_done, result)
+            else:
+                try:
+                    self.after(0, lambda: self._cadran_ticket_done(result))
+                except Exception:
+                    self._cadran_ticket_done(result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _cadran_ticket_done(self, result):
+        self._support_ticket_sending = False
+        if getattr(self, "_closed", False):
+            return
+        pal = self._cadran_pal
+        status = getattr(self, "_cadran_support_status", None)
+        try:
+            self._cadran_ticket_send_btn.set_enabled(True)
+            self._cadran_ticket_send_btn.set_text(self._tr("cadran.support.send"))
+        except Exception:
+            pass
+        if isinstance(result, dict) and result.get("ok") is True:
+            number = result.get("ticket_number")
+            try:
+                self._cadran_ticket_subject.delete(0, "end")
+                self._cadran_ticket_message.delete("1.0", "end")
+            except Exception:
+                pass
+            if status is not None:
+                try:
+                    status.configure(
+                        text=self._tr("cadran.support.sent", number=number),
+                        text_color=pal["accent"],
+                    )
+                except Exception:
+                    pass
+            self._cadran_toast(self._tr("cadran.support.sent", number=number))
+            refresher = getattr(self, "refresh_my_tickets", None)
+            if callable(refresher):
+                try:
+                    refresher()
+                except Exception:
+                    pass
+            gen = getattr(self, "_cadran_gen", 0)
+
+            def back_home():
+                if gen != getattr(self, "_cadran_gen", 0) or getattr(self, "_closed", False):
+                    return
+                if getattr(self, "_cadran_tab", "") == "support":
+                    self._cadran_show_tab("activity", from_down=True)
+
+            try:
+                self.after(900, back_home)
+            except Exception:
+                pass
+            return
+        message = ""
+        try:
+            message = self._support_ticket_error_text(result)
+        except Exception:
+            message = self._tr("support.ticket.error.server_error")
+        if status is not None:
+            try:
+                status.configure(text=message, text_color=pal["danger"])
+            except Exception:
+                pass
+
+    # -- periodic sync ---------------------------------------------------
+    def _cadran_tick(self, gen=None):
+        if gen is not None and gen != getattr(self, "_cadran_gen", 0):
+            return
+        if getattr(self, "_closed", False):
+            return
+        try:
+            self._cadran_update_activity()
+        except Exception:
+            pass
+        if getattr(self, "_cadran_tab", None) == "support":
+            rows = getattr(self, "_support_ticket_rows", []) or []
+            try:
+                signature = tuple(
+                    (
+                        row.get("ticket_number"),
+                        row.get("status"),
+                        row.get("description"),
+                    )
+                    for row in rows
+                    if isinstance(row, dict)
+                )
+            except Exception:
+                signature = None
+            if signature != getattr(self, "_cadran_ticket_rows_sig", None):
+                self._cadran_ticket_rows_sig = signature
+                if getattr(self, "_cadran_tickets_loading", False) and rows:
+                    self._cadran_tickets_loading = False
+                self._cadran_refresh_tickets()
+        if getattr(self, "_cadran_busy", False) or getattr(self, "_cadran_arch_anim", False):
+            delay = 60
+        elif getattr(self, "_cadran_tab", None) == "activity":
+            delay = 180
+        else:
+            delay = 300
+        try:
+            self._cadran_tick_job = self.after(delay, lambda g=gen: self._cadran_tick(g))
+        except Exception:
+            self._cadran_tick_job = None
