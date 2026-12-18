@@ -37,9 +37,9 @@ jobs:
           python -m pip install --only-binary=cryptography -r requirements.txt pytest ruff pyyaml
 
       - name: Install Playwright Chromium for browser tests
-        # The runner image already has the browser libraries. --with-deps fails
-        # on the Ubuntu 26.04 runner, and the browser tests skip when Chromium
-        # cannot start, so a dependency error must not block the release.
+        # Playwright does not support the Ubuntu 26.04 runner yet. Browser
+        # tests skip when Chromium cannot start, so this optional install must
+        # not block lint and the rest of the release test suite.
         continue-on-error: true
         run: python -m playwright install chromium
 

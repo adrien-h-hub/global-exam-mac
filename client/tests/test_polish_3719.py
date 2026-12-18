@@ -67,6 +67,7 @@ def test_settings_backup_panel_exports_and_restores(tmp_path, monkeypatch):
     dashboard._cadran_rebuild = lambda **kwargs: rebuilds.append(kwargs)
     export_path = str(tmp_path / "orbit-backup.json")
     import tkinter.filedialog as filedialog
+    import tkinter.messagebox as messagebox
 
     monkeypatch.setattr(
         filedialog, "asksaveasfilename", lambda **kwargs: export_path, raising=False
@@ -83,7 +84,7 @@ def test_settings_backup_panel_exports_and_restores(tmp_path, monkeypatch):
         filedialog, "askopenfilename", lambda **kwargs: export_path, raising=False
     )
     monkeypatch.setattr(
-        filedialog, "askyesno", lambda *args, **kwargs: True, raising=False
+        messagebox, "askyesno", lambda *args, **kwargs: True, raising=False
     )
     assert dashboard._cadran_backup_restore() is True
     assert state.load_settings(settings_path)["activities"] == 4
