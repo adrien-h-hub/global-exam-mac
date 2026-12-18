@@ -1,5 +1,27 @@
 # OrbitAutoPilot release notes
 
+## 3.7.18
+
+### Français
+
+Cette version ajoute le tableau de bord Cadran et trois fonctions gratuites, sans migration de base de données. Les correctifs 3.7.14 (mise à jour Windows), 3.7.15 (planificateur), 3.7.16 (activité, mot de passe + coche, Assistance, calendrier horaire, objectifs) et 3.7.17 (Pause, identifiants GlobalExam, relance Windows) restent en place.
+
+- **Tableau de bord Cadran.** Nouvelle interface avec les onglets Activité, Planificateur, Historique, Réglages et Assistance, en français et en anglais, avec thème clair et thème sombre.
+- **Oeil de garde.** Pendant un lot, l'application surveille trois signes : compte GlobalExam déconnecté, même page inchangée pendant 5 minutes, ou fenêtre inconnue qui bloque la page. Le lot s'arrête proprement et une seule carte s'affiche dans l'onglet Activité avec le bouton adapté : Se reconnecter, Réessayer ou Fermer.
+- **Rattrapage de créneau.** Quand un créneau planifié est manqué (ordinateur éteint ou application fermée), une offre apparaît au prochain démarrage dans le Planificateur. L'utilisateur peut rattraper maintenant, déplacer le créneau au prochain jour libre ou l'ignorer. Le créneau de rattrapage est ajouté une seule fois, sans modifier les créneaux hebdomadaires.
+- **Journal de diagnostic caché.** Chaque demande d'assistance envoie automatiquement un journal de diagnostic masqué avec le ticket et l'alerte Discord du propriétaire. Le journal n'est affiché nulle part dans l'application.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.18-windows-x64.zip` et `Global-Exam-Bot-3.7.18-macOS.dmg`.
+
+### English
+
+This release adds the Cadran dashboard and three free features, with no database migration. The 3.7.14 Windows update fix, the 3.7.15 planner, the 3.7.16 features (activity, password + tick, Support, hourly calendar, goals) and the 3.7.17 fixes (Pause, GlobalExam credentials, Windows relaunch) remain in place.
+
+- **Cadran dashboard.** A new interface with Activity, Planner, History, Settings and Support tabs, in French and English, with light and dark themes.
+- **Oeil de garde watchdog.** During a batch, the app watches three signs: GlobalExam signed out, the same page unchanged for 5 minutes, or an unknown pop-up blocking the page. The batch stops cleanly and one card appears in the Activity tab with the right button: Reconnect, Retry or Close.
+- **Missed-slot catch-up.** When a planned slot is missed (computer off or app closed), an offer appears at the next start in the Planner. The user can catch up now, move the slot to the next free day or ignore it. The catch-up slot is added once and does not change the weekly slots.
+- **Hidden diagnostic log.** Each support request automatically sends a masked diagnostic log with the ticket and the owner's Discord alert. The log is not shown anywhere in the app.
+- **Planned release files.** `Global-Exam-Bot-3.7.18-windows-x64.zip` and `Global-Exam-Bot-3.7.18-macOS.dmg`.
+
 ## 3.7.17
 
 ### Français

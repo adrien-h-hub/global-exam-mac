@@ -2413,9 +2413,7 @@ class CadranMixin:
     # -- Support screen --------------------------------------------------
     def _cadran_build_support(self):
         c = self._cadran_ctk
-        cw = self._cadran_widgets
         pal = self._cadran_pal
-        motion = self._cadran_motion_on
         frame = c.CTkFrame(self._cadran_host, fg_color=pal["bg"], corner_radius=0)
         content = c.CTkFrame(frame, fg_color=pal["bg"], corner_radius=0)
         content.pack(fill="both", expand=True, padx=cadran.PAGE_PADDING, pady=22)

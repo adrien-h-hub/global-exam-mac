@@ -48,7 +48,6 @@ from .orbit import config
 from .orbit import (
     analyzer,
     auth,
-    cadran,
     cadran_ui,
     cadran_widgets,
     health,

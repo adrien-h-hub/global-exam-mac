@@ -1,6 +1,6 @@
 # OrbitAutoPilot security and data note
 
-Last updated: 2026-12-16 · Current release: 3.7.17
+Last updated: 2026-12-18 · Current release: 3.7.18
 
 OrbitAutoPilot (published as **Global Exam Bot**) is a desktop application for
 macOS 11 or newer (Universal2) and Windows 10 or newer (x64). This document
@@ -169,8 +169,10 @@ confirmation.
 - The distributed macOS and Windows builds are unsigned unless the signing
   secrets are configured. The updater relies on HTTPS and the manifest SHA-256
   digest, and reports `signed` and `notarized` from the manifest.
-- Supported installs are 3.6.0 and newer. The current release is 3.7.17, which
-  adds the support ticket Discord alert (webhook in `ge_secrets.json`), the live
-  Bot screen, background tray mode, hidden GlobalExam sign-in and automatic
-  activity navigation. Versions 3.5.6 and older cannot sign in and should not
-  be distributed.
+- Supported installs are 3.6.0 and newer. The current release is 3.7.18, which
+  adds the Cadran dashboard, the Oeil de garde watchdog, missed-slot catch-up in
+  the planner and a hidden diagnostic log sent with support tickets and Discord
+  alerts. It keeps the support ticket Discord alert (webhook in
+  `ge_secrets.json`), the live Bot screen, background tray mode, hidden
+  GlobalExam sign-in and automatic activity navigation. Versions 3.5.6 and older
+  cannot sign in and should not be distributed.

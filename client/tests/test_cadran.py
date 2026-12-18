@@ -6,7 +6,7 @@ import types
 import pytest
 
 from client import app
-from client.orbit import cadran, config, history, i18n, planner, progress, state
+from client.orbit import cadran, i18n, planner, progress, state
 from client.tests.test_dashboard_build import FakeCtk, FakeWidget
 
 
