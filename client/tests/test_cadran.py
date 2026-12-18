@@ -73,8 +73,11 @@ class FakeCadranWidget(FakeWidget):
     def set_state(self, ratio, caption, number, activity):
         self.state = (ratio, caption, number, activity)
 
-    def set_data(self, ratios, goal_ratio, goal_text, day_labels, animate=True):
+    def set_data(
+        self, ratios, goal_ratio, goal_text, day_labels, animate=True, catchup_flags=None
+    ):
         self.data = (ratios, goal_ratio, goal_text, day_labels, animate)
+        self.catchup_flags = list(catchup_flags or [])
 
 
 class FakeEntry(FakeWidget):
@@ -392,6 +395,43 @@ def test_chart_models_have_seven_days_and_goal_lines():
     assert model["summary"]["activities"] >= 1
 
 
+def test_chart_models_mark_catchup_sessions():
+    now = datetime(2026, 12, 18, 12, 0).astimezone()
+    today = now.date().isoformat()
+    state = {
+        "sessions": [
+            {
+                "id": "catchup:" + today + "T09:00-10:00",
+                "date": today,
+                "start": "09:00",
+                "end": "10:00",
+                "planned_minutes": 60,
+                "actual_minutes": 45.0,
+                "status": "completed",
+                "at": 1.0,
+            },
+            {
+                "id": "catchup:2026-12-01T09:00-10:00",
+                "date": "2026-12-01",
+                "start": "09:00",
+                "end": "10:00",
+                "planned_minutes": 60,
+                "actual_minutes": 90.0,
+                "status": "completed",
+                "at": 0.5,
+            },
+        ]
+    }
+    model = cadran.chart_models([], state, now=now, language="en")
+    assert model["summary"]["catchup_sessions"] == 1
+    assert model["summary"]["catchup_minutes"] == 45.0
+    assert sum(day["catchup_count"] for day in model["days"]) == 1
+    for chart in model["charts"]:
+        assert len(chart["catchup_flags"]) == 7
+        assert chart["catchup_flags"] == [day["catchup_count"] > 0 for day in model["days"]]
+        assert sum(chart["catchup_flags"]) == 1
+
+
 def test_plot_points_stay_inside_bounds():
     points = cadran.chart_plot_points([0.0, 0.5, 1.0], 200, 100, top=8, bottom=8)
     assert len(points) == 3
@@ -549,6 +589,40 @@ def test_history_tab_draws_three_charts(monkeypatch):
         assert len(slot["plot"].data[3]) == 7
         assert slot["value"].kwargs["text"] != "—"
     assert "80" in dashboard._cadran_charts["score"]["value"].kwargs["text"]
+
+
+def test_history_and_planner_show_catchup_sessions(monkeypatch):
+    _patch_widgets(monkeypatch)
+    dashboard = _cadran_dashboard()
+    now = datetime.now().astimezone()
+    today = now.date().isoformat()
+    dashboard._planner_state = planner.normalise_state(
+        {
+            "catchup": {"count": 1, "minutes": 60},
+            "catchup_slots": [
+                {"id": "catchup:slot", "date": today, "start": "09:00", "end": "10:00"}
+            ],
+            "sessions": [
+                {
+                    "id": "catchup:done",
+                    "date": today,
+                    "start": "08:00",
+                    "end": "09:00",
+                    "planned_minutes": 60,
+                    "actual_minutes": 60.0,
+                    "status": "completed",
+                    "at": 1.0,
+                }
+            ],
+        }
+    )
+    dashboard._cadran_mount()
+    dashboard._cadran_show_tab("history", animate=False)
+    assert "1" in dashboard._cadran_history_catchup_lbl.kwargs["text"]
+    for slot in dashboard._cadran_charts.values():
+        assert True in slot["plot"].catchup_flags
+    dashboard._cadran_show_tab("planner", animate=False)
+    assert "1" in dashboard._cadran_plan_catchup_lbl.kwargs["text"]
 
 
 def test_settings_saves_credentials_and_switches(monkeypatch):

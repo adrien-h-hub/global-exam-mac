@@ -1,0 +1,266 @@
+"""Real Tk/CustomTkinter layout checks for Cadran in EN/FR and light/dark.
+
+These tests open a real window under a display (CI uses Xvfb).  They check that
+every visible widget stays inside its screen, that key controls are visible and
+do not overlap, and they save a screenshot when the display allows it.
+"""
+
+import os
+import platform
+import time
+import types
+from datetime import datetime, timedelta
+
+import pytest
+
+from client import app
+from client.orbit import cadran, config, i18n, planner, progress, state
+
+pytest.importorskip("tkinter")
+ctk = pytest.importorskip("customtkinter")
+
+pytestmark = pytest.mark.skipif(
+    not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")),
+    reason="Real UI tests need a display (CI uses xvfb-run).",
+)
+
+
+class _RealCadran(app.cadran_ui.CadranMixin, ctk.CTk):
+    pass
+
+
+def _sample_planner_state():
+    today = datetime.now().date()
+    return planner.normalise_state(
+        {
+            "enabled": True,
+            "deadline": (today + timedelta(days=10)).isoformat(),
+            "needed_minutes": 600,
+            "goal_activities": 20,
+            "activities_done": 4,
+            "target_score_percent": 80,
+            "score_correct": 30,
+            "score_total": 40,
+            "slots": {str(today.weekday()): [{"start": "09:00", "end": "10:00"}]},
+            "catchup": {"count": 1, "minutes": 60},
+            "catchup_slots": [
+                {
+                    "id": "catchup:ui",
+                    "date": today.isoformat(),
+                    "start": "18:00",
+                    "end": "19:00",
+                }
+            ],
+            "sessions": [
+                {
+                    "id": "catchup:ui-done",
+                    "date": today.isoformat(),
+                    "start": "08:00",
+                    "end": "09:00",
+                    "planned_minutes": 60,
+                    "actual_minutes": 60.0,
+                    "status": "completed",
+                    "at": 1.0,
+                }
+            ],
+        }
+    )
+
+
+def _make_dashboard(light, language):
+    i18n.set_language(language)
+    ctk.set_appearance_mode("light" if light else "dark")
+    root = _RealCadran()
+    root.withdraw()
+    root.geometry("1120x760+0+0")
+    root.title("Cadran real UI check")
+    root.appearance = "light" if light else "dark"
+    root.version = config.CURRENT_VERSION
+    root.platform_name = platform.system() or "Linux"
+    root.username = "adrien"
+    root.license_key = "KEY"
+    root.supabase = None
+    root.db_status = True
+    root._full_size = (1120, 760)
+    root.settings = state.normalise_settings({})
+    root._use_cadran = True
+    root._cadran_light = bool(light)
+    root._cadran_remember = True
+    root._cadran_minimize_to_tray = True
+    root._cadran_auto_update = True
+    root._cadran_tab = "activity"
+    root._planner_state = _sample_planner_state()
+    root._planner_selected_hours = {day: set() for day in range(7)}
+    root.planner_hour_buttons = {}
+    root.planner_enabled_switch = None
+    root.bot = types.SimpleNamespace(
+        authorized_email="adrien@example.com",
+        running=False,
+        browser_ready=False,
+        engine_alive=False,
+        target_activities=0,
+        completed_activities=0,
+        engine_error=None,
+        guard_dismiss_popup=False,
+    )
+    root._live_progress_payload = {}
+    root._live_progress_tracker = progress.ProgressTracker()
+    root._support_ticket_rows = []
+    root._closed = False
+    root.question_count = 20
+    root._globalexam_email = "adrien@example.com"
+    root._globalexam_password = "secret"
+    root._globalexam_password_saved = True
+    root.append_log = lambda message: None
+    root._save_settings_now = lambda: None
+    root._tr = lambda key, **kwargs: i18n.t(key, **kwargs)
+    root._cadran_ctk = ctk
+    root._cadran_widgets = app.cadran_widgets
+    root._cadran_make_font = app._font
+    root._cadran_schedule = app.schedule_ui
+    root._cadran_ui = None
+    now = datetime.now().astimezone()
+    root._history_entries = lambda: [
+        {
+            "finished_at": now.isoformat(),
+            "target": 2,
+            "completed": 2,
+            "minutes": 5,
+            "score": 80,
+            "status": "completed",
+        }
+    ]
+    root.deiconify()
+    root._cadran_mount()
+    root.update_idletasks()
+    root.update()
+    time.sleep(0.05)
+    root.update()
+    return root
+
+
+def _descendants(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _descendants(child)
+
+
+def _inside(child, parent, tolerance=2):
+    cx = child.winfo_rootx()
+    cy = child.winfo_rooty()
+    cw = child.winfo_width()
+    ch = child.winfo_height()
+    px = parent.winfo_rootx()
+    py = parent.winfo_rooty()
+    pw = parent.winfo_width()
+    ph = parent.winfo_height()
+    return (
+        cx >= px - tolerance
+        and cy >= py - tolerance
+        and cx + cw <= px + pw + tolerance
+        and cy + ch <= py + ph + tolerance
+    )
+
+
+def _overlaps(first, second):
+    ax = first.winfo_rootx()
+    ay = first.winfo_rooty()
+    bx = second.winfo_rootx()
+    by = second.winfo_rooty()
+    aw, ah = first.winfo_width(), first.winfo_height()
+    bw, bh = second.winfo_width(), second.winfo_height()
+    return not (ax + aw <= bx or bx + bw <= ax or ay + ah <= by or by + bh <= ay)
+
+
+def _grab(root, path):
+    try:
+        from PIL import ImageGrab
+
+        if platform.system() == "Linux":
+            image = ImageGrab.grab(xdisplay=os.environ.get("DISPLAY"))
+        else:
+            image = ImageGrab.grab()
+        box = (
+            root.winfo_rootx(),
+            root.winfo_rooty(),
+            root.winfo_rootx() + root.winfo_width(),
+            root.winfo_rooty() + root.winfo_height(),
+        )
+        shot = image.crop(box)
+        shot.save(path)
+        extrema = shot.convert("RGB").getextrema()
+        return max(high - low for low, high in extrema) > 20
+    except Exception:
+        return None
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+@pytest.mark.parametrize("light", [False, True])
+def test_cadran_real_window_layout_all_tabs(light, language, tmp_path):
+    previous_language = i18n.get_language()
+    root = _make_dashboard(light, language)
+    try:
+        assert root.winfo_width() >= 1100
+        assert root.winfo_height() >= 740
+        for tab in cadran.TAB_IDS:
+            root._cadran_show_tab(tab, animate=False)
+            root.update_idletasks()
+            root.update()
+            frame = root._cadran_screens[tab]
+            assert frame.winfo_ismapped(), f"{tab} is not visible"
+            assert frame.winfo_width() >= 900
+            assert frame.winfo_height() >= 600
+            for child in _descendants(frame):
+                if not child.winfo_ismapped():
+                    continue
+                if child.winfo_width() <= 1 or child.winfo_height() <= 1:
+                    continue
+                assert _inside(child, frame), (
+                    f"{language}/{'light' if light else 'dark'} {tab}: "
+                    f"{child} is outside the screen at "
+                    f"{child.winfo_rootx()},{child.winfo_rooty()} "
+                    f"{child.winfo_width()}x{child.winfo_height()}"
+                )
+            if tab == "activity":
+                assert root._cadran_primary_btn.winfo_ismapped()
+                assert not _overlaps(root._cadran_primary_btn, root._cadran_live_btn)
+            elif tab == "planner":
+                assert root._cadran_plan_save_btn.winfo_ismapped()
+                assert root._cadran_catchup_card.winfo_ismapped()
+                buttons = [
+                    root._cadran_catchup_now_btn,
+                    root._cadran_catchup_move_btn,
+                    root._cadran_catchup_dismiss_btn,
+                ]
+                for button in buttons:
+                    assert button.winfo_ismapped()
+                    assert button.winfo_width() >= 40
+                for index, first in enumerate(buttons):
+                    for second in buttons[index + 1 :]:
+                        assert not _overlaps(first, second)
+            elif tab == "history":
+                cards = [slot["card"] for slot in root._cadran_charts.values()]
+                assert len(cards) == 3
+                for card in cards:
+                    assert card.winfo_ismapped()
+                    assert card.winfo_height() >= 60
+                for index, first in enumerate(cards):
+                    for second in cards[index + 1 :]:
+                        assert not _overlaps(first, second)
+                assert "1" in root._cadran_history_catchup_lbl.cget("text")
+            elif tab == "support":
+                assert root._cadran_ticket_send_btn.winfo_ismapped()
+            show = _grab(
+                root,
+                tmp_path / f"cadran-{language}-{'light' if light else 'dark'}-{tab}.png",
+            )
+            if show is not None:
+                assert show, f"blank screenshot for {tab}"
+    finally:
+        root._closed = True
+        try:
+            root.destroy()
+        except Exception:
+            pass
+        ctk.set_appearance_mode("dark")
+        i18n.set_language(previous_language)

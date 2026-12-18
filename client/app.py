@@ -9955,6 +9955,18 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
                         handler(payload_data)
                     except Exception:
                         pass
+                reason = str(payload_data.get("reason") or "stuck")
+                if reason not in ("logged_out", "stuck", "unknown_popup"):
+                    reason = "stuck"
+                sender = getattr(self, "_send_notification", None)
+                if callable(sender):
+                    try:
+                        sender(
+                            self._tr("cadran.guard." + reason + ".title"),
+                            self._tr("cadran.guard." + reason + ".body"),
+                        )
+                    except Exception:
+                        pass
                 setter = getattr(self, "_set_live_progress_state", None)
                 if callable(setter):
                     setter(progress.STATE_PAUSED)
@@ -14783,6 +14795,10 @@ def main(argv=None):
         # emit() tolerates a windowed bundle where sys.stdout is None.
         config.emit(json.dumps(support.gather_diagnostics(), indent=2, sort_keys=True))
         return 0
+    if "--live-check" in argv:
+        from .orbit import live_check
+
+        return live_check.run_cli()
     if "--export-support-bundle" in argv:
         index = argv.index("--export-support-bundle")
         directory = argv[index + 1] if index + 1 < len(argv) else None

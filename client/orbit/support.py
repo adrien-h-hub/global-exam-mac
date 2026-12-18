@@ -331,7 +331,9 @@ def redact_log_line(line):
         text = re.sub(r"'[^']*'", "'***'", text)
         return re.sub(r'"[^"]*"', '"***"', text)
     if "[RESOLVE]" in text and "labels:" in text:
-        return re.sub(r"\(labels:.*?\)", "(labels: ***)", text)
+        if "(labels:" in text:
+            return re.sub(r"\(labels:[^)]*\)", "(labels: ***)", text)
+        return re.sub(r"labels:.*$", "labels: ***", text)
     return text
 
 

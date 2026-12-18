@@ -653,6 +653,7 @@ class CadranPlot(tk.Canvas):
         self._goal_ratio = 0.0
         self._goal_text = ""
         self._day_labels = []
+        self._catchup_flags = []
         self._progress = 1.0
         self._anim_token = 0
         try:
@@ -666,11 +667,20 @@ class CadranPlot(tk.Canvas):
             self._width = width
             self._draw()
 
-    def set_data(self, ratios, goal_ratio, goal_text, day_labels, animate=True):
+    def set_data(
+        self,
+        ratios,
+        goal_ratio,
+        goal_text,
+        day_labels,
+        animate=True,
+        catchup_flags=None,
+    ):
         self._ratios = list(ratios or [])
         self._goal_ratio = cadran.clamp01(goal_ratio)
         self._goal_text = str(goal_text or "")
         self._day_labels = list(day_labels or [])
+        self._catchup_flags = list(catchup_flags or [])
         self._anim_token += 1
         token = self._anim_token
         if not animate or not self._motion:
@@ -766,6 +776,22 @@ class CadranPlot(tk.Canvas):
                         y + radius,
                         fill=pal["accent"],
                         outline="",
+                    )
+            # Ring the points that include a catch-up session.
+            for index, (x, y) in enumerate(points):
+                flagged = index < len(self._catchup_flags) and self._catchup_flags[index]
+                local = cadran.clamp01((self._progress - index * 0.11) / 0.30)
+                if not flagged or local <= 0.0:
+                    continue
+                ring = 8.5 * cadran.ease_out_back(local)
+                if ring > 0.5:
+                    self.create_oval(
+                        x - ring,
+                        y - ring,
+                        x + ring,
+                        y + ring,
+                        outline=pal["accent"],
+                        width=2,
                     )
             count = len(self._ratios)
             for index, label in enumerate(self._day_labels):

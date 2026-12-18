@@ -226,6 +226,7 @@ def test_cadran_guard_card_shows_one_action_and_resumes(monkeypatch):
 
 def test_app_guard_event_stops_batch_and_keeps_card_payload(monkeypatch):
     received = []
+    notifications = []
     dashboard = types.SimpleNamespace(
         _closed=False,
         bot=types.SimpleNamespace(running=True),
@@ -234,6 +235,8 @@ def test_app_guard_event_stops_batch_and_keeps_card_payload(monkeypatch):
         _set_live_progress_state=lambda state: None,
         _sync_action_buttons=lambda: None,
         _refresh_next_step=lambda: None,
+        _send_notification=lambda *args: notifications.append(args),
+        _tr=lambda key, **kwargs: i18n.t(key, **kwargs),
     )
     monkeypatch.setattr(app, "schedule_ui", lambda widget, callback, *args: callback(*args))
     payload = {"reason": "stuck", "action": "retry"}
@@ -241,6 +244,35 @@ def test_app_guard_event_stops_batch_and_keeps_card_payload(monkeypatch):
     assert dashboard.bot.running is False
     assert dashboard.countdown_active is False
     assert received == [payload]
+    # A user on another tab or in the tray still gets a desktop notification.
+    assert notifications == [
+        (i18n.t("cadran.guard.stuck.title"), i18n.t("cadran.guard.stuck.body"))
+    ]
+
+
+def test_app_guard_notification_uses_each_reason(monkeypatch):
+    monkeypatch.setattr(app, "schedule_ui", lambda widget, callback, *args: callback(*args))
+    for reason in ("logged_out", "stuck", "unknown_popup"):
+        notifications = []
+        dashboard = types.SimpleNamespace(
+            _closed=False,
+            bot=types.SimpleNamespace(running=True),
+            countdown_active=True,
+            _set_live_progress_state=lambda state: None,
+            _sync_action_buttons=lambda: None,
+            _refresh_next_step=lambda: None,
+            _send_notification=lambda *args: notifications.append(args),
+            _tr=lambda key, **kwargs: i18n.t(key, **kwargs),
+        )
+        app.GlobalExamDashboard.on_engine_event(
+            dashboard, "guard_alert", {"reason": reason}
+        )
+        assert notifications == [
+            (
+                i18n.t("cadran.guard." + reason + ".title"),
+                i18n.t("cadran.guard." + reason + ".body"),
+            )
+        ]
 
 
 # -- Planner catch-up --------------------------------------------------------
@@ -322,6 +354,120 @@ def test_planner_catchup_ignores_missing_space_and_keeps_offer():
     assert new["catchup_slots"] == []
 
 
+def _empty_day_missed_state():
+    state = planner.normalise_state(
+        {
+            "deadline": "2026-12-20",
+            "needed_minutes": 60,
+            "slots": {"2": [{"start": "09:00", "end": "10:00"}]},
+        }
+    )
+    state = planner.set_enabled(state, True, now=datetime(2026, 12, 16, 8, 0))
+    state, _, events, _ = planner.tick(
+        state, now=datetime(2026, 12, 16, 11, 0), bot_running=False
+    )
+    assert any(item["type"] == "slot_missed" for item in events)
+    return state
+
+
+def _multi_missed_state():
+    state = planner.normalise_state(
+        {
+            "deadline": "2026-12-20",
+            "needed_minutes": 180,
+            "slots": {
+                "2": [
+                    {"start": "09:00", "end": "10:00"},
+                    {"start": "11:00", "end": "12:00"},
+                ]
+            },
+        }
+    )
+    state = planner.set_enabled(state, True, now=datetime(2026, 12, 16, 8, 0))
+    state, _, events, _ = planner.tick(
+        state, now=datetime(2026, 12, 16, 12, 30), bot_running=False
+    )
+    assert any(item["type"] == "slot_missed" for item in events)
+    assert state["catchup"]["count"] == 2
+    assert state["catchup"]["minutes"] == 120
+    return state
+
+
+def test_planner_move_catchup_uses_an_empty_future_day():
+    state = _empty_day_missed_state()
+    new, entry = planner.move_catchup(state, now=datetime(2026, 12, 16, 11, 0))
+    assert entry is not None
+    assert entry["date"] == "2026-12-17"
+    assert entry["start"] == "09:00"
+    assert entry["end"] == "10:00"
+    assert new["catchup"] is None
+    assert new["catchup_slots"][0]["date"] == "2026-12-17"
+
+
+def test_planner_catchup_places_every_missed_slot():
+    state = _multi_missed_state()
+    moved, entry = planner.move_catchup(state, now=datetime(2026, 12, 16, 12, 30))
+    assert entry["count"] == 2
+    assert [(item["date"], item["start"], item["end"]) for item in moved["catchup_slots"]] == [
+        ("2026-12-17", "09:00", "10:00"),
+        ("2026-12-17", "10:00", "11:00"),
+    ]
+    assert moved["catchup"] is None
+
+    now_state, now_entry = planner.start_catchup(
+        state, now=datetime(2026, 12, 16, 12, 30)
+    )
+    assert now_entry["count"] == 2
+    assert [(item["start"], item["end"]) for item in now_state["catchup_slots"]] == [
+        ("12:30", "13:30"),
+        ("13:30", "14:30"),
+    ]
+    assert now_state["catchup"] is None
+
+
+def test_planner_catchup_summary_counts_planned_and_finished_sessions():
+    state = _multi_missed_state()
+    moved, _entry = planner.move_catchup(state, now=datetime(2026, 12, 16, 12, 30))
+    summary = planner.catchup_summary(moved)
+    assert summary == {
+        "planned": 2,
+        "planned_minutes": 120,
+        "done": 0,
+        "done_minutes": 0.0,
+    }
+    moved["sessions"].append(
+        {
+            "id": moved["catchup_slots"][0]["id"],
+            "date": "2026-12-17",
+            "start": "09:00",
+            "end": "10:00",
+            "planned_minutes": 60,
+            "actual_minutes": 42.0,
+            "status": "completed",
+            "at": 1.0,
+        }
+    )
+    moved["sessions"].append(
+        {
+            "id": "catchup:cancelled",
+            "date": "2026-12-17",
+            "start": "10:00",
+            "end": "11:00",
+            "planned_minutes": 60,
+            "actual_minutes": 0.0,
+            "status": "cancelled",
+            "at": 2.0,
+        }
+    )
+    summary = planner.catchup_summary(moved)
+    assert summary == {
+        "planned": 1,
+        "planned_minutes": 60,
+        "done": 1,
+        "done_minutes": 42.0,
+    }
+
+
 # -- Cadran planner catch-up UI ---------------------------------------------
 
 class _FixedDateTime(datetime):
@@ -362,6 +508,32 @@ def test_cadran_catchup_card_buttons_update_planner_state(monkeypatch):
     assert dashboard._cadran_catchup_dismiss() is True
     assert saved[-1]["catchup"] is None
     assert saved[-1]["catchup_slots"] == []
+
+
+def test_cadran_catchup_card_reports_multiple_slots(monkeypatch):
+    _patch_widgets(monkeypatch)
+    i18n.set_language("en")
+    monkeypatch.setattr(app.cadran_ui, "datetime", _FixedDateTime)
+    saved = []
+    monkeypatch.setattr(
+        app.cadran_ui.planner, "save_state", lambda *args: saved.append(args[1])
+    )
+    monkeypatch.setattr(app.cadran_ui.planner, "load_state", lambda *args: None)
+    dashboard = _cadran_dashboard()
+    dashboard._planner_state = _multi_missed_state()
+    dashboard._cadran_mount()
+    dashboard._cadran_show_tab("planner", animate=False)
+    dashboard._cadran_refresh_planner(animate=False)
+    assert dashboard._cadran_catchup_move() is True
+    assert len(saved[-1]["catchup_slots"]) == 2
+    assert saved[-1]["catchup"] is None
+    assert "2" in dashboard._cadran_planner_status.kwargs["text"]
+    assert "2" in dashboard._cadran_plan_catchup_lbl.kwargs["text"]
+
+    dashboard._planner_state = _multi_missed_state()
+    assert dashboard._cadran_catchup_now() is True
+    assert len(saved[-1]["catchup_slots"]) == 2
+    assert "2" in dashboard._cadran_planner_status.kwargs["text"]
 
 
 # -- Hidden diagnostic log in support ---------------------------------------

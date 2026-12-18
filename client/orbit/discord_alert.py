@@ -82,9 +82,17 @@ def _diagnostic_log_excerpt(report=None, diagnostic_log=None, limit=DIAGNOSTIC_L
             text = str(lines)
         if not text.strip():
             text = str(report.get("report_text") or "")
-    text = "\n".join(
-        line.rstrip() for line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
-    ).strip()
+    lines = [
+        line.rstrip()
+        for line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    ]
+    try:
+        from . import support
+
+        lines = support.redact_log_lines(lines)
+    except Exception:
+        pass
+    text = "\n".join(lines).strip()
     if not text:
         return ""
     limit = max(120, int(limit or DIAGNOSTIC_LOG_LIMIT))

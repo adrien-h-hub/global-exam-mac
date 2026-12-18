@@ -491,6 +491,31 @@ def chart_models(entries, planner_state, now=None, language="fr"):
     day_labels = [
         weekday_short_title(monday.weekday() + index, language) for index in range(7)
     ]
+    catchup_by_day = {}
+    catchup_minutes_by_day = {}
+    for session in raw_state.get("sessions") or []:
+        if not planner.is_catchup_session(session):
+            continue
+        if str(session.get("status") or "").lower() == "cancelled":
+            continue
+        day_key = str(session.get("date") or "").strip()
+        if not day_key:
+            continue
+        catchup_by_day[day_key] = catchup_by_day.get(day_key, 0) + 1
+        catchup_minutes_by_day[day_key] = catchup_minutes_by_day.get(day_key, 0.0) + float(
+            session.get("actual_minutes") or 0.0
+        )
+    series_dates = [
+        item["date"].isoformat()
+        if hasattr(item.get("date"), "isoformat")
+        else str(item.get("date") or "")
+        for item in series
+    ]
+    catchup_counts = [int(catchup_by_day.get(day_key, 0)) for day_key in series_dates]
+    catchup_flags = [count > 0 for count in catchup_counts]
+    catchup_sessions = sum(catchup_counts)
+    catchup_minutes = sum(catchup_minutes_by_day.get(day_key, 0.0) for day_key in series_dates)
+    days = [dict(item, catchup_count=count) for item, count in zip(series, catchup_counts)]
 
     def build(kind, values, goal, scale_max):
         top = max(1.0, float(scale_max))
@@ -504,6 +529,8 @@ def chart_models(entries, planner_state, now=None, language="fr"):
             "goal_value": goal,
             "day_labels": day_labels,
             "raw": values,
+            "catchup_counts": list(catchup_counts),
+            "catchup_flags": list(catchup_flags),
         }
 
     time_total = sum(values_time)
@@ -514,7 +541,7 @@ def chart_models(entries, planner_state, now=None, language="fr"):
     score_scale = max(100.0, max(values_score))
     activity_scale = max([activity_goal] + values_activity)
     return {
-        "days": series,
+        "days": days,
         "charts": [
             build("time", values_time, time_goal, time_scale),
             build("score", values_score, score_goal, score_scale),
@@ -527,6 +554,8 @@ def chart_models(entries, planner_state, now=None, language="fr"):
             "time_goal": time_goal,
             "score_goal": score_goal,
             "activity_goal": activity_goal,
+            "catchup_sessions": catchup_sessions,
+            "catchup_minutes": round(catchup_minutes, 1),
         },
     }
 

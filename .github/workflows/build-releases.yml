@@ -27,14 +27,17 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Tk runtime (customtkinter imports tkinter)
-        run: sudo apt-get update && sudo apt-get install -y python3-tk
+      - name: Install Tk runtime and virtual display for UI tests
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb
 
       - name: Install dependencies
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
           python -m pip install --only-binary=cryptography -r requirements.txt pytest ruff pyyaml
+
+      - name: Install Playwright Chromium for browser tests
+        run: python -m playwright install --with-deps chromium
 
       - name: Lint Python
         run: ruff check client scripts main.py launcher.py --select E9,F --no-cache
@@ -57,6 +60,9 @@ jobs:
           assert workflow["jobs"], "workflow has no jobs"
           print("workflow jobs:", ", ".join(sorted(workflow["jobs"])))
           PY
+
+      - name: Run Cadran real UI tests
+        run: xvfb-run -a python -m pytest client/tests/test_cadran_ui_real.py -q
 
       - name: Run tests
         run: python -m pytest client/tests -q
@@ -729,3 +735,32 @@ jobs:
           print(json.dumps(data, indent=2))
           PY
           gh release upload "$TAG" "$DMG" downloaded/manifest.json --clobber
+
+  verify-release:
+    name: Verify published release assets
+    needs:
+      - publish
+      - publish-macos
+    if: >-
+      always() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify manifest, assets, checksums and latest link
+        run: |
+          set -euo pipefail
+          python scripts/verify_release.py \
+            --version "$(cat client/VERSION)" \
+            --tag "${GITHUB_REF_NAME}" \
+            --repository "${GITHUB_REPOSITORY}"

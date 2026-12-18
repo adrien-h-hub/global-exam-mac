@@ -1420,6 +1420,14 @@ class CadranMixin:
             anchor="w",
         )
         self._cadran_plan_deadline_foot.pack(anchor="w", pady=(4, 0))
+        self._cadran_plan_catchup_lbl = c.CTkLabel(
+            footer_left,
+            text="",
+            text_color=pal["accent"],
+            font=self._cadran_font("body", 9, "bold"),
+            anchor="w",
+        )
+        self._cadran_plan_catchup_lbl.pack(anchor="w", pady=(2, 0))
         self._cadran_plan_save_btn = self._cadran_button(
             footer,
             self._tr("cadran.save"),
@@ -1541,15 +1549,20 @@ class CadranMixin:
                     pass
             return False
         self._cadran_catchup_save(state)
+        count = int(entry.get("count") or 1)
+        text = self._tr(
+            "cadran.catchup.done_now_many" if count > 1 else "cadran.catchup.done_now",
+            count=count,
+        )
         if status is not None:
             try:
                 status.configure(
-                    text=self._tr("cadran.catchup.done_now"),
+                    text=text,
                     text_color=self._cadran_pal["accent"],
                 )
             except Exception:
                 pass
-        self._cadran_toast(self._tr("cadran.catchup.done_now"))
+        self._cadran_toast(text)
         return True
 
     def _cadran_catchup_move(self):
@@ -1568,8 +1581,10 @@ class CadranMixin:
                     pass
             return False
         self._cadran_catchup_save(state)
+        count = int(entry.get("count") or 1)
         text = self._tr(
-            "cadran.catchup.done_move",
+            "cadran.catchup.done_move_many" if count > 1 else "cadran.catchup.done_move",
+            count=count,
             date=entry.get("date", ""),
             start=entry.get("start", ""),
             end=entry.get("end", ""),
@@ -1698,6 +1713,23 @@ class CadranMixin:
             else:
                 foot = self._tr("cadran.planner.deadline_foot_none")
             self._cadran_plan_deadline_foot.configure(text=foot)
+            catchup_info = planner.catchup_summary(state)
+            catchup_label = getattr(self, "_cadran_plan_catchup_lbl", None)
+            if catchup_label is not None:
+                if catchup_info["planned"] or catchup_info["done"]:
+                    catchup_label.configure(
+                        text=self._tr(
+                            "cadran.planner.catchup_summary",
+                            planned=catchup_info["planned"],
+                            done=catchup_info["done"],
+                            minutes=planner.format_duration(
+                                catchup_info["planned_minutes"]
+                                + int(round(catchup_info["done_minutes"]))
+                            ),
+                        )
+                    )
+                else:
+                    catchup_label.configure(text="")
             self._cadran_week_lbl.configure(text=cadran.week_label(datetime.now(), language))
             switch = getattr(self, "_cadran_plan_enabled", None)
             if switch is not None and bool(switch.get()) != bool(state.get("enabled")):
@@ -1840,6 +1872,14 @@ class CadranMixin:
             font=self._cadran_font("body", 9),
             anchor="e",
         ).pack(side="right")
+        self._cadran_history_catchup_lbl = c.CTkLabel(
+            header,
+            text="",
+            text_color=pal["accent"],
+            font=self._cadran_font("body", 9, "bold"),
+            anchor="e",
+        )
+        self._cadran_history_catchup_lbl.pack(side="right", padx=(0, 14))
         charts_holder = c.CTkFrame(content, fg_color=pal["bg"], corner_radius=0)
         charts_holder.pack(fill="both", expand=True, pady=(12, 0))
         self._cadran_charts = {}
@@ -1926,6 +1966,22 @@ class CadranMixin:
                 "cadran.chart.goal_activity", value=("%g" % summary["activity_goal"])
             ),
         }
+        catchup_label = getattr(self, "_cadran_history_catchup_lbl", None)
+        if catchup_label is not None:
+            try:
+                if int(summary.get("catchup_sessions") or 0) > 0:
+                    catchup_text = self._tr(
+                        "cadran.history.catchup",
+                        count=int(summary.get("catchup_sessions") or 0),
+                        minutes=cadran.format_minutes_short(
+                            summary.get("catchup_minutes") or 0
+                        ),
+                    )
+                else:
+                    catchup_text = self._tr("cadran.history.catchup_none")
+                catchup_label.configure(text=catchup_text)
+            except Exception:
+                pass
         for chart in model["charts"]:
             kind = chart["kind"]
             slot = self._cadran_charts.get(kind)
@@ -1939,6 +1995,7 @@ class CadranMixin:
                     goals.get(kind, ""),
                     chart["day_labels"],
                     animate=animate,
+                    catchup_flags=chart.get("catchup_flags"),
                 )
             except Exception:
                 pass
