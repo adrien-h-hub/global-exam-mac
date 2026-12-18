@@ -677,6 +677,72 @@ _ANSWER_STATE_SCRIPT = r"""
     return false;
 }"""
 
+# Count blank slots and how many hold an answer word. Fill-in-the-blank and
+# sorting slides have no radio or checkbox inputs, so their answers are checked
+# here instead of by selected_answer_count().
+_FILLED_BLANKS_SCRIPT = r"""
+({ words }) => {
+    const norm = (value) => String(value || '')
+        .replace(/[’‘]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const wanted = (words || []).map((item) => norm(item).toLowerCase()).filter(Boolean);
+    const placeholder = /^[_.\-\u2026()\[\]\s?]*$/;
+    const visible = (el) => {
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 4 && rect.height >= 4
+            && style.display !== 'none'
+            && style.visibility !== 'hidden'
+            && parseFloat(style.opacity || '1') >= 0.2;
+    };
+    const blankLike = (el) => {
+        if (el.hasAttribute('data-blank') || el.hasAttribute('data-slot')) return true;
+        if (el.getAttribute('contenteditable') === 'true') return true;
+        const marker = (String(el.className || '') + ' '
+            + String(el.id || '') + ' '
+            + String(el.getAttribute('data-testid') || '')).toLowerCase();
+        if (/(option|bank|choice|chip|token)/.test(marker)) return false;
+        if (el.getAttribute('draggable') === 'true') return false;
+        if (/(^|[^a-z])(blank|blanks|gap|slot|dropzone|drop-zone|drop_zone|answer-slot|answer_slot)([^a-z]|$)/.test(marker)) {
+            return true;
+        }
+        const style = window.getComputedStyle(el);
+        return [style.borderTopStyle, style.borderRightStyle, style.borderBottomStyle, style.borderLeftStyle]
+            .some((value) => value === 'dashed' || value === 'dotted');
+    };
+    const scope = document.querySelector(
+        '[data-question-id], [data-question], .question, .question-container, .exam-question, .quiz-question, [class*="question"]'
+    ) || document.querySelector('#app') || document.body;
+    if (!scope) return { detected: false, filled: 0, total: 0 };
+    const candidates = Array.from(scope.querySelectorAll('*')).filter((el) => {
+        if (['SCRIPT', 'STYLE', 'SVG', 'PATH'].includes(el.tagName)) return false;
+        if (!visible(el) || !blankLike(el)) return false;
+        const raw = String(el.innerText || el.textContent || '');
+        if (raw.length > 80) return false;
+        return true;
+    });
+    const leaves = candidates.filter((el) => !candidates.some(
+        (other) => other !== el && el.contains(other)
+    ));
+    let filled = 0;
+    for (const el of leaves) {
+        const input = el.matches('input, textarea, select')
+            ? el
+            : el.querySelector('input:not([type="hidden"]), textarea, select');
+        const text = norm(input ? (input.value || '') : (el.innerText || el.textContent || ''));
+        if (!text || placeholder.test(text)) continue;
+        const lower = text.toLowerCase();
+        if (wanted.length && !wanted.some((word) => lower === word || lower.includes(word) || word.includes(lower))) {
+            continue;
+        }
+        filled += 1;
+    }
+    return { detected: leaves.length > 0, filled, total: leaves.length };
+}
+"""
+
 _SCORE_PROBE_SCRIPT = r"""
 () => {
     const norm = (value) => String(value || '')
@@ -1384,6 +1450,8 @@ class BotController:
         self._validation_before_url = ""
         # True after a confirmed answer, False after a failed solve, None before.
         self._answer_registered = None
+        # "placement" for fill-in-the-blank / sorting slides with no radio input.
+        self._answer_kind = ""
         # Stop, do not skip guard (default on, copied from Réglages).
         self.stop_on_missing_answer = True
         # "Oeil de garde": watches for logged-out pages, stuck pages and
@@ -2542,6 +2610,41 @@ class BotController:
         self._selector_failure = True
         self._emit_event("engine_paused", {"reason": "answer", "slide": q_num})
 
+    async def _try_skip_to_next_slide(self, part_id, q_num, timeout=5.0):
+        """Click Suivant, then Passer, to leave a slide whose answer cannot move."""
+        for labels in (list(NEXT_BUTTON_LABELS), list(validation.SKIP_LABELS)):
+            clicked = await self.real_click_button_or_link(labels, allow_links=True)
+            if clicked and await self._slide_advanced(part_id, q_num, timeout=timeout):
+                self.log(
+                    "   [ANSWER] "
+                    + i18n.t("engine.placement_advanced", button=clicked)
+                )
+                self._mark_validated(q_num)
+                return clicked
+        return None
+
+    async def _advance_past_missing_answer(self, part_id, q_num):
+        """Try Valider, then Suivant or Passer, so a missing answer cannot freeze."""
+        message = i18n.t("engine.answer_skipped_after_retry")
+        self.log("[ANSWER] " + message)
+        self.set_status(message)
+        clicked = await self.click_validation_control()
+        if clicked and await self._slide_advanced(
+            part_id, q_num, timeout=4.0, before_url=self._validation_before_url
+        ):
+            self.log("[VALIDATE] Validation advanced the slide.")
+            self._mark_validated(q_num)
+            self._emit_progress(
+                "running", total_q=self.current_total_questions, force=True
+            )
+            return True
+        if await self._try_skip_to_next_slide(part_id, q_num):
+            self._emit_progress(
+                "running", total_q=self.current_total_questions, force=True
+            )
+            return True
+        return False
+
     async def click_validation_control(self):
         """Find Valider on the whole page, wait for it, then click it once.
 
@@ -2732,6 +2835,9 @@ class BotController:
             and not await self.has_answer_controls()
         )
         if not already_validated_page and await self.answer_is_registered() is False:
+            if getattr(self, "_answer_kind", "") == "placement":
+                if await self._advance_past_missing_answer(part_id, q_num):
+                    return True
             if getattr(self, "stop_on_missing_answer", True):
                 await self._stop_missing_answer(q_num)
             else:
@@ -2814,6 +2920,15 @@ class BotController:
                 self.log("[VALIDATE] No enabled validation button found.")
             if attempt < VALIDATION_MAX_ATTEMPTS:
                 await self._sleep(1.2)
+
+        if getattr(self, "_answer_kind", "") == "placement":
+            # The words are placed but Valider did not move the slide: leave the
+            # slide with Suivant or Passer instead of freezing the batch.
+            if await self._try_skip_to_next_slide(part_id, q_num, timeout=4.0):
+                self._emit_progress(
+                    "running", total_q=self.current_total_questions, force=True
+                )
+                return True
 
         status = await self.validation_control_status()
         if status:
@@ -3443,9 +3558,144 @@ class BotController:
         )
         return False
 
+    @staticmethod
+    def is_placement_question_type(q_type):
+        """True for word-bank, sorting and pairing slides with no radio inputs."""
+        return str(q_type or "").upper() in (
+            globalexam.QUESTION_TYPE_FILL_BLANK_SELECT,
+            globalexam.QUESTION_TYPE_SORTING,
+            globalexam.QUESTION_TYPE_ASSOCIATE,
+        )
+
+    async def filled_blank_state(self, words=None):
+        """Return blank slots {'detected','filled','total'} for placement slides."""
+        empty = {"detected": False, "filled": 0, "total": 0}
+        if self.page is None:
+            return empty
+        try:
+            state = await self.page.evaluate(
+                _FILLED_BLANKS_SCRIPT, {"words": list(words or [])}
+            )
+        except Exception:
+            return empty
+        if not isinstance(state, dict):
+            return empty
+        try:
+            filled = int(state.get("filled") or 0)
+            total = int(state.get("total") or 0)
+        except (TypeError, ValueError):
+            return empty
+        return {
+            "detected": bool(state.get("detected")),
+            "filled": filled,
+            "total": total,
+        }
+
+    async def _click_choice_answer(
+        self,
+        ans,
+        ans_objects,
+        total_options,
+        q_idx=0,
+        checkbox_question=False,
+        sabotage=False,
+    ):
+        """Click one answer word or option; True when a click landed."""
+        ans_text = ans.get("text")
+        ok = False
+        if ans_text:
+            ok = await self.real_click_word_on_screen(ans_text)
+            if not ok and len(ans_objects) == 1:
+                if await self.try_open_blank_slot(q_idx):
+                    ok = await self.real_click_word_on_screen(ans_text)
+            if not ok and " " in ans_text and not checkbox_question:
+                words = ans_text.split()
+                if sabotage and len(words) >= 2:
+                    words = list(reversed(words))
+                split_ok = True
+                for w in words:
+                    w_ok = await self.real_click_word_on_screen(w)
+                    if not w_ok:
+                        w_clean = w.strip(".,!?;:")
+                        if w_clean and w_clean != w:
+                            w_ok = await self.real_click_word_on_screen(w_clean)
+                    if not w_ok:
+                        split_ok = False
+                ok = split_ok
+        if not ok:
+            ok = await self.click_image_or_indexed_option(ans, total_options, q_idx)
+        return ok
+
+    async def solve_placement_answers(
+        self, ans_objects, total_options, q_idx=0, sabotage=False
+    ):
+        """Place word answers in the blanks, retry once, and confirm them."""
+        words = [
+            str(item.get("text") or "").strip()
+            for item in ans_objects
+            if str(item.get("text") or "").strip()
+        ]
+        unique_words = list(dict.fromkeys(words))
+        total = len(ans_objects)
+
+        async def place(targets):
+            placed_count = 0
+            failed = []
+            for ans in targets:
+                if getattr(self, "shutdown_requested", False):
+                    break
+                if await self._click_choice_answer(
+                    ans, ans_objects, total_options, q_idx, False, sabotage
+                ):
+                    placed_count += 1
+                else:
+                    failed.append(ans)
+            return placed_count, failed
+
+        placed, failed = await place(ans_objects)
+        state = await self.filled_blank_state(unique_words)
+        need_retry = bool(failed) or (
+            state.get("detected") and state.get("filled", 0) <= 0
+        )
+        if need_retry:
+            self.log("   [ANSWER] " + i18n.t("engine.placement_retry"))
+            if state.get("detected") and state.get("filled", 0) <= 0:
+                try:
+                    await self.page.evaluate(
+                        "() => document.querySelectorAll('[data-bot-used]').forEach(el => delete el.dataset.botUsed)"
+                    )
+                except Exception:
+                    pass
+                placed, failed = await place(ans_objects)
+            elif failed:
+                retry_placed, retry_failed = await place(failed)
+                placed += retry_placed
+                failed = retry_failed
+            state = await self.filled_blank_state(unique_words)
+        filled = int(state.get("filled") or 0)
+        confirmed = placed >= total and not failed
+        if state.get("detected"):
+            confirmed = confirmed and filled > 0
+        if confirmed:
+            self.answers_given += placed
+            shown = filled if state.get("detected") else placed
+            total_slots = max(total, int(state.get("total") or 0))
+            self.log(
+                "   [ANSWER] "
+                + i18n.t(
+                    "engine.placement_placed",
+                    placed=min(shown, total_slots),
+                    total=total_slots,
+                )
+            )
+            return True
+        self.log("   [ANSWER] " + i18n.t("engine.placement_failed"))
+        return False
+
     async def solve_question(self, q, q_idx=0, sabotage=False):
         await self.dismiss_cookie_popup()
         self._answer_registered = False
+        self._answer_kind = ""
         q_type = (q.get("exam_question_type_code") or "").upper()
         checkbox_question = self.is_checkbox_question_type(q_type)
         field_detection = not self.is_choice_question_type(q_type)
@@ -3509,32 +3759,26 @@ class BotController:
             self._answer_registered = True
             return True
 
+        placement_question = self.is_placement_question_type(q_type)
+        if placement_question and q_type == globalexam.QUESTION_TYPE_ASSOCIATE:
+            if await self.has_answer_controls():
+                placement_question = False
+        if placement_question:
+            self._answer_kind = "placement"
+            if await self.solve_placement_answers(
+                ans_objects, total_options, q_idx, sabotage=sabotage
+            ):
+                self._answer_registered = True
+                return True
+            self._answer_registered = False
+            return False
+
         clicked_all = True
         confirmed = 0
         for ans in ans_objects:
-            ans_text = ans["text"]
-            ok = False
-            if ans_text:
-                ok = await self.real_click_word_on_screen(ans_text)
-                if not ok and len(ans_objects) == 1:
-                    if await self.try_open_blank_slot(q_idx):
-                        ok = await self.real_click_word_on_screen(ans_text)
-                if not ok and " " in ans_text and not checkbox_question:
-                    words = ans_text.split()
-                    if sabotage and len(words) >= 2:
-                        words = list(reversed(words))
-                    split_ok = True
-                    for w in words:
-                        w_ok = await self.real_click_word_on_screen(w)
-                        if not w_ok:
-                            w_clean = w.strip(".,!?;:")
-                            if w_clean and w_clean != w:
-                                w_ok = await self.real_click_word_on_screen(w_clean)
-                        if not w_ok:
-                            split_ok = False
-                    ok = split_ok
-            if not ok:
-                ok = await self.click_image_or_indexed_option(ans, total_options, q_idx)
+            ok = await self._click_choice_answer(
+                ans, ans_objects, total_options, q_idx, checkbox_question, sabotage
+            )
             if ok:
                 ok = await self.ensure_answer_selected(ans, total_options, q_idx)
             if ok:
@@ -4325,6 +4569,11 @@ class BotController:
                             if not all_handled:
                                 self.log(i18n.t("engine.validation_partial"))
                             if not all_handled or await self.answer_is_registered() is False:
+                                if getattr(self, "_answer_kind", "") == "placement":
+                                    if await self._advance_past_missing_answer(part_id, q_num):
+                                        last_solved_part_id = current_slide_key
+                                        self._fresh_props_url = None
+                                        continue
                                 if getattr(self, "stop_on_missing_answer", True):
                                     await self._stop_missing_answer(q_num)
                                 else:

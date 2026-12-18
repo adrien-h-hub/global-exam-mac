@@ -1,5 +1,25 @@
 # OrbitAutoPilot release notes
 
+## 3.7.20
+
+### Français
+
+Cette version corrige les questions à trous (« Choose the corresponding term(s) to fill in the blank(s) »). Tout reste gratuit, sans migration de base de données. Les fonctions et correctifs de la 3.7.19 restent en place.
+
+- **Questions à trous réparées.** Les mots étaient placés dans les blancs, mais le bot ne comptait que les boutons radio et les cases à cocher comme réponse enregistrée. Il annonçait alors « Aucune réponse n'est enregistrée sur cette question » et s'arrêtait avant de cliquer sur **Valider**. Le bot lit maintenant les blancs remplis, confirme les mots placés, clique sur **Valider**, puis avance normalement vers la question ou l'activité suivante.
+- **Nouvelle tentative puis passage.** Si les mots ne sont pas dans les blancs, le bot essaie une seconde fois. Si aucun blanc n'est rempli après cette tentative, il écrit clairement la raison dans le journal, essaie **Valider**, puis **Suivant** ou **Passer** pour ne pas bloquer le lot. **Suivant** et **Passer** ne sont jamais cliqués quand une réponse peut être donnée.
+- **Garde des questions à choix inchangée.** Les questions à bouton radio ou à case à cocher gardent le contrôle strict avant **Valider**. Le bouton Pause et les identifiants GlobalExam enregistrés fonctionnent comme avant.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.20-windows-x64.zip` et `Global-Exam-Bot-3.7.20-macOS.dmg`.
+
+### English
+
+This release fixes fill-in-the-blank questions ("Choose the corresponding term(s) to fill in the blank(s)"). Everything stays free, with no database migration. The 3.7.19 features and fixes remain in place.
+
+- **Fill-in-the-blank questions fixed.** The words were placed in the blanks, but the bot counted only radio buttons and checkboxes as a registered answer. It then logged "No answer is registered on this question" and stopped before clicking **Valider**. The bot now reads the filled blanks, confirms the placed words, clicks **Valider** and moves on to the next question or activity.
+- **One retry, then move on.** If the words are not in the blanks, the bot tries once more. If no blank is filled after that retry, it logs a clear reason, tries **Valider**, then **Suivant** or **Passer** so the batch does not freeze. **Suivant** and **Passer** are never clicked when an answer can be given.
+- **Choice answer guard unchanged.** Radio and checkbox questions keep the strict check before **Valider**. The Pause button and saved GlobalExam credentials work as before.
+- **Planned release files.** `Global-Exam-Bot-3.7.20-windows-x64.zip` and `Global-Exam-Bot-3.7.20-macOS.dmg`.
+
 ## 3.7.19
 
 ### Français
