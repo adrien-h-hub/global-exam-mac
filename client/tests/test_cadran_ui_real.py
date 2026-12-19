@@ -521,6 +521,51 @@ def test_cadran_real_200_percent_on_1080p_window_stays_usable():
         ScalingTracker.set_window_scaling(previous_window)
 
 
+def _rail_button_fill(button):
+    for item in button.find_all():
+        if button.type(item) == "polygon":
+            return button.itemcget(item, "fill")
+    return ""
+
+
+def test_cadran_real_tab_switch_leaves_only_active_rail_item_yellow():
+    root = _make_dashboard(False, "en")
+    try:
+        root._cadran_show_tab("planner", animate=False)
+        root.update_idletasks()
+        root.update()
+        rail = root._cadran_rail_buttons
+        pal = cadran.palette("dark")
+        planner = rail["planner"]
+        planner._hover = True
+        planner._hover_t = 1.0
+        planner._ripple = 0.8
+        planner._pressed = True
+
+        root._cadran_show_tab("settings", animate=False)
+        root.update_idletasks()
+        root.update()
+
+        assert _rail_button_fill(rail["settings"]) == cadran.ACCENT_YELLOW
+        assert rail["settings"]._hover_t == 0.0
+        assert rail["settings"]._ripple == 0.0
+        for tab_id, button in rail.items():
+            if tab_id == "settings":
+                continue
+            assert _rail_button_fill(button) == pal["rail"]
+            assert button._hover_t == 0.0
+            assert button._ripple == 0.0
+        assert planner._pressed is False
+    finally:
+        root._closed = True
+        try:
+            root.destroy()
+        except Exception:
+            pass
+        ctk.set_appearance_mode("dark")
+        i18n.set_language("en")
+
+
 def test_cadran_real_keyboard_focus_activation_and_tab_shortcuts():
     previous_language = i18n.get_language()
     root = _make_dashboard(False, "en")

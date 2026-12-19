@@ -6,7 +6,7 @@ import types
 import pytest
 
 from client import app
-from client.orbit import cadran, i18n, planner, progress, state
+from client.orbit import cadran, cadran_widgets as cw, i18n, planner, progress, state
 from client.tests.test_dashboard_build import FakeCtk, FakeWidget
 
 
@@ -25,6 +25,11 @@ class FakeCadranWidget(FakeWidget):
         self.state = None
         self.data = None
         self._colors = {}
+        self._hover = False
+        self._pressed = False
+        self._hover_t = 0.0
+        self._ripple = 0.0
+        self.cleared = 0
 
     def place(self, **kwargs):
         self.placed = kwargs
@@ -57,6 +62,22 @@ class FakeCadranWidget(FakeWidget):
 
     def set_colors(self, **kwargs):
         self._colors.update(kwargs)
+
+    def clear_state(self):
+        self._hover = False
+        self._pressed = False
+        self._hover_t = 0.0
+        self._ripple = 0.0
+        self.cleared += 1
+
+    def background(self):
+        return cw.button_fill(
+            self._colors.get("bg", "#141614"),
+            self._colors.get("hover_bg", "#1d201d"),
+            self._hover_t,
+            self._ripple,
+            enabled=self._enabled,
+        )
 
     def set_enabled(self, enabled):
         self._enabled = bool(enabled)
@@ -547,6 +568,84 @@ def test_all_tabs_place_inside_host_and_animate(monkeypatch):
     dashboard._cadran_show_tab("activity", animate=False)
     dashboard._cadran_show_tab("planner", animate=True)
     assert dashboard._cadran_busy is True
+
+
+def test_switching_tabs_clears_previous_rail_item_and_only_active_is_yellow(monkeypatch):
+    _patch_widgets(monkeypatch)
+    dashboard = _cadran_dashboard()
+    dashboard._cadran_mount()
+    pal = cadran.palette("dark")
+    previous = dashboard._cadran_rail_buttons["activity"]
+    previous._hover = True
+    previous._hover_t = 0.8
+    previous._ripple = 0.7
+    previous._pressed = True
+
+    dashboard._cadran_show_tab("planner", animate=False)
+
+    assert previous.cleared >= 1
+    for tab_id, button in dashboard._cadran_rail_buttons.items():
+        fill = button.background()
+        if tab_id == "planner":
+            assert button._colors["bg"] == cadran.ACCENT_YELLOW
+            assert button._colors["fg"] == cadran.ACCENT_ON_YELLOW
+            assert fill == cadran.ACCENT_YELLOW
+        else:
+            assert button._colors["bg"] == pal["rail"]
+            assert button._colors["fg"] != cadran.ACCENT_ON_YELLOW
+            assert fill == pal["rail"]
+            assert button._hover_t == 0.0
+            assert button._ripple == 0.0
+
+
+def _bare_cadran_button():
+    button = object.__new__(cw.CadranButton)
+    button._bg = cadran.palette("dark")["rail"]
+    button._fg = cadran.palette("dark")["muted"]
+    button._hover_bg = cadran.palette("dark")["surface_2"]
+    button._enabled = True
+    button._motion = True
+    button._hover = False
+    button._pressed = False
+    button._hover_t = 0.0
+    button._press_t = 0.0
+    button._ripple = 0.0
+    button._anim_tokens = {}
+    button._ripple_token = 0
+    button._on_hover = None
+    button._draw = lambda: None
+    button._exists = lambda: True
+    button.after = lambda _ms, _fn: None
+    return button
+
+
+def test_cadran_button_leave_and_clear_state_remove_stuck_hover_and_ripple():
+    button = _bare_cadran_button()
+    button._on_enter()
+    button._hover_t = 1.0
+    button._on_press()
+    assert button._ripple == 1.0
+    button._on_leave()
+    assert button._hover is False
+    assert button._pressed is False
+    assert button._ripple == 0.0
+    assert cw.button_fill(
+        button._bg, button._hover_bg, button._hover_t, button._ripple
+    ) != cw.button_fill(button._bg, button._hover_bg, 0.0, 1.0)
+
+    button._hover = True
+    button._pressed = True
+    button._hover_t = 0.9
+    button._ripple = 0.6
+    button.clear_state()
+    assert button._hover is False
+    assert button._pressed is False
+    assert button._hover_t == 0.0
+    assert button._press_t == 0.0
+    assert button._ripple == 0.0
+    assert cw.button_fill(
+        button._bg, button._hover_bg, button._hover_t, button._ripple
+    ) == button._bg
 
 
 def test_rail_hover_shows_label_and_theme_toggle_rebuilds_light(monkeypatch):

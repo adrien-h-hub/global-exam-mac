@@ -219,7 +219,7 @@ def test_windows_uninstall_script_and_uninstall_flag(tmp_path):
 
 def test_release_3724_docs_and_kept_features():
     version = (ROOT / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.24"
+    assert version == "3.7.25"
     notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.24" in notes
     section = notes.split("## 3.7.24", 1)[1].split("\n## ", 1)[0]
@@ -231,10 +231,10 @@ def test_release_3724_docs_and_kept_features():
     assert "Global Exam Bot.exe" in section
     assert "3.7.23" in section
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.24" in security
+    assert "Current release: 3.7.25" in security
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
         text = (ROOT / name).read_text(encoding="utf-8")
-        assert "3.7.24" in text
+        assert "3.7.25" in text
         assert "3.7.23" not in text
     migrations = list((ROOT / "supabase" / "migrations").glob("*.sql"))
     assert not any("3724" in item.name for item in migrations)

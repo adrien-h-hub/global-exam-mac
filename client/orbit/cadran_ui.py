@@ -510,6 +510,9 @@ class CadranMixin:
         for tab_id, button in getattr(self, "_cadran_rail_buttons", {}).items():
             active = tab_id == active_tab
             try:
+                clear_state = getattr(button, "clear_state", None)
+                if callable(clear_state):
+                    clear_state()
                 if tab_id == "activity":
                     button.set_colors(
                         bg=cadran.ACCENT_YELLOW if active else pal["rail"],

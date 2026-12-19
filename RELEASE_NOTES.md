@@ -1,5 +1,23 @@
 # OrbitAutoPilot release notes
 
+## 3.7.25
+
+### Français
+
+Cette version corrige le fond gris qui restait sur un onglet du rail Cadran après un clic. Tout reste gratuit, sans migration de base de données. Les fonctions et correctifs de la 3.7.24 restent en place.
+
+- **Rail Cadran net.** Le reflet blanc du clic ne reste plus bloqué quand la souris quitte l'icône ou quand on change d'onglet. Après un changement d'onglet, seul l'onglet actif garde le fond jaune pâle ; les autres icônes reviennent au rail sombre sans cadre. Le survol n'affiche un fond que pendant que la souris est sur l'icône.
+- **Cause.** L'effet de clic et le survol partageaient la même animation. Quand la souris quittait l'icône, l'effet de clic s'arrêtait avant la fin et laissait un mélange blanc, visible comme un cadre gris.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.25-windows-x64.zip` et `Global-Exam-Bot-3.7.25-macOS.dmg`.
+
+### English
+
+This release fixes the grey background that stayed on a Cadran rail tab after a click. Everything stays free, with no database migration. The 3.7.24 features and fixes remain in place.
+
+- **Clean Cadran rail.** The white click ripple no longer stays stuck when the pointer leaves the icon or when you switch tabs. After a tab switch, only the active tab keeps the pale yellow background; the other icons return to the plain dark rail with no box. Hover shows a background only while the pointer is over the icon.
+- **Cause.** The click effect and the hover effect shared one animation. When the pointer left the icon, the click effect stopped before it finished and left a white blend, seen as a grey box.
+- **Planned release files.** `Global-Exam-Bot-3.7.25-windows-x64.zip` and `Global-Exam-Bot-3.7.25-macOS.dmg`.
+
 ## 3.7.24
 
 ### Français

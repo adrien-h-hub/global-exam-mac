@@ -54,6 +54,14 @@ def _scaled_font(font, scale=1.0):
     return (font[0], -pixel, *list(font[2:]))
 
 
+def button_fill(bg, hover_bg, hover_t=0.0, ripple=0.0, enabled=True):
+    """Return the painted button color for its current state."""
+    fill = cadran.blend_hex(bg, hover_bg, hover_t) if enabled else bg
+    if ripple > 0:
+        fill = cadran.blend_hex(fill, "#ffffff", 0.32 * cadran.clamp01(ripple))
+    return fill
+
+
 class _ScaledCanvas(tk.Canvas):
     """Canvas base that follows CustomTkinter's widget scaling at every DPI."""
 
@@ -228,7 +236,8 @@ class CadranButton(_ScaledCanvas):
         self._hover_t = 0.0
         self._press_t = 0.0
         self._ripple = 0.0
-        self._anim_token = 0
+        self._anim_tokens = {}
+        self._ripple_token = 0
         self._focused = False
         try:
             self.bind("<Enter>", self._on_enter)
@@ -287,13 +296,13 @@ class CadranButton(_ScaledCanvas):
             radius,
             steps=6,
         )
-        fill = (
-            cadran.blend_hex(self._bg, self._hover_bg, self._hover_t)
-            if self._enabled
-            else self._bg
+        fill = button_fill(
+            self._bg,
+            self._hover_bg,
+            self._hover_t,
+            self._ripple,
+            enabled=self._enabled,
         )
-        if self._ripple > 0:
-            fill = cadran.blend_hex(fill, "#ffffff", 0.32 * cadran.clamp01(self._ripple))
         options = {"fill": fill}
         if self._border:
             options.update({"outline": self._border, "width": max(1, int(round(s)))})
@@ -344,12 +353,12 @@ class CadranButton(_ScaledCanvas):
         if abs(target - start) < 0.001:
             setattr(self, attr, float(target))
             return
-        self._anim_token += 1
-        token = self._anim_token
+        token = self._anim_tokens.get(attr, 0) + 1
+        self._anim_tokens[attr] = token
         started = time.monotonic()
 
         def step():
-            if token != self._anim_token or not self._exists():
+            if token != self._anim_tokens.get(attr) or not self._exists():
                 return
             k = min(1.0, (time.monotonic() - started) * 1000.0 / max(1, duration))
             setattr(self, attr, cadran.lerp(start, target, cadran.ease_out_cubic(k)))
@@ -373,7 +382,10 @@ class CadranButton(_ScaledCanvas):
     def _on_leave(self, _event=None):
         self._hover = False
         self._pressed = False
+        self._ripple = 0.0
+        self._ripple_token += 1
         self._animate("_hover_t", 0.0, 220)
+        self._draw()
         if callable(self._on_hover):
             self._on_hover(False)
 
@@ -381,6 +393,7 @@ class CadranButton(_ScaledCanvas):
         if not self._enabled:
             return
         self._pressed = True
+        self._ripple_token += 1
         self._ripple = 1.0
         self._animate("_press_t", 1.0, 70)
 
@@ -401,12 +414,12 @@ class CadranButton(_ScaledCanvas):
         self._pressed = False
         self._animate("_press_t", 0.0, 130)
         if self._motion:
-            self._anim_token += 1
-            token = self._anim_token
+            self._ripple_token += 1
+            token = self._ripple_token
             started = time.monotonic()
 
             def fade():
-                if token != self._anim_token or not self._exists():
+                if token != self._ripple_token or not self._exists():
                     return
                 k = min(1.0, (time.monotonic() - started) * 1000.0 / 300.0)
                 self._ripple = 1.0 - k
@@ -416,8 +429,14 @@ class CadranButton(_ScaledCanvas):
                         self.after(16, fade)
                     except Exception:
                         pass
+                else:
+                    self._ripple = 0.0
+                    self._draw()
 
             fade()
+        else:
+            self._ripple = 0.0
+            self._draw()
         if callable(self._command):
             self._command()
 
@@ -426,6 +445,17 @@ class CadranButton(_ScaledCanvas):
             self._text = str(text)
         if caption is not None:
             self._caption = str(caption)
+        self._draw()
+
+    def clear_state(self):
+        """Drop hover, press and ripple marks so only the active color shows."""
+        self._hover = False
+        self._pressed = False
+        self._hover_t = 0.0
+        self._press_t = 0.0
+        self._ripple = 0.0
+        self._anim_tokens = {}
+        self._ripple_token += 1
         self._draw()
 
     def set_colors(
@@ -461,13 +491,13 @@ class CadranButton(_ScaledCanvas):
         if not self._motion:
             self._draw()
             return
-        self._anim_token += 1
-        token = self._anim_token
+        token = self._anim_tokens.get("_width", 0) + 1
+        self._anim_tokens["_width"] = token
         started = time.monotonic()
         base = float(self._base_width)
 
         def step():
-            if token != self._anim_token or not self._exists():
+            if token != self._anim_tokens.get("_width") or not self._exists():
                 return
             k = min(1.0, (time.monotonic() - started) * 1000.0 / 260.0)
             self._width = base * (0.86 + 0.14 * cadran.ease_out_back(k))
