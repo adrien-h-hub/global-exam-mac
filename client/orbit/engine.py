@@ -1624,26 +1624,36 @@ class BotController:
             self._live_capture_future = None
 
     async def capture_live_frame(self, timeout=3.0):
-        """Grab one small JPEG frame from the bot page; keep the last good one."""
+        """Grab one full-resolution PNG frame from the bot page.
+
+        The live view shows the real page pixels and only downscales them.
+        PNG keeps small text edges crisp; JPEG at low quality made them blocky.
+        """
         page = getattr(self, "page", None)
         if page is None:
             return False
-        try:
+        timeout_ms = int(float(timeout) * 1000)
+        attempts = (
+            {"type": "png", "timeout": timeout_ms},
+            {"type": "jpeg", "quality": 92, "timeout": timeout_ms},
+            {"timeout": timeout_ms},
+        )
+        for options in attempts:
             try:
-                shot = page.screenshot(
-                    type="jpeg", quality=55, timeout=int(float(timeout) * 1000)
-                )
-            except TypeError:
-                shot = page.screenshot()
-            if asyncio.iscoroutine(shot) or hasattr(shot, "__await__"):
-                shot = await asyncio.wait_for(shot, timeout=float(timeout))
-            if isinstance(shot, (bytes, bytearray)) and shot:
-                with self.live_lock:
-                    self.live_frame = bytes(shot)
-                    self.live_frame_at = time.time()
-                return True
-        except Exception:
-            return False
+                try:
+                    shot = page.screenshot(**options)
+                except TypeError:
+                    shot = page.screenshot()
+                if asyncio.iscoroutine(shot) or hasattr(shot, "__await__"):
+                    shot = await asyncio.wait_for(shot, timeout=float(timeout))
+                if isinstance(shot, (bytes, bytearray)) and shot:
+                    with self.live_lock:
+                        self.live_frame = bytes(shot)
+                        self.live_frame_at = time.time()
+                    return True
+                return False
+            except Exception:
+                continue
         return False
 
     def live_view_snapshot(self):
@@ -2129,6 +2139,18 @@ class BotController:
         if self.page is None:
             return 0
         return await globalexam.close_popups(
+            self.page, log=self.log, sleep=self._sleep
+        )
+
+    async def dismiss_result_popups(self):
+        """Clear result-page guide pop-ins ("Passer à la suite") before moving on."""
+        if self.page is None:
+            return 0
+        url = str(getattr(self.page, "url", "") or "")
+        if url and not globalexam.is_result_page(url):
+            return 0
+        self.report_live_action(i18n.t("live.screen.action_next_activity"))
+        return await globalexam.dismiss_result_popups(
             self.page, log=self.log, sleep=self._sleep
         )
 
@@ -4501,6 +4523,7 @@ class BotController:
                         self.report_live_action(i18n.t("live.screen.action_next_activity"))
                         self.log("[NEXT ACTIVITY] Opening the next activity from the parcours...")
                         await asyncio.sleep(2.0)
+                        await self.dismiss_result_popups()
                         await self.close_popups()
 
                         if not self.auto_chain and not self.has_farm_target():

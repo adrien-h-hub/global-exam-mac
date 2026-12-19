@@ -1,5 +1,23 @@
 # OrbitAutoPilot release notes
 
+## 3.7.23
+
+### Français
+
+Cette version corrige la qualité de l'écran du bot et le blocage sur la page de résultat. Tout reste gratuit, sans migration de base de données. Les fonctions et correctifs de la 3.7.22 restent en place.
+
+- **Écran du bot net.** La capture du navigateur est maintenant prise en pleine résolution sans perte (PNG), puis affichée à la taille réelle de la zone d'affichage. L'image n'est jamais agrandie : elle est seulement réduite avec un filtre de haute qualité (Lanczos) quand la fenêtre est plus petite que la page. La fenêtre « Écran du bot » est plus grande et la capture suit la taille réelle des pixels à 100 %, 125 %, 150 % et 200 %. La conscience DPI Windows est aussi appliquée à la fenêtre d'installation.
+- **Page de résultat débloquée.** Sur la page « Bravo pour ce résultat ! », le bot clique sur « Passer à la suite » dans la pop-in de guide, ferme les autres pop-ins de continuation, puis revient au parcours et ouvre l'activité suivante. Le lot ne s'arrête plus sur cette page.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.23-windows-x64.zip` et `Global-Exam-Bot-3.7.23-macOS.dmg`.
+
+### English
+
+This release fixes the Bot screen image quality and the stop on the activity result page. Everything stays free, with no database migration. The 3.7.22 features and fixes remain in place.
+
+- **Sharp Bot screen.** The browser screenshot is now taken at full resolution without loss (PNG), then shown at the real size of the display area. The image is never upscaled: it is only downscaled with a high-quality filter (Lanczos) when the window is smaller than the page. The "Bot screen" window is larger and the frame follows the real pixel size at 100%, 125%, 150% and 200%. Windows DPI awareness is also applied to the installer window.
+- **Result page unblocked.** On the "Bravo pour ce résultat !" page, the bot clicks "Passer à la suite" in the guide pop-in, closes other continue pop-ins, then goes back to the parcours and opens the next activity. The batch no longer stops on this page.
+- **Planned release files.** `Global-Exam-Bot-3.7.23-windows-x64.zip` and `Global-Exam-Bot-3.7.23-macOS.dmg`.
+
 ## 3.7.22
 
 ### Français

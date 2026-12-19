@@ -318,7 +318,7 @@ def test_windows_run_key_is_repointed_to_current_executable(monkeypatch):
 
 def test_release_3717_docs_and_kept_fixes():
     version = (ROOT / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.22"
+    assert version == "3.7.23"
     notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.17" in notes
     section = notes.split("## 3.7.17", 1)[1].split("\n## ", 1)[0]
@@ -329,7 +329,7 @@ def test_release_3717_docs_and_kept_fixes():
     for kept in ("3.7.14", "3.7.15", "3.7.16"):
         assert kept in section
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.22" in security
+    assert "Current release: 3.7.23" in security
     workflow = (ROOT / ".github/workflows/build-releases.yml").read_text(
         encoding="utf-8"
     )
@@ -338,7 +338,7 @@ def test_release_3717_docs_and_kept_fixes():
     assert "PYINSTALLER_RESET_ENVIRONMENT" in launcher_source
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
         text = (ROOT / name).read_text(encoding="utf-8")
-        assert "3.7.22" in text
+        assert "3.7.23" in text
         assert "3.7.20" not in text
     migrations = list((ROOT / "supabase" / "migrations").glob("*.sql"))
     assert not any("3717" in item.name for item in migrations)

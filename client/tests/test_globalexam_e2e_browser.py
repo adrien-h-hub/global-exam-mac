@@ -184,11 +184,31 @@ body { margin: 20px; font-family: sans-serif; }
 </body></html>
 """
 
+RESULT_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Résultat</title></head>
+<body>
+<header data-testid="activity-header">
+  <button data-testid="close-button-desktop"
+          onclick="window.__resultClosed = true; window.location.assign('https://general.global-exam.com/levels/content')">X</button>
+</header>
+<h1>Bravo pour ce résultat !</h1>
+<p>10/12</p>
+<a id="back-link" href="/levels/content">Retour au parcours</a>
+<div id="guide-card" class="guide-card"
+     style="position:fixed;top:80px;right:30px;padding:14px;background:#fff;border:1px solid #999">
+  <p>Information Overload</p>
+  <button id="result-skip" style="width:150px;height:30px"
+          onclick="document.getElementById('guide-card').remove(); window.__resultGuideSkipped = true">Passer à la suite &#8594;</button>
+</div>
+</body></html>
+"""
+
 PAGES = {
     "/": ("text/html; charset=utf-8", HOME_HTML),
     "/login": ("text/html; charset=utf-8", LOGIN_HTML),
     "/levels/content": ("text/html; charset=utf-8", LEVELS_HTML),
     "/activity/99/content/1": ("text/html; charset=utf-8", ACTIVITY_HTML),
+    "/activity/99/result": ("text/html; charset=utf-8", RESULT_HTML),
 }
 
 
@@ -486,6 +506,45 @@ def test_guard_unknown_popup_stops_batch_and_closes_once():
         assert await page.locator("#mystery-dialog").count() == 0
         bot.reset_guard()
         assert await bot._guard_observe() is None
+
+    asyncio.run(_with_browser(scenario))
+
+
+def test_result_page_guide_popin_passer_a_la_suite_is_clicked():
+    result_url = "https://general.global-exam.com/activity/99/result"
+
+    async def scenario(page):
+        await page.goto(result_url, wait_until="domcontentloaded")
+        logs = []
+        closed = await globalexam.dismiss_result_popups(
+            page, log=logs.append, sleep=asyncio.sleep
+        )
+        assert closed == 1
+        assert await page.evaluate("window.__resultGuideSkipped") is True
+        assert await page.locator("#guide-card").count() == 0
+        # The result page's own activity X button stayed untouched.
+        assert await page.evaluate("window.__resultClosed") is None
+        assert page.url == result_url
+        assert any("passer a la suite" in line.lower() for line in logs)
+
+        # A dialog-style guide pop-in is also closed by the regular pass.
+        await page.evaluate(
+            """() => {
+                const dialog = document.createElement('div');
+                dialog.id = 'guide-dialog';
+                dialog.setAttribute('role', 'dialog');
+                dialog.setAttribute('aria-modal', 'true');
+                dialog.className = 'tuto-popin';
+                dialog.style.cssText = 'position:fixed;top:50px;left:50px;width:300px;height:140px;background:#fff;z-index:9999';
+                dialog.innerHTML = '<p>Information Overload</p><button id="dialog-skip">Passer à la suite →</button>';
+                document.body.appendChild(dialog);
+                document.getElementById('dialog-skip').addEventListener('click', () => dialog.remove());
+            }"""
+        )
+        assert await globalexam.close_popups(page, sleep=asyncio.sleep) == 1
+        assert await page.locator("#guide-dialog").count() == 0
+        assert page.url == result_url
+        assert await page.evaluate("window.__resultClosed") is None
 
     asyncio.run(_with_browser(scenario))
 

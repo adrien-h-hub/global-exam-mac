@@ -31,8 +31,31 @@ def format_live_status(snapshot, tr):
     return tr("live.screen.waiting")
 
 
+def frame_fit_size(source_width, source_height, box_width, box_height):
+    """Size of the frame on screen: fit the box, never upscale the source."""
+    try:
+        source_w = int(source_width)
+        source_h = int(source_height)
+        box_w = int(box_width)
+        box_h = int(box_height)
+    except (TypeError, ValueError):
+        return 0, 0
+    if source_w <= 0 or source_h <= 0:
+        return 0, 0
+    if box_w <= 0 or box_h <= 0:
+        return source_w, source_h
+    factor = min(box_w / source_w, box_h / source_h, 1.0)
+    width = max(1, min(source_w, int(round(source_w * factor))))
+    height = max(1, min(source_h, int(round(source_h * factor))))
+    return width, height
+
+
 def decode_frame(frame_bytes, max_width=720, max_height=420):
-    """Decode one JPEG/PNG frame and fit it to the popup, or return ``None``."""
+    """Decode one PNG/JPEG frame and fit it to the display box, never upscale.
+
+    Downscaling always uses Lanczos so small text stays sharp.  A source that
+    is already smaller than the display box keeps its own pixels.
+    """
     if not frame_bytes:
         return None
     try:
@@ -42,8 +65,10 @@ def decode_frame(frame_bytes, max_width=720, max_height=420):
         image.load()
         if image.mode not in ("RGB", "RGBA"):
             image = image.convert("RGB")
-        if max_width and max_height:
-            image.thumbnail((int(max_width), int(max_height)))
+        target = frame_fit_size(image.width, image.height, max_width, max_height)
+        if target[0] > 0 and target != image.size:
+            resampling = getattr(Image, "Resampling", Image)
+            image = image.resize(target, resampling.LANCZOS)
         return image
     except Exception:
         return None

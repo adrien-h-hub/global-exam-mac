@@ -979,13 +979,36 @@ def start_app(path):
 
 
 def enable_dpi_awareness():
-    """Keep the window sharp on a scaled Windows display."""
+    """Keep the installer window sharp on a scaled Windows display.
+
+    Per-monitor v2 is preferred; shcore per-monitor and system awareness are
+    fallbacks for older Windows builds.
+    """
     if platform.system() != "Windows":
         return
     try:
         import ctypes
-
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        return
+    try:
+        user32 = ctypes.windll.user32
+        setup = user32.SetProcessDpiAwarenessContext
+        try:
+            setup.argtypes = [ctypes.c_void_p]
+            setup.restype = ctypes.c_bool
+        except Exception:
+            pass
+        if setup(ctypes.c_void_p(-4)):
+            return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
     except Exception:
         pass
 

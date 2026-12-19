@@ -101,6 +101,30 @@ POPUP_SELECTORS = (
     'button[aria-label="Fermer la pop-in"]',
 )
 POPUP_DIALOG_SELECTOR = '[role="dialog"]'
+# Result page: the "Information Overload" guide pop-in has a "Passer à la
+# suite" skip button.  Click it inside a pop-in so the result page is not
+# treated as blocked by an unknown pop-up.
+RESULT_POPUP_LABELS = (
+    "Passer à la suite",
+    "Passer la suite",
+    "Passer",
+    "Skip",
+    "Suivant",
+    "Continuer",
+    "Fermer",
+    "Close",
+    "Terminer",
+    "J'ai compris",
+    "Got it",
+    "OK",
+    "Next",
+)
+RESULT_RETURN_LABELS = (
+    "Retour au parcours",
+    "Retour au parcour",
+    "Back to course",
+    "Back to path",
+)
 # These generic close controls also match the activity page's own X button.
 # They are only safe inside a real pop-up/dialog container on activity pages.
 POPUP_GENERIC_CLOSE_SELECTORS = (
@@ -235,7 +259,7 @@ _ERROR_TEXT_SCRIPT = r"""
 """
 
 _POPUP_CLOSE_SCRIPT = r"""
-({ selectors, protectActivity, genericSelectors }) => {
+({ selectors, protectActivity, genericSelectors, resultPage }) => {
     const norm = (value) => String(value || '')
         .replace(/[\u2019\u2018]/g, "'")
         .replace(/\u00a0/g, ' ')
@@ -283,6 +307,25 @@ _POPUP_CLOSE_SCRIPT = r"""
         }
     }
     const closePattern = /^(fermer|close|skip|passer|plus tard|later|non merci|\u00d7|\u2715|\u2716)$/i;
+    const fold = (value) => norm(value)
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\s*[\u2192>\u00bb]+\s*$/, '')
+        .trim();
+    const skipLabels = new Set([
+        'passer a la suite', 'passer la suite', 'passer', 'skip',
+        'skip tutorial', 'fermer', 'close', 'ok', "j'ai compris",
+        'compris', 'got it', 'plus tard', 'later', 'non merci',
+        '\u00d7', '\u2715', '\u2716',
+    ]);
+    const resultLabels = new Set([
+        'continuer', 'continue', 'suivant', 'next', 'terminer', 'finish',
+    ]);
+    const skipText = (value) => {
+        const text = fold(value);
+        if (skipLabels.has(text) || text.startsWith('passer a la suite')) return true;
+        return Boolean(resultPage) && resultLabels.has(text);
+    };
     const dialogLooksLikePopup = (dialog) => {
         const marker = norm(
             dialog.getAttribute('data-testid') || ''
@@ -290,26 +333,57 @@ _POPUP_CLOSE_SCRIPT = r"""
             typeof dialog.className === 'string' ? dialog.className : ''
         ).toLowerCase();
         if (dialog.getAttribute('aria-modal') === 'true') return true;
-        return /(modal|popin|popup|overlay|tuto|guide|cookie|consent)/.test(marker);
+        return /(modal|popin|popup|overlay|tuto|guide|cookie|consent|coach)/.test(marker);
     };
-    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(visible);
-    for (const dialog of dialogs) {
-        if (protectActivity && !dialogLooksLikePopup(dialog)) continue;
-        const controls = Array.from(dialog.querySelectorAll('button, [role="button"], a'));
+    const popinRootSelector = '[role="dialog"], [aria-modal="true"], '
+        + '[class*="popin" i], [class*="popup" i], [class*="tuto" i], '
+        + '[class*="coach" i], [class*="modal" i], '
+        + '[data-testid*="popin" i], [data-testid*="tuto" i]';
+    const roots = Array.from(document.querySelectorAll(popinRootSelector)).filter(visible);
+    for (const root of roots) {
+        if (protectActivity && (activityChrome(root) || !dialogLooksLikePopup(root))) continue;
+        const controls = Array.from(root.querySelectorAll('button, [role="button"], a'))
+            .filter((el) => visible(el) && !el.disabled);
+        let target = null;
         for (const el of controls) {
-            if (!visible(el) || el.disabled) continue;
             const testid = String(el.getAttribute('data-testid') || '').toLowerCase();
             if (protectActivity && (testid === 'close-button-desktop' || testid === 'close-button-mobile')) continue;
-            const aria = norm(el.getAttribute('aria-label') || '');
-            const text = norm(el.innerText || el.textContent || '');
-            const closeTestId = /(close|skip|fermer|passer)/.test(testid);
-            const closeText = closePattern.test(text) || closePattern.test(aria)
-                || /^fermer/i.test(text) || /^fermer/i.test(aria)
-                || /^passer/i.test(text) || /^passer/i.test(aria);
-            if (!closeTestId && !closeText) continue;
+            if (activityChrome(el)) continue;
+            const text = fold(el.innerText || el.textContent || '');
+            const aria = fold(el.getAttribute('aria-label') || '');
+            if (/question/.test(text) || /question/.test(aria)) continue;
+            if (text.startsWith('passer a la suite') || aria.startsWith('passer a la suite')
+                || /(popin-tuto-skip|tuto-skip)/.test(testid)) {
+                target = el;
+                break;
+            }
+            if (!target && (/(close|skip|fermer|passer)/.test(testid)
+                || skipText(text) || skipText(aria))) {
+                target = el;
+            }
+        }
+        if (!target) continue;
+        target.scrollIntoView({ block: 'center', inline: 'center' });
+        target.click();
+        const label = fold(target.innerText || target.getAttribute('aria-label') || '')
+            || String(target.getAttribute('data-testid') || 'popin');
+        return { closed: true, selector: '[role="dialog"]', label: label.slice(0, 60) };
+    }
+    // On a result page the guide card can be a plain floating block.  The
+    // "Passer à la suite" button is safe there: it only skips the guide.
+    if (resultPage) {
+        const nodes = Array.from(document.querySelectorAll('button, [role="button"], a'))
+            .filter((el) => visible(el) && !el.disabled);
+        for (const el of nodes) {
+            if (activityChrome(el)) continue;
+            const testid = String(el.getAttribute('data-testid') || '').toLowerCase();
+            if (testid === 'close-button-desktop' || testid === 'close-button-mobile') continue;
+            const text = fold(el.innerText || el.textContent || '');
+            const aria = fold(el.getAttribute('aria-label') || '');
+            if (!text.startsWith('passer a la suite') && !aria.startsWith('passer a la suite')) continue;
             el.scrollIntoView({ block: 'center', inline: 'center' });
             el.click();
-            return { closed: true, selector: '[role="dialog"]', label: (text || aria || testid || 'dialog').slice(0, 60) };
+            return { closed: true, selector: 'result-skip', label: (text || aria).slice(0, 60) };
         }
     }
     return { closed: false };
@@ -815,7 +889,9 @@ async def _page_error_text(page):
     return " ".join(str(text or "").split())[:200]
 
 
-async def close_popups(page, *, log=None, sleep=asyncio.sleep, max_rounds=12):
+async def close_popups(
+    page, *, log=None, sleep=asyncio.sleep, max_rounds=12, allow_result_skip=False
+):
     """Close all known GlobalExam pop-ups, repeatedly, until none is visible.
 
     On an activity (or result) page the generic X/close selectors are guarded:
@@ -829,7 +905,8 @@ async def close_popups(page, *, log=None, sleep=asyncio.sleep, max_rounds=12):
         url = str(getattr(page, "url", "") or "")
     except Exception:
         url = ""
-    on_activity = bool(url and (is_activity_page(url) or is_result_page(url)))
+    on_result = bool(url and is_result_page(url))
+    on_activity = bool(url and (is_activity_page(url) or on_result))
     closed_count = 0
     last_key = None
     repeated = 0
@@ -842,6 +919,8 @@ async def close_popups(page, *, log=None, sleep=asyncio.sleep, max_rounds=12):
         if on_activity:
             payload["protectActivity"] = True
             payload["genericSelectors"] = list(POPUP_GENERIC_CLOSE_SELECTORS)
+        if allow_result_skip and on_result:
+            payload["resultPage"] = True
         try:
             result = await _maybe_await(page.evaluate(_POPUP_CLOSE_SCRIPT, payload))
         except Exception:
@@ -862,6 +941,25 @@ async def close_popups(page, *, log=None, sleep=asyncio.sleep, max_rounds=12):
             log(f"[POPUP] Closed popup: '{label}'.")
         await _sleep(sleep, 0.25)
     return closed_count
+
+
+async def dismiss_result_popups(page, *, log=None, sleep=asyncio.sleep):
+    """Clear the result page guide pop-in ("Passer à la suite").
+
+    Only runs on a result page, so question-page "Passer" controls are never
+    touched.  Returns the number of pop-in controls clicked.
+    """
+    if page is None:
+        return 0
+    try:
+        url = str(getattr(page, "url", "") or "")
+    except Exception:
+        url = ""
+    if url and not is_result_page(url):
+        return 0
+    return await close_popups(
+        page, log=log, sleep=sleep, allow_result_skip=True
+    )
 
 
 _UNKNOWN_POPUP_SCRIPT = r"""
@@ -942,14 +1040,20 @@ _DISMISS_UNKNOWN_POPUP_SCRIPT = r"""
     const roots = Array.from(document.querySelectorAll(
         '[role="dialog"], [aria-modal="true"]'
     )).filter(visible);
-    const wanted = /^(fermer|close|ok|d'accord|compris|continuer|continue|j'ai compris|got it|skip|passer|plus tard|later|×|✕|✖)$/i;
+    const fold = (value) => norm(value)
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\s*[\u2192>\u00bb]+\s*$/, '')
+        .trim();
+    const wanted = /^(fermer|close|ok|d'accord|compris|continuer|continue|j'ai compris|got it|skip|passer|passer a la suite|passer la suite|plus tard|later|×|✕|✖)$/i;
     for (const root of roots) {
         const controls = Array.from(root.querySelectorAll('button, [role="button"], a')).filter(visible);
         const target = controls.find((el) => {
             if (el.disabled) return false;
-            const text = norm(el.innerText || el.textContent || '');
-            const aria = norm(el.getAttribute('aria-label') || '');
+            const text = fold(el.innerText || el.textContent || '');
+            const aria = fold(el.getAttribute('aria-label') || '');
             const testid = norm(el.getAttribute('data-testid') || '');
+            if (/question/.test(text) || /question/.test(aria)) return false;
             return wanted.test(text) || wanted.test(aria)
                 || /(close|fermer|ok|dismiss|skip)/.test(testid);
         }) || (controls.length === 1 ? controls[0] : null);
@@ -1359,7 +1463,24 @@ async def _open_levels_page(page, *, log=None, sleep=asyncio.sleep, timeout=15.0
         return True
     nav_before = str(getattr(page, "url", "") or "")
     clicked_link = ""
-    if is_globalexam_url(nav_before) and not is_login_url(nav_before):
+    if is_result_page(nav_before):
+        # The result page has a "Retour au parcours" link back to /levels/content.
+        clicked_link = await _click_control(
+            page, (), RESULT_RETURN_LABELS, log=log
+        )
+        if clicked_link:
+            if log:
+                log("[GLOBALEXAM] Result page 'Retour au parcours' link clicked.")
+            await _sleep(sleep, 1.0)
+            try:
+                await _maybe_await(page.wait_for_load_state("domcontentloaded", timeout=10000))
+            except Exception:
+                pass
+            await _wait_for_url(
+                page, is_levels_page, min(5.0, max(1.0, float(timeout))), sleep=sleep
+            )
+            await close_popups(page, log=log, sleep=sleep)
+    if not is_levels_page(getattr(page, "url", "")) and is_globalexam_url(nav_before) and not is_login_url(nav_before):
         clicked_link = await _click_control(
             page, HOME_CONTINUE_SELECTORS, HOME_CONTINUE_LABELS, log=log
         )

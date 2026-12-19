@@ -14351,12 +14351,13 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
                 pass
             self._live_window = None
         window, _close, content, footer, colors = self._open_dialog(
-            "_live_window", "live.screen", 780, 620, 620, 480
+            "_live_window", "live.screen", 1280, 900, 640, 480
         )
         if window is None:
             return None
         window.protocol("WM_DELETE_WINDOW", self._close_live_screen)
         self._live_frame_data = None
+        self._live_frame_key = None
         self._live_photo = None
         self._live_frame_lbl = ctk.CTkLabel(
             content,
@@ -14374,7 +14375,7 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             font=_font("body", 10, "bold"),
             anchor="w",
             justify="left",
-            wraplength=700,
+            wraplength=1040,
         )
         self._live_action_lbl.pack(fill="x", pady=(0, 4))
         close_button = self._dialog_button(
@@ -14390,6 +14391,29 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         self._refresh_live_screen()
         return window
 
+    def _live_frame_box(self, frame_lbl):
+        """Display box in real pixels: the label size, or the scaled default."""
+        width = height = 0
+        for getter_name in ("winfo_width", "winfo_height"):
+            getter = getattr(frame_lbl, getter_name, None)
+            if not callable(getter):
+                continue
+            try:
+                value = int(getter() or 0)
+            except (tk.TclError, TypeError, ValueError):
+                value = 0
+            if getter_name == "winfo_width":
+                width = value
+            else:
+                height = value
+        if width > 4 and height > 4:
+            return width, height
+        try:
+            scale = max(1.0, ui.window_scale(self))
+        except Exception:
+            scale = 1.0
+        return int(round(720 * scale)), int(round(420 * scale))
+
     def _paint_live_snapshot(self, snapshot):
         action_lbl = getattr(self, "_live_action_lbl", None)
         if action_lbl is not None:
@@ -14403,31 +14427,31 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         if frame_lbl is None:
             return
         frame = (snapshot or {}).get("frame")
-        if frame and frame != getattr(self, "_live_frame_data", None):
-            try:
-                scale = max(1.0, ui.window_scale(self))
-            except Exception:
-                scale = 1.0
-            image = liveview.decode_frame(
-                frame,
-                max_width=int(round(720 * scale)),
-                max_height=int(round(420 * scale)),
-            )
-            if image is not None:
-                try:
-                    from PIL import ImageTk
-
-                    photo = ImageTk.PhotoImage(image)
-                except Exception:
-                    photo = None
-                if photo is not None:
-                    self._live_photo = photo
-                    self._live_frame_data = frame
+        if frame:
+            box_width, box_height = self._live_frame_box(frame_lbl)
+            key = (frame, box_width, box_height)
+            if key != getattr(self, "_live_frame_key", None):
+                image = liveview.decode_frame(
+                    frame,
+                    max_width=box_width,
+                    max_height=box_height,
+                )
+                if image is not None:
                     try:
-                        frame_lbl.configure(image=photo, text="")
-                    except (tk.TclError, AttributeError):
-                        pass
-                    return
+                        from PIL import ImageTk
+
+                        photo = ImageTk.PhotoImage(image)
+                    except Exception:
+                        photo = None
+                    if photo is not None:
+                        self._live_photo = photo
+                        self._live_frame_data = frame
+                        self._live_frame_key = key
+                        try:
+                            frame_lbl.configure(image=photo, text="")
+                        except (tk.TclError, AttributeError):
+                            pass
+                        return
         if not frame and not getattr(self, "_live_photo", None):
             try:
                 frame_lbl.configure(text=self._tr("live.screen.no_frame"))

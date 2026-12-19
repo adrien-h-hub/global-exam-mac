@@ -1160,7 +1160,7 @@ def test_dashboard_planner_tick_dispatches_saves_and_reschedules(
 
 def test_release_docs_version_and_windows_update_fix_are_kept():
     version = (ROOT / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.22"
+    assert version == "3.7.23"
     notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     head = notes.split("## 3.7.15", 1)
     assert len(head) == 2
@@ -1172,7 +1172,7 @@ def test_release_docs_version_and_windows_update_fix_are_kept():
     assert "planificateur" in section.lower()
     assert "planner" in section.lower()
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.22" in security
+    assert "Current release: 3.7.23" in security
     workflow = (ROOT / ".github/workflows/build-releases.yml").read_text(
         encoding="utf-8"
     )
