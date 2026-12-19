@@ -112,13 +112,20 @@ def test_fill_in_the_blank_validates_without_radio_inputs():
     controller.filled_blank_state = blank_state
     controller.close_popups = lambda: asyncio.sleep(0)
 
+    async def confirm_fill():
+        order.append("confirm")
+        return "Validate"
+
+    controller.confirm_placement_fill = confirm_fill
+
     question = fill_question()
     assert asyncio.run(controller.solve_question(question)) is True
     # No radio or checkbox is checked (count 0), yet the placement answer counts.
     assert asyncio.run(controller.answer_is_registered()) is True
     assert asyncio.run(controller.validate_and_advance(42, 3)) is True
-    assert order[0] == "valider"
-    assert order[1] == engine.NEXT_BUTTON_LABELS
+    assert order[0] == "confirm"
+    assert order[1] == "valider"
+    assert order[2] == engine.NEXT_BUTTON_LABELS
     assert controller.running is True
     assert not any(engine.i18n.t("engine.answer_not_registered") in line for line in logs)
 
@@ -208,6 +215,132 @@ def test_fill_in_the_blank_still_empty_after_retry_reports_failure():
     assert len(calls) == 6
     assert controller._answer_registered is False
     assert controller._answer_kind == "placement"
+    assert any("Moving to the next question" in line for line in logs)
+
+
+def three_blank_question():
+    return {
+        "exam_question_type_code": "FILL_BLANK_SELECT",
+        "exam_answers": [
+            {"name": "moving forward", "order": 1, "is_right_answer": True},
+            {"name": "assess", "order": 2, "is_right_answer": True},
+            {"name": "discuss", "order": 3, "is_right_answer": True},
+        ],
+    }
+
+
+def test_three_blanks_filled_one_by_one_and_confirmed_before_valider():
+    logs = []
+    controller = make_controller(logs=logs)
+    order = []
+    # The term list closes after a choice. A term lands only after its blank
+    # is reopened. The third blank stays empty at first, like the bug report.
+    blanks = ["", "", ""]
+    opened = []
+    terms = ["moving forward", "assess", "discuss"]
+
+    async def open_slot(idx=0):
+        opened.append(len(opened))
+        order.append("open")
+        return True
+
+    async def click_word(text):
+        order.append(text)
+        if text in terms:
+            index = terms.index(text)
+            # First pass: only the first two blanks get their term.
+            if index < 2 and not blanks[index]:
+                blanks[index] = text
+                return True
+            # The third term needs an opened blank (retry pass).
+            if len(opened) >= 1 and not blanks[2]:
+                blanks[2] = text
+                return True
+        return True
+
+    states = []
+
+    async def blank_state(words=None):
+        filled = sum(1 for item in blanks if item)
+        state = {
+            "detected": True,
+            "filled": filled,
+            "total": 3,
+            "empty": [i for i, item in enumerate(blanks) if not item],
+            "filled_words": [item for item in blanks if item],
+        }
+        states.append(state)
+        return state
+
+    async def confirm():
+        # The fill must be complete before the confirm control is clicked.
+        assert blanks == terms
+        order.append("confirm")
+        return "Validate"
+
+    controller.dismiss_cookie_popup = lambda: asyncio.sleep(0)
+    controller.wait_for_answer_options = lambda *a, **k: asyncio.sleep(0, True)
+    controller.real_click_word_on_screen = click_word
+    controller.filled_blank_state = blank_state
+    controller.try_open_blank_slot = open_slot
+    controller.confirm_placement_fill = confirm
+    controller._sleep = lambda delay: asyncio.sleep(0)
+
+    assert asyncio.run(controller.solve_question(three_blank_question())) is True
+    assert blanks == ["moving forward", "assess", "discuss"]
+    assert order.count("confirm") == 1
+    # Initial three clicks, then only the missing third term.
+    assert order.count("moving forward") == 1
+    assert order.count("assess") == 1
+    assert order.count("discuss") == 2
+    assert order[-1] == "confirm"
+    assert states[0]["filled"] == 2 and states[-1]["filled"] == 3
+    assert controller._answer_registered is True
+    assert controller.answers_given == 3
+    assert any("Fill-in-the-blank words placed (3/3)" in line for line in logs)
+    assert any("Fill confirmed with 'Validate'" in line for line in logs)
+
+
+def test_partial_fill_is_never_confirmed_or_validated():
+    logs = []
+    controller = make_controller(logs=logs)
+    confirm_calls = []
+
+    async def click_word(text):
+        return True
+
+    async def blank_state(words=None):
+        # The third blank never fills, like the reported bug.
+        return {
+            "detected": True,
+            "filled": 2,
+            "total": 3,
+            "empty": [2],
+            "filled_words": ["moving forward", "assess"],
+        }
+
+    async def confirm():
+        confirm_calls.append(True)
+        return "Validate"
+
+    controller.dismiss_cookie_popup = lambda: asyncio.sleep(0)
+    controller.wait_for_answer_options = lambda *a, **k: asyncio.sleep(0, True)
+    controller.real_click_word_on_screen = click_word
+    controller.filled_blank_state = blank_state
+    controller.try_open_blank_slot = lambda *a, **k: asyncio.sleep(0, True)
+    controller.confirm_placement_fill = confirm
+    controller._sleep = lambda delay: asyncio.sleep(0)
+
+    class FakePage:
+        async def evaluate(self, script, payload=None):
+            return None
+
+    controller.page = FakePage()
+
+    assert asyncio.run(controller.solve_question(three_blank_question())) is False
+    assert controller._answer_registered is False
+    assert confirm_calls == []
+    assert any("trying once more" in line for line in logs)
     assert any("Moving to the next question" in line for line in logs)
 
 

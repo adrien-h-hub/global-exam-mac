@@ -1,5 +1,23 @@
 # OrbitAutoPilot release notes
 
+## 3.7.26
+
+### Français
+
+Cette version corrige les questions à trous où le bot cliquait sur Valider avant de remplir tous les blancs. Tout reste gratuit, sans migration de base de données. Les fonctions et correctifs de la 3.7.25 restent en place.
+
+- **Tous les blancs remplis avant Valider.** Le bot compte maintenant chaque blanc rempli. Il ne confirme la question que quand tous les blancs contiennent un terme choisi. Si un blanc reste vide, il rouvre ce blanc et replace le terme manquant, puis confirme la saisie et clique sur **Valider**.
+- **Cause.** Un clic de terme comptait comme placé même quand le troisième terme ne s'était pas posé. Le contrôle acceptait aussi un remplissage partiel (au moins un blanc rempli), donc le bot passait à la validation avec un blanc vide.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.26-windows-x64.zip` et `Global-Exam-Bot-3.7.26-macOS.dmg`.
+
+### English
+
+This release fixes fill-in-the-blank questions where the bot clicked Valider before every blank was filled. Everything stays free, with no database migration. The 3.7.25 features and fixes remain in place.
+
+- **Every blank filled before Valider.** The bot now counts each filled blank. It confirms the question only when every blank holds a chosen term. If a blank stays empty, it reopens that blank and places the missing term, then confirms the fill and clicks **Valider**.
+- **Cause.** A term click counted as placed even when the third term did not land. The check also accepted a partial fill (at least one blank filled), so the bot went to validation with an empty blank.
+- **Planned release files.** `Global-Exam-Bot-3.7.26-windows-x64.zip` and `Global-Exam-Bot-3.7.26-macOS.dmg`.
+
 ## 3.7.25
 
 ### Français

@@ -83,6 +83,7 @@ NEXT_BUTTON_LABELS = (
     "Finish",
 )
 VALIDATION_MAX_ATTEMPTS = 3
+PLACEMENT_FILL_MAX_ATTEMPTS = 2
 ANSWER_READY_TIMEOUT = 8.0
 ANSWER_READY_POLL = 0.3
 
@@ -728,19 +729,33 @@ _FILLED_BLANKS_SCRIPT = r"""
         (other) => other !== el && el.contains(other)
     ));
     let filled = 0;
-    for (const el of leaves) {
+    const empty = [];
+    const filledWords = [];
+    for (let index = 0; index < leaves.length; index += 1) {
+        const el = leaves[index];
         const input = el.matches('input, textarea, select')
             ? el
             : el.querySelector('input:not([type="hidden"]), textarea, select');
         const text = norm(input ? (input.value || '') : (el.innerText || el.textContent || ''));
-        if (!text || placeholder.test(text)) continue;
+        if (!text || placeholder.test(text)) {
+            empty.push(index);
+            continue;
+        }
         const lower = text.toLowerCase();
         if (wanted.length && !wanted.some((word) => lower === word || lower.includes(word) || word.includes(lower))) {
+            empty.push(index);
             continue;
         }
         filled += 1;
+        filledWords.push(lower);
     }
-    return { detected: leaves.length > 0, filled, total: leaves.length };
+    return {
+        detected: leaves.length > 0,
+        filled,
+        total: leaves.length,
+        empty,
+        filled_words: filledWords,
+    };
 }
 """
 
@@ -3691,10 +3706,26 @@ class BotController:
             total = int(state.get("total") or 0)
         except (TypeError, ValueError):
             return empty
+        raw_empty = state.get("empty")
+        empty = []
+        if isinstance(raw_empty, list):
+            for item in raw_empty:
+                try:
+                    empty.append(int(item))
+                except (TypeError, ValueError):
+                    continue
+        raw_filled_words = state.get("filled_words")
+        filled_words = (
+            [str(item) for item in raw_filled_words if str(item or "").strip()]
+            if isinstance(raw_filled_words, list)
+            else []
+        )
         return {
             "detected": bool(state.get("detected")),
             "filled": filled,
             "total": total,
+            "empty": empty,
+            "filled_words": filled_words,
         }
 
     async def _click_choice_answer(
@@ -3732,10 +3763,33 @@ class BotController:
             ok = await self.click_image_or_indexed_option(ans, total_options, q_idx)
         return ok
 
+    @staticmethod
+    def placement_fill_complete(state, total_answers, placed, failed):
+        """True only when every detected blank holds a chosen term."""
+        if isinstance(state, dict) and state.get("detected"):
+            total_slots = int(state.get("total") or 0)
+            filled = int(state.get("filled") or 0)
+            return total_slots > 0 and filled >= total_slots
+        return placed >= total_answers and not failed
+
+    async def confirm_placement_fill(self):
+        """Click the small in-question confirm control after all blanks are filled."""
+        if self.page is None:
+            return None
+        try:
+            clicked = await self.real_click_button_or_link(
+                ("Validate", "Confirmer", "Confirm"), allow_links=False
+            )
+        except Exception:
+            return None
+        if clicked:
+            await self._sleep(0.4)
+        return clicked
+
     async def solve_placement_answers(
         self, ans_objects, total_options, q_idx=0, sabotage=False
     ):
-        """Place word answers in the blanks, retry once, and confirm them."""
+        """Fill every blank with a chosen term, confirm the fill, then validate."""
         words = [
             str(item.get("text") or "").strip()
             for item in ans_objects
@@ -3744,12 +3798,19 @@ class BotController:
         unique_words = list(dict.fromkeys(words))
         total = len(ans_objects)
 
-        async def place(targets):
+        async def place(targets, open_slots=False):
             placed_count = 0
             failed = []
             for ans in targets:
                 if getattr(self, "shutdown_requested", False):
                     break
+                if open_slots:
+                    # The term list closes after a choice; reopen the next empty
+                    # blank so the next term lands in that blank.
+                    try:
+                        await self.try_open_blank_slot(q_idx)
+                    except Exception:
+                        pass
                 if await self._click_choice_answer(
                     ans, ans_objects, total_options, q_idx, False, sabotage
                 ):
@@ -3760,31 +3821,51 @@ class BotController:
 
         placed, failed = await place(ans_objects)
         state = await self.filled_blank_state(unique_words)
-        need_retry = bool(failed) or (
-            state.get("detected") and state.get("filled", 0) <= 0
-        )
-        if need_retry:
+        attempts = 1
+        while attempts < PLACEMENT_FILL_MAX_ATTEMPTS and not self.placement_fill_complete(
+            state, total, placed, failed
+        ):
+            attempts += 1
+            detected = bool(state.get("detected"))
+            filled_now = int(state.get("filled") or 0)
             self.log("   [ANSWER] " + i18n.t("engine.placement_retry"))
-            if state.get("detected") and state.get("filled", 0) <= 0:
-                try:
-                    await self.page.evaluate(
-                        "() => document.querySelectorAll('[data-bot-used]').forEach(el => delete el.dataset.botUsed)"
-                    )
-                except Exception:
-                    pass
-                placed, failed = await place(ans_objects)
-            elif failed:
-                retry_placed, retry_failed = await place(failed)
+            try:
+                await self.page.evaluate(
+                    "() => document.querySelectorAll('[data-bot-used]').forEach(el => delete el.dataset.botUsed)"
+                )
+            except Exception:
+                pass
+            if detected and filled_now > 0:
+                # Some blanks already hold a term: retry only the missing terms.
+                done = [str(item).lower() for item in (state.get("filled_words") or [])]
+                targets = [
+                    a
+                    for a in ans_objects
+                    if str(a.get("text") or "").strip().lower() not in done
+                ] or list(ans_objects)
+                retry_placed, retry_failed = await place(targets, open_slots=True)
+                placed += retry_placed
+                failed = retry_failed
+            elif detected or not failed:
+                placed, failed = await place(ans_objects, open_slots=True)
+            else:
+                retry_placed, retry_failed = await place(failed, open_slots=True)
                 placed += retry_placed
                 failed = retry_failed
             state = await self.filled_blank_state(unique_words)
         filled = int(state.get("filled") or 0)
-        confirmed = placed >= total and not failed
-        if state.get("detected"):
-            confirmed = confirmed and filled > 0
+        detected = bool(state.get("detected"))
+        confirmed = self.placement_fill_complete(state, total, placed, failed)
         if confirmed:
-            self.answers_given += placed
-            shown = filled if state.get("detected") else placed
+            if detected:
+                confirm = await self.confirm_placement_fill()
+                if confirm:
+                    self.log(
+                        "   [ANSWER] "
+                        + i18n.t("engine.placement_confirmed", button=confirm)
+                    )
+            self.answers_given += min(placed, total)
+            shown = filled if detected else placed
             total_slots = max(total, int(state.get("total") or 0))
             self.log(
                 "   [ANSWER] "
