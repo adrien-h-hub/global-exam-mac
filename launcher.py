@@ -487,8 +487,8 @@ def build_windows_shell_integration_script(exe_path, version=""):
         '  $orbitUninstallCommand = \'"\' + $orbitTarget + \'" --uninstall\'',
         "  Set-ItemProperty -Path $orbitUninstallKey -Name 'UninstallString' -Value $orbitUninstallCommand",
         "  Set-ItemProperty -Path $orbitUninstallKey -Name 'QuietUninstallString' -Value $orbitUninstallCommand",
-        "  Set-ItemProperty -Path $orbitUninstallKey -Name 'NoModify' -Value 1 -Type DWord",
-        "  Set-ItemProperty -Path $orbitUninstallKey -Name 'NoRepair' -Value 1 -Type DWord",
+        "  New-ItemProperty -Path $orbitUninstallKey -Name 'NoModify' -Value 1 -PropertyType DWord -Force | Out-Null",
+        "  New-ItemProperty -Path $orbitUninstallKey -Name 'NoRepair' -Value 1 -PropertyType DWord -Force | Out-Null",
         "} catch { }",
     ]
     return "\r\n".join(lines) + "\r\n"

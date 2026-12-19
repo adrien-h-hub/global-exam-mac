@@ -1566,8 +1566,8 @@ def _windows_start_menu_register_lines():
         "    $orbitUninstallCommand = '\"' + $orbitTarget + '\" --uninstall'",
         "    Set-ItemProperty -Path $orbitUninstallKey -Name 'UninstallString' -Value $orbitUninstallCommand",
         "    Set-ItemProperty -Path $orbitUninstallKey -Name 'QuietUninstallString' -Value $orbitUninstallCommand",
-        "    Set-ItemProperty -Path $orbitUninstallKey -Name 'NoModify' -Value 1 -Type DWord",
-        "    Set-ItemProperty -Path $orbitUninstallKey -Name 'NoRepair' -Value 1 -Type DWord",
+        "    New-ItemProperty -Path $orbitUninstallKey -Name 'NoModify' -Value 1 -PropertyType DWord -Force | Out-Null",
+        "    New-ItemProperty -Path $orbitUninstallKey -Name 'NoRepair' -Value 1 -PropertyType DWord -Force | Out-Null",
         "  } catch { }",
     ]
 

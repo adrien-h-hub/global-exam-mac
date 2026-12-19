@@ -174,45 +174,66 @@ def _run_powershell(command, timeout=30):
     return (completed.stdout or "").strip()
 
 
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\GlobalExamBot"
+START_MENU_SHORTCUT = (
+    r"Microsoft\Windows\Start Menu\Programs\Global Exam Bot.lnk"
+)
+
+
+def start_menu_shortcut_path():
+    return Path(os.environ.get("APPDATA", "")) / START_MENU_SHORTCUT
+
+
 def read_start_menu_shortcut_target():
     """Return the target of the per-user Global Exam Bot shortcut, or an empty string."""
+    if not start_menu_shortcut_path().is_file():
+        return ""
     command = (
         "$p = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Global Exam Bot.lnk'; "
         "if (Test-Path -LiteralPath $p) { "
-        "  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($p); "
-        "  Write-Output ([string]$s.TargetPath) "
+        "  $wsh = New-Object -ComObject WScript.Shell; "
+        "  $lnk = $wsh.CreateShortcut($p); "
+        "  Write-Output ([string]$lnk.TargetPath) "
         "}"
     )
     return _run_powershell(command)
 
 
-def read_uninstall_entry_value(name):
-    """Return one value of the Global Exam Bot Installed apps registry entry."""
-    key = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlobalExamBot"
-    command = (
-        f"$k = '{key}'; "
-        f"$v = (Get-ItemProperty -Path $k -Name '{name}' -ErrorAction SilentlyContinue).'{name}'; "
-        "if ($null -ne $v) { Write-Output ([string]$v) }"
-    )
-    return _run_powershell(command)
+def read_uninstall_entry():
+    """Return the Windows Installed apps values, or None when the key is missing."""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+            values = {}
+            for name in ("DisplayName", "InstallLocation", "DisplayIcon", "DisplayVersion"):
+                try:
+                    values[name] = str(winreg.QueryValueEx(key, name)[0])
+                except FileNotFoundError:
+                    values[name] = ""
+            return values
+    except FileNotFoundError:
+        return None
 
 
 def cleanup_test_shell_entries(target):
     """Remove the CI test shortcut and uninstall entry only when they point at target."""
-    escaped = str(target).replace("'", "''")
-    key = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlobalExamBot"
-    command = (
-        "$p = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Global Exam Bot.lnk'; "
-        "if (Test-Path -LiteralPath $p) { "
-        "  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($p); "
-        f"  if ([string]$s.TargetPath -ieq '{escaped}') {{ Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }} "
-        "} "
-        f"$k = '{key}'; "
-        "$v = (Get-ItemProperty -Path $k -Name 'DisplayIcon' -ErrorAction SilentlyContinue).DisplayIcon; "
-        f"if ($v -and ([string]$v).ToLowerInvariant().StartsWith('{escaped.lower()}')) "
-        "{ Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction SilentlyContinue }"
-    )
-    _run_powershell(command)
+    shortcut = start_menu_shortcut_path()
+    if shortcut.is_file():
+        try:
+            if read_start_menu_shortcut_target().lower() == str(target).lower():
+                shortcut.unlink()
+        except OSError:
+            pass
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+            icon = str(winreg.QueryValueEx(key, "DisplayIcon")[0])
+        if icon.lower().startswith(str(target).lower()):
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
+    except (FileNotFoundError, OSError):
+        pass
 
 
 def processes_for_exe(executable):
@@ -547,13 +568,17 @@ def main():
                     "the updater did not create the Global Exam Bot Start Menu shortcut: "
                     f"{shortcut_target!r}"
                 )
-            display_name = read_uninstall_entry_value("DisplayName")
-            install_location = read_uninstall_entry_value("InstallLocation")
-            if display_name != "Global Exam Bot":
+            entry = read_uninstall_entry()
+            if not entry:
                 raise SystemExit(
-                    "the updater did not register the Global Exam Bot Installed apps entry: "
-                    f"{display_name!r}"
+                    "the updater did not register the Global Exam Bot Installed apps entry"
                 )
+            if entry.get("DisplayName") != "Global Exam Bot":
+                raise SystemExit(
+                    "the updater registered the wrong Installed apps name: "
+                    f"{entry.get('DisplayName')!r}"
+                )
+            install_location = str(entry.get("InstallLocation") or "")
             if install_location.lower() != str(install_dir).lower():
                 raise SystemExit(
                     "the Installed apps entry has the wrong InstallLocation: "
@@ -571,4 +596,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except SystemExit as error:
+        if error.code:
+            print(f"::error title=Windows real update::{error}", flush=True)
+        raise

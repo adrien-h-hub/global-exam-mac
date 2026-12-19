@@ -42,6 +42,8 @@ def test_installer_script_creates_start_menu_shortcut_and_uninstall_entry():
     assert TARGET_DIR in script
     assert "$orbitVersion = '3.7.24'" in script
     assert "-Name 'DisplayVersion' -Value $orbitVersion" in script
+    assert "New-ItemProperty -Path $orbitUninstallKey -Name 'NoModify' -Value 1 -PropertyType DWord" in script
+    assert "-Type DWord" not in script.replace("-PropertyType DWord", "")
     assert "$orbitShortcutPath = Join-Path $orbitPrograms 'Global Exam Bot.lnk'" in script
 
 
