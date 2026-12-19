@@ -42,6 +42,7 @@ from .launcher import (
     rollback as rollback_update,
     run as run_update,
     running_app_path,
+    uninstall_windows,
     update_target_info,
 )
 from .orbit import config
@@ -15079,6 +15080,11 @@ def main(argv=None):
     if "--version" in argv:
         config.emit(f"{APP_NAME} v{CURRENT_VERSION}")
         return 0
+    if "--uninstall" in argv:
+        if IS_WINDOWS and uninstall_windows():
+            return 0
+        config.emit("[!] Global Exam Bot could not start the uninstall helper.")
+        return 1
     if "--update" in argv:
         try:
             manifest = run_update(

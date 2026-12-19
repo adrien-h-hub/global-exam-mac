@@ -163,6 +163,58 @@ def visible_windows_for_pid(pid):
     return hits
 
 
+def _run_powershell(command, timeout=30):
+    completed = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        **proc.hidden_kwargs(is_windows=True),
+    )
+    return (completed.stdout or "").strip()
+
+
+def read_start_menu_shortcut_target():
+    """Return the target of the per-user Global Exam Bot shortcut, or an empty string."""
+    command = (
+        "$p = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Global Exam Bot.lnk'; "
+        "if (Test-Path -LiteralPath $p) { "
+        "  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($p); "
+        "  Write-Output ([string]$s.TargetPath) "
+        "}"
+    )
+    return _run_powershell(command)
+
+
+def read_uninstall_entry_value(name):
+    """Return one value of the Global Exam Bot Installed apps registry entry."""
+    key = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlobalExamBot"
+    command = (
+        f"$k = '{key}'; "
+        f"$v = (Get-ItemProperty -Path $k -Name '{name}' -ErrorAction SilentlyContinue).'{name}'; "
+        "if ($null -ne $v) { Write-Output ([string]$v) }"
+    )
+    return _run_powershell(command)
+
+
+def cleanup_test_shell_entries(target):
+    """Remove the CI test shortcut and uninstall entry only when they point at target."""
+    escaped = str(target).replace("'", "''")
+    key = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlobalExamBot"
+    command = (
+        "$p = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Global Exam Bot.lnk'; "
+        "if (Test-Path -LiteralPath $p) { "
+        "  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($p); "
+        f"  if ([string]$s.TargetPath -ieq '{escaped}') {{ Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }} "
+        "} "
+        f"$k = '{key}'; "
+        "$v = (Get-ItemProperty -Path $k -Name 'DisplayIcon' -ErrorAction SilentlyContinue).DisplayIcon; "
+        f"if ($v -and ([string]$v).ToLowerInvariant().StartsWith('{escaped.lower()}')) "
+        "{ Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction SilentlyContinue }"
+    )
+    _run_powershell(command)
+
+
 def processes_for_exe(executable):
     """Return PIDs of processes whose executable path matches ``executable``."""
     escaped = str(executable).replace("'", "''")
@@ -488,6 +540,28 @@ def main():
                 f"the installed {new_version} exe self-test failed ({smoke.returncode}): "
                 f"{smoke.stdout} {smoke.stderr}"
             )
+        try:
+            shortcut_target = read_start_menu_shortcut_target()
+            if shortcut_target.lower() != str(target).lower():
+                raise SystemExit(
+                    "the updater did not create the Global Exam Bot Start Menu shortcut: "
+                    f"{shortcut_target!r}"
+                )
+            display_name = read_uninstall_entry_value("DisplayName")
+            install_location = read_uninstall_entry_value("InstallLocation")
+            if display_name != "Global Exam Bot":
+                raise SystemExit(
+                    "the updater did not register the Global Exam Bot Installed apps entry: "
+                    f"{display_name!r}"
+                )
+            if install_location.lower() != str(install_dir).lower():
+                raise SystemExit(
+                    "the Installed apps entry has the wrong InstallLocation: "
+                    f"{install_location!r}"
+                )
+            print("Start Menu shortcut and Installed apps entry verified.")
+        finally:
+            cleanup_test_shell_entries(target)
         print(
             f"Windows real update OK: {old_version} -> {new_version} hidden swap, "
             "hash, old-copy cleanup, sidecar, result marker, automatic relaunch "

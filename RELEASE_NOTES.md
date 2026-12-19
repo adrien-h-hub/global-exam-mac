@@ -1,5 +1,25 @@
 # OrbitAutoPilot release notes
 
+## 3.7.24
+
+### Français
+
+Cette version corrige le raccourci Windows disparu après une mise à jour. Tout reste gratuit, sans migration de base de données. Les fonctions et correctifs de la 3.7.23 restent en place.
+
+- **Raccourci Menu Démarrer retrouvé.** Le programme d’installation et le programme de mise à jour créent maintenant le raccourci **Global Exam Bot** dans le Menu Démarrer (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Global Exam Bot.lnk`). Il pointe vers `%LOCALAPPDATA%\Global Exam Bot\Global Exam Bot.exe`. Les anciens raccourcis sont aussi repointer vers cet exe. La recherche Windows trouve donc l’application quand on tape « Global Exam ».
+- **Entrée Applications installées.** L’application est enregistrée dans **Applications installées** (clé `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlobalExamBot`) avec le nom, la version, le dossier et l’icône. La désinstallation passe par **Paramètres → Applications → Applications installées** ou par `Global Exam Bot.exe --uninstall`. Elle retire le raccourci, l’entrée de désinstallation et le dossier du programme ; les données utilisateur restent.
+- **Cause.** L’ancienne version ne créait aucun raccourci et aucune entrée de désinstallation. La mise à jour remplaçait l’exe et supprimait l’ancien dossier de programme, donc une recherche « Global Exam » ne trouvait plus rien. Le nouvel exe recrée le raccourci et l’entrée à chaque installation et à chaque mise à jour.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.24-windows-x64.zip` et `Global-Exam-Bot-3.7.24-macOS.dmg`.
+
+### English
+
+This release fixes the Windows shortcut that disappeared after an update. Everything stays free, with no database migration. The 3.7.23 features and fixes remain in place.
+
+- **Start Menu shortcut restored.** The installer and the in-app updater now create the **Global Exam Bot** Start Menu shortcut (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Global Exam Bot.lnk`). It points to `%LOCALAPPDATA%\Global Exam Bot\Global Exam Bot.exe`. Old shortcuts are also repointed to that exe. Windows Search now finds the app when you type "Global Exam".
+- **Installed apps entry.** The app is registered in **Installed apps** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlobalExamBot`) with its name, version, folder and icon. Uninstall runs from **Settings → Apps → Installed apps** or from `Global Exam Bot.exe --uninstall`. It removes the shortcut, the uninstall entry and the program folder; user data stays.
+- **Cause.** The old version created no shortcut and no uninstall entry. The update replaced the exe and removed the old program folder, so a search for "Global Exam" found nothing. The new exe creates the shortcut and the entry at each install and each update.
+- **Planned release files.** `Global-Exam-Bot-3.7.24-windows-x64.zip` and `Global-Exam-Bot-3.7.24-macOS.dmg`.
+
 ## 3.7.23
 
 ### Français

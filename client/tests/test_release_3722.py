@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_release_3722_docs_and_kept_features():
     version = (ROOT / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.23"
+    assert version == "3.7.24"
     notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.22" in notes
     section = notes.split("## 3.7.22", 1)[1].split("\n## ", 1)[0]
@@ -19,10 +19,10 @@ def test_release_3722_docs_and_kept_features():
     assert "Farm" in section
     assert "auto-chain" in section
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.23" in security
+    assert "Current release: 3.7.24" in security
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
         text = (ROOT / name).read_text(encoding="utf-8")
-        assert "3.7.23" in text
+        assert "3.7.24" in text
         assert "3.7.22" not in text
     migrations = list((ROOT / "supabase" / "migrations").glob("*.sql"))
     assert not any("3722" in item.name for item in migrations)

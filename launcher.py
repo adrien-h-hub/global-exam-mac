@@ -13,6 +13,7 @@ The launcher uses only the standard library plus Tk, which Python ships with.
 import hashlib
 import json
 import locale
+import ntpath
 import os
 import platform
 import plistlib
@@ -74,6 +75,9 @@ APP_NAME = "OrbitAutoPilot"
 INSTALL_FOLDER = "Global Exam Bot"
 EXE_NAME = "Global Exam Bot.exe"
 MAC_APP_NAME = "Global Exam Bot.app"
+START_MENU_FOLDER = r"Microsoft\Windows\Start Menu\Programs"
+START_MENU_SHORTCUT = "Global Exam Bot.lnk"
+UNINSTALL_KEY = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlobalExamBot"
 LEGACY_EXE_NAME = "OrbitAutoPilot.exe"
 LEGACY_MAC_APP_NAME = "OrbitAutoPilot.app"
 DOWNLOAD_PREFIX = "Global-Exam-Bot"
@@ -436,6 +440,103 @@ def _is_windows_obsolete_dir(name):
     )
 
 
+def _ps_quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def build_windows_shell_integration_script(exe_path, version=""):
+    """PowerShell script that creates the Start Menu shortcut and Installed apps entry."""
+    target = _ps_quote(exe_path)
+    target_dir = _ps_quote(ntpath.dirname(str(exe_path)) or ".")
+    programs = _ps_quote(START_MENU_FOLDER)
+    shortcut = _ps_quote(START_MENU_SHORTCUT)
+    uninstall_key = _ps_quote(UNINSTALL_KEY)
+    version_value = _ps_quote(version or "")
+    lines = [
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        f"$orbitTarget = {target}",
+        f"$orbitTargetDir = {target_dir}",
+        f"$orbitPrograms = Join-Path $env:APPDATA {programs}",
+        "if (-not (Test-Path -LiteralPath $orbitPrograms)) {",
+        "  New-Item -ItemType Directory -Path $orbitPrograms -Force -ErrorAction SilentlyContinue | Out-Null",
+        "}",
+        f"$orbitShortcutPath = Join-Path $orbitPrograms {shortcut}",
+        "try {",
+        "  $orbitShell = New-Object -ComObject WScript.Shell",
+        "  $orbitShortcut = $orbitShell.CreateShortcut($orbitShortcutPath)",
+        "  $orbitShortcut.TargetPath = $orbitTarget",
+        "  $orbitShortcut.WorkingDirectory = $orbitTargetDir",
+        "  $orbitShortcut.IconLocation = ($orbitTarget + ',0')",
+        "  $orbitShortcut.Description = 'Global Exam Bot'",
+        "  $orbitShortcut.Save()",
+        "} catch { }",
+        "try {",
+        f"  $orbitUninstallKey = {uninstall_key}",
+        "  New-Item -Path $orbitUninstallKey -Force -ErrorAction SilentlyContinue | Out-Null",
+        f"  $orbitVersion = {version_value}",
+        "  try {",
+        "    if (Test-Path -LiteralPath ($orbitTarget + '.version')) {",
+        "      $orbitVersion = (Get-Content -LiteralPath ($orbitTarget + '.version') -ErrorAction Stop | Select-Object -First 1).Trim()",
+        "    }",
+        "  } catch { }",
+        "  Set-ItemProperty -Path $orbitUninstallKey -Name 'DisplayName' -Value 'Global Exam Bot'",
+        "  if ($orbitVersion) { Set-ItemProperty -Path $orbitUninstallKey -Name 'DisplayVersion' -Value $orbitVersion }",
+        "  Set-ItemProperty -Path $orbitUninstallKey -Name 'Publisher' -Value 'Global Exam Bot'",
+        "  Set-ItemProperty -Path $orbitUninstallKey -Name 'InstallLocation' -Value $orbitTargetDir",
+        "  Set-ItemProperty -Path $orbitUninstallKey -Name 'DisplayIcon' -Value ($orbitTarget + ',0')",
+        '  $orbitUninstallCommand = \'"\' + $orbitTarget + \'" --uninstall\'',
+        "  Set-ItemProperty -Path $orbitUninstallKey -Name 'UninstallString' -Value $orbitUninstallCommand",
+        "  Set-ItemProperty -Path $orbitUninstallKey -Name 'QuietUninstallString' -Value $orbitUninstallCommand",
+        "  Set-ItemProperty -Path $orbitUninstallKey -Name 'NoModify' -Value 1 -Type DWord",
+        "  Set-ItemProperty -Path $orbitUninstallKey -Name 'NoRepair' -Value 1 -Type DWord",
+        "} catch { }",
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def ensure_windows_shell_integration(
+    exe_path, version="", runner=subprocess.run, system=None, environ=None
+):
+    """Create or refresh the Start Menu shortcut and Installed apps entry."""
+    system = platform.system() if system is None else system
+    if system != "Windows":
+        return False
+    try:
+        if not exe_path or not os.path.isfile(exe_path):
+            return False
+    except OSError:
+        return False
+    script = build_windows_shell_integration_script(exe_path, version)
+    workroom = tempfile.mkdtemp(prefix="orbit-shell-")
+    path = os.path.join(workroom, "register.ps1")
+    try:
+        with open(path, "w", encoding="utf-8-sig") as handle:
+            handle.write(script)
+        completed = runner(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                path,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=environ,
+            **_hidden_kwargs(),
+        )
+        return getattr(completed, "returncode", 0) == 0
+    except Exception:
+        return False
+    finally:
+        shutil.rmtree(workroom, ignore_errors=True)
+
+
 def cleanup_windows_install_root(root, keep=()):
     """Remove old program files from one Windows root; keep user data."""
     removed = []
@@ -782,9 +883,15 @@ def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, r
                         folder=folder,
                         extra_dirs=(os.path.dirname(exe),),
                     )
+                    ensure_windows_shell_integration(
+                        canonical, windows_installed_version(canonical) or version
+                    )
                     return canonical, True
                 except OSError:
                     pass
+            ensure_windows_shell_integration(
+                exe, windows_installed_version(exe) or version
+            )
             return exe, False
     os.makedirs(target, exist_ok=True)
     archive = os.path.join(target, DOWNLOAD_PREFIX + "-" + version + ".zip")
@@ -839,6 +946,7 @@ def install_windows(on_progress=None, on_stage=None, folder=None, opener=None, r
         os.remove(archive)
     except OSError:
         pass
+    ensure_windows_shell_integration(exe, version)
     return exe, True
 
 

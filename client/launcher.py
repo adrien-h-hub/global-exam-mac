@@ -37,6 +37,9 @@ APP_EXE_NAMES = (APP_EXE_NAME, LEGACY_APP_EXE_NAME)
 _EXE_NAMES_LOWER = tuple(name.lower() for name in APP_EXE_NAMES)
 SYSTEM_APPLICATIONS = "/Applications"
 WINDOWS_INSTALL_FOLDER = APP_BUNDLE_NAME
+WINDOWS_START_MENU_FOLDER = r"Microsoft\Windows\Start Menu\Programs"
+WINDOWS_START_MENU_SHORTCUT = "Global Exam Bot.lnk"
+WINDOWS_UNINSTALL_KEY = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlobalExamBot"
 QUARANTINE_ATTR = "com.apple.quarantine"
 PREVIOUS_SUFFIX = ".previous"
 OBSOLETE_DIR_PREFIXES = ("global-exam-bot-", "orbitautopilot-")
@@ -1526,11 +1529,54 @@ def _windows_cleanup_function_lines(target_exe, old_exe="", roots=None):
     ]
 
 
+def _windows_start_menu_register_lines():
+    """PowerShell lines that create the Start Menu shortcut and Installed apps entry."""
+    programs = _powershell_quote(WINDOWS_START_MENU_FOLDER)
+    shortcut = _powershell_quote(WINDOWS_START_MENU_SHORTCUT)
+    uninstall_key = _powershell_quote(WINDOWS_UNINSTALL_KEY)
+    return [
+        "  try {",
+        f"    $orbitPrograms = Join-Path $env:APPDATA {programs}",
+        "    if (-not (Test-Path -LiteralPath $orbitPrograms)) {",
+        "      New-Item -ItemType Directory -Path $orbitPrograms -Force -ErrorAction SilentlyContinue | Out-Null",
+        "    }",
+        f"    $orbitShortcutPath = Join-Path $orbitPrograms {shortcut}",
+        "    $orbitShell = New-Object -ComObject WScript.Shell",
+        "    $orbitShortcut = $orbitShell.CreateShortcut($orbitShortcutPath)",
+        "    $orbitShortcut.TargetPath = $orbitTarget",
+        "    $orbitShortcut.WorkingDirectory = $orbitTargetDir",
+        "    $orbitShortcut.IconLocation = ($orbitTarget + ',0')",
+        "    $orbitShortcut.Description = 'Global Exam Bot'",
+        "    $orbitShortcut.Save()",
+        "  } catch { }",
+        "  try {",
+        f"    $orbitUninstallKey = {uninstall_key}",
+        "    New-Item -Path $orbitUninstallKey -Force -ErrorAction SilentlyContinue | Out-Null",
+        "    $orbitVersion = ''",
+        "    try {",
+        "      if (Test-Path -LiteralPath ($orbitTarget + '.version')) {",
+        "        $orbitVersion = (Get-Content -LiteralPath ($orbitTarget + '.version') -ErrorAction Stop | Select-Object -First 1).Trim()",
+        "      }",
+        "    } catch { }",
+        "    Set-ItemProperty -Path $orbitUninstallKey -Name 'DisplayName' -Value 'Global Exam Bot'",
+        "    if ($orbitVersion) { Set-ItemProperty -Path $orbitUninstallKey -Name 'DisplayVersion' -Value $orbitVersion }",
+        "    Set-ItemProperty -Path $orbitUninstallKey -Name 'Publisher' -Value 'Global Exam Bot'",
+        "    Set-ItemProperty -Path $orbitUninstallKey -Name 'InstallLocation' -Value $orbitTargetDir",
+        "    Set-ItemProperty -Path $orbitUninstallKey -Name 'DisplayIcon' -Value ($orbitTarget + ',0')",
+        "    $orbitUninstallCommand = '\"' + $orbitTarget + '\" --uninstall'",
+        "    Set-ItemProperty -Path $orbitUninstallKey -Name 'UninstallString' -Value $orbitUninstallCommand",
+        "    Set-ItemProperty -Path $orbitUninstallKey -Name 'QuietUninstallString' -Value $orbitUninstallCommand",
+        "    Set-ItemProperty -Path $orbitUninstallKey -Name 'NoModify' -Value 1 -Type DWord",
+        "    Set-ItemProperty -Path $orbitUninstallKey -Name 'NoRepair' -Value 1 -Type DWord",
+        "  } catch { }",
+    ]
+
+
 def _windows_launch_link_function_lines(target_exe):
     """PowerShell helper that repoints old shortcuts and the Run key to target."""
     target = _powershell_quote(target_exe)
     target_dir = _powershell_quote(ntpath.dirname(str(target_exe)) or ".")
-    return [
+    lines = [
         "function Repair-OrbitLaunchLinks {",
         f"  $orbitTarget = {target}",
         f"  $orbitTargetDir = {target_dir}",
@@ -1561,38 +1607,43 @@ def _windows_launch_link_function_lines(target_exe):
         "    if (Test-Path -LiteralPath $orbitCommonPrograms) { $orbitDirs += $orbitCommonPrograms }",
         "  }",
         "  $orbitDirs = @($orbitDirs | Where-Object { $_ } | Select-Object -Unique)",
-        "  if ($orbitDirs.Count -eq 0) { return }",
-        "  try { $orbitShell = New-Object -ComObject WScript.Shell } catch { return }",
-        "  foreach ($orbitDir in $orbitDirs) {",
-        "    try { $orbitLinks = Get-ChildItem -LiteralPath $orbitDir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue } catch { $orbitLinks = @() }",
-        "    foreach ($orbitLink in $orbitLinks) {",
-        "      try {",
-        "        $orbitShortcut = $orbitShell.CreateShortcut($orbitLink.FullName)",
-        "        $orbitOldTarget = [string]$orbitShortcut.TargetPath",
-        "        if (-not $orbitOldTarget) { continue }",
-        "        $orbitOldName = [IO.Path]::GetFileName($orbitOldTarget)",
-        "        if ($orbitOldName -ine 'Global Exam Bot.exe' -and $orbitOldName -ine 'OrbitAutoPilot.exe') { continue }",
-        "        if ($orbitOldTarget -ieq $orbitTarget) { continue }",
-        "        try {",
-        "          $orbitShortcut.TargetPath = $orbitTarget",
-        "          $orbitShortcut.WorkingDirectory = $orbitTargetDir",
-        "          $orbitShortcut.Save()",
-        "        } catch { }",
-        "        if (Test-Path -LiteralPath $orbitOldTarget) {",
-        "          try { Remove-Item -LiteralPath $orbitOldTarget -Force -ErrorAction SilentlyContinue } catch { }",
-        "          try { Remove-Item -LiteralPath ($orbitOldTarget + '.version') -Force -ErrorAction SilentlyContinue } catch { }",
+        "  if ($orbitDirs.Count -gt 0) {",
+        "    try { $orbitShell = New-Object -ComObject WScript.Shell } catch { $orbitShell = $null }",
+        "    if ($orbitShell) {",
+        "      foreach ($orbitDir in $orbitDirs) {",
+        "        try { $orbitLinks = Get-ChildItem -LiteralPath $orbitDir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue } catch { $orbitLinks = @() }",
+        "        foreach ($orbitLink in $orbitLinks) {",
         "          try {",
-        "            $orbitOldDir = Split-Path -Path $orbitOldTarget -Parent",
-        "            if ($orbitOldDir -and ($orbitOldDir -ne $orbitTargetDir) -and (Test-Path -LiteralPath $orbitOldDir)) {",
-        "              if (@(Get-ChildItem -LiteralPath $orbitOldDir -Force -ErrorAction SilentlyContinue).Count -eq 0) { Remove-Item -LiteralPath $orbitOldDir -Force -ErrorAction SilentlyContinue }",
+        "            $orbitShortcut = $orbitShell.CreateShortcut($orbitLink.FullName)",
+        "            $orbitOldTarget = [string]$orbitShortcut.TargetPath",
+        "            if (-not $orbitOldTarget) { continue }",
+        "            $orbitOldName = [IO.Path]::GetFileName($orbitOldTarget)",
+        "            if ($orbitOldName -ine 'Global Exam Bot.exe' -and $orbitOldName -ine 'OrbitAutoPilot.exe') { continue }",
+        "            if ($orbitOldTarget -ieq $orbitTarget) { continue }",
+        "            try {",
+        "              $orbitShortcut.TargetPath = $orbitTarget",
+        "              $orbitShortcut.WorkingDirectory = $orbitTargetDir",
+        "              $orbitShortcut.Save()",
+        "            } catch { }",
+        "            if (Test-Path -LiteralPath $orbitOldTarget) {",
+        "              try { Remove-Item -LiteralPath $orbitOldTarget -Force -ErrorAction SilentlyContinue } catch { }",
+        "              try { Remove-Item -LiteralPath ($orbitOldTarget + '.version') -Force -ErrorAction SilentlyContinue } catch { }",
+        "              try {",
+        "                $orbitOldDir = Split-Path -Path $orbitOldTarget -Parent",
+        "                if ($orbitOldDir -and ($orbitOldDir -ne $orbitTargetDir) -and (Test-Path -LiteralPath $orbitOldDir)) {",
+        "                  if (@(Get-ChildItem -LiteralPath $orbitOldDir -Force -ErrorAction SilentlyContinue).Count -eq 0) { Remove-Item -LiteralPath $orbitOldDir -Force -ErrorAction SilentlyContinue }",
+        "                }",
+        "              } catch { }",
         "            }",
         "          } catch { }",
         "        }",
-        "      } catch { }",
+        "      }",
         "    }",
         "  }",
-        "}",
     ]
+    lines += _windows_start_menu_register_lines()
+    lines.append("}")
+    return lines
 
 
 def build_windows_helper_script(
@@ -1925,6 +1976,19 @@ def relocate_windows_install(
             extra_dirs=[os.path.dirname(source)],
             protect=[source, source + ".version"],
         )
+        if os.path.isfile(source) and is_windows_platform():
+            workdir = workdir or tempfile.mkdtemp(prefix="orbit-install-")
+            os.makedirs(workdir, exist_ok=True)
+            script = "\r\n".join(
+                ["$ErrorActionPreference = 'Continue'"]
+                + _windows_launch_link_function_lines(target)
+                + ["Repair-OrbitLaunchLinks"]
+            ) + "\r\n"
+            path = write_windows_helper(script, workdir=workdir)
+            try:
+                _spawn_windows_helper(path, spawn or subprocess.Popen, environ=environ)
+            except OSError:
+                pass
         return False
     if not os.path.isfile(source):
         return False
@@ -1953,6 +2017,69 @@ def relocate_windows_install(
         installed,
         os.getpid() if parent_pid is None else parent_pid,
         cleanup_roots=cleanup_roots,
+        workdir=workdir,
+    )
+    path = write_windows_helper(script, workdir=workdir)
+    try:
+        _spawn_windows_helper(path, spawn or subprocess.Popen, environ=environ)
+    except OSError:
+        return False
+    return True
+
+
+def build_windows_uninstall_script(target_exe, parent_pid, workdir=None):
+    """PowerShell helper that removes the shortcut, registry entry and install folder."""
+    target = _powershell_quote(target_exe)
+    target_dir = _powershell_quote(ntpath.dirname(str(target_exe)) or ".")
+    folder = _powershell_quote(WINDOWS_START_MENU_FOLDER)
+    shortcut = _powershell_quote(WINDOWS_START_MENU_SHORTCUT)
+    uninstall_key = _powershell_quote(WINDOWS_UNINSTALL_KEY)
+    lines = [
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        f"  $orbitTarget = {target}",
+        f"  $orbitTargetDir = {target_dir}",
+        f"while (Get-Process -Id {int(parent_pid)} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 250 }}",
+        "Start-Sleep -Milliseconds 500",
+        f"  $orbitPrograms = Join-Path $env:APPDATA {folder}",
+        f"  $orbitShortcutPath = Join-Path $orbitPrograms {shortcut}",
+        "Remove-Item -LiteralPath $orbitShortcutPath -Force",
+        f"  $orbitUninstallKey = {uninstall_key}",
+        "if (Test-Path -LiteralPath $orbitUninstallKey) { Remove-Item -LiteralPath $orbitUninstallKey -Recurse -Force }",
+        "$orbitRunKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'",
+        "$orbitRun = (Get-ItemProperty -Path $orbitRunKey -Name 'OrbitAutoPilot' -ErrorAction SilentlyContinue).OrbitAutoPilot",
+        "if ($orbitRun -and ($orbitRun -like ('*' + $orbitTarget + '*'))) { Remove-ItemProperty -Path $orbitRunKey -Name 'OrbitAutoPilot' }",
+        "for ($attempt = 0; $attempt -lt 40; $attempt++) {",
+        "  if (-not (Test-Path -LiteralPath $orbitTargetDir)) { break }",
+        "  try { Remove-Item -LiteralPath $orbitTargetDir -Recurse -Force -ErrorAction Stop } catch { Start-Sleep -Milliseconds 500 }",
+        "}",
+    ]
+    if workdir:
+        lines.append(
+            "Remove-Item -LiteralPath "
+            + _powershell_quote(workdir)
+            + " -Recurse -Force -ErrorAction SilentlyContinue"
+        )
+    return "\r\n".join(lines) + "\r\n"
+
+
+def uninstall_windows(
+    executable=None,
+    environ=None,
+    spawn=None,
+    parent_pid=None,
+    workdir=None,
+    is_windows=None,
+):
+    """Remove the Windows install after the app exits; True when started."""
+    is_windows = is_windows_platform() if is_windows is None else bool(is_windows)
+    if not is_windows:
+        return False
+    target = os.path.realpath(executable or running_executable())
+    workdir = workdir or tempfile.mkdtemp(prefix="orbit-uninstall-")
+    os.makedirs(workdir, exist_ok=True)
+    script = build_windows_uninstall_script(
+        target,
+        os.getpid() if parent_pid is None else parent_pid,
         workdir=workdir,
     )
     path = write_windows_helper(script, workdir=workdir)

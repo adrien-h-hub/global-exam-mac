@@ -18,7 +18,7 @@
   <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/latest">Télécharger</a>
 </p>
 
-> **Version 3.7.23** · macOS 11 Big Sur ou plus récent (Universal2) · Windows 10/11 (x64) · [Notes de version](RELEASE_NOTES.md)
+> **Version 3.7.24** · macOS 11 Big Sur ou plus récent (Universal2) · Windows 10/11 (x64) · [Notes de version](RELEASE_NOTES.md)
 
 > OrbitAutoPilot est un outil indépendant. Il n’est pas affilié à GlobalExam. Utilisez-le uniquement avec un compte et une licence que vous êtes autorisé à utiliser.
 
@@ -49,7 +49,7 @@ Ce guide est interactif : ouvrez les blocs repliables, suivez l’arbre de déci
 <a id="demarrage-rapide"></a>
 ## Démarrage rapide
 
-1. Ouvrez la [dernière version publiée](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) et téléchargez `Global-Exam-Bot-3.7.23-macOS.dmg` (macOS) ou `Global-Exam-Bot-3.7.23-windows-x64.zip` (Windows).
+1. Ouvrez la [dernière version publiée](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) et téléchargez `Global-Exam-Bot-3.7.24-macOS.dmg` (macOS) ou `Global-Exam-Bot-3.7.24-windows-x64.zip` (Windows).
 2. macOS : ouvrez le DMG et glissez **Global Exam Bot** dans **Applications**.
    Windows : décompressez le fichier dans un dossier accessible en écriture, puis lancez `Global Exam Bot.exe`.
 3. Ouvrez l’application. Si macOS la bloque, faites un clic droit sur l’application puis choisissez **Ouvrir**. Si SmartScreen apparaît sous Windows, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
@@ -199,13 +199,13 @@ Téléchargez ces deux fichiers :
 
 | Fichier | Rôle |
 | --- | --- |
-| `Global-Exam-Bot-3.7.23-macOS.dmg` | L’application. Un seul DMG fonctionne sur Apple silicon et sur Intel. |
+| `Global-Exam-Bot-3.7.24-macOS.dmg` | L’application. Un seul DMG fonctionne sur Apple silicon et sur Intel. |
 | `manifest.json` | La version, l’URL de téléchargement et l’empreinte SHA-256 utilisées par le programme de mise à jour et par la vérification facultative ci-dessous. |
 
 Lien de téléchargement direct :
 
 ```text
-https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.23/Global-Exam-Bot-3.7.23-macOS.dmg
+https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.24/Global-Exam-Bot-3.7.24-macOS.dmg
 ```
 
 <details>
@@ -241,7 +241,7 @@ Si le résultat est `MISMATCH` (empreinte différente), supprimez le DMG et tél
 ### Étape 2 — Installer l’application
 
 ```bash
-open ~/Downloads/Global-Exam-Bot-3.7.23-macOS.dmg
+open ~/Downloads/Global-Exam-Bot-3.7.24-macOS.dmg
 ```
 
 Glissez **Global Exam Bot** sur le raccourci **Applications** dans la fenêtre du DMG.
@@ -284,11 +284,12 @@ Voir [CONTRACTS.md](CONTRACTS.md) et [.github/workflows/build-releases.yml](.git
 
 ### Installation sous Windows
 
-1. Téléchargez `Global-Exam-Bot-3.7.23-windows-x64.zip` depuis la page des versions.
+1. Téléchargez `Global-Exam-Bot-3.7.24-windows-x64.zip` depuis la page des versions.
 2. Faites un clic droit sur le ZIP et choisissez **Extraire tout**. Ne lancez pas l’exe depuis le ZIP.
-3. Gardez `Global Exam Bot.exe` dans un dossier accessible en écriture, par exemple `%LOCALAPPDATA%\OrbitAutoPilot`. Ne le placez pas dans `Program Files` : le programme de mise à jour doit remplacer l’exe.
+3. Gardez `Global Exam Bot.exe` dans un dossier accessible en écriture, par exemple `%LOCALAPPDATA%\Global Exam Bot`. Ne le placez pas dans `Program Files` : le programme de mise à jour doit remplacer l’exe.
 4. Lancez `Global Exam Bot.exe`. Si SmartScreen apparaît, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
-5. Connectez-vous, connectez-vous manuellement à GlobalExam, puis cliquez sur **Démarrer le lot**.
+5. Le programme d’installation et de mise à jour crée le raccourci **Global Exam Bot** dans le menu Démarrer et l’entrée **Applications installées**, pour que la recherche Windows trouve l’application quand vous tapez « Global Exam ».
+6. Connectez-vous, connectez-vous manuellement à GlobalExam, puis cliquez sur **Démarrer le lot**.
 
 La version Windows n’est pas signée. Le programme de mise à jour remplace l’exe installé et supprime les anciens exe, fichiers `.version`, copies `.previous` et anciens dossiers de programme ; les réglages, l’historique, la session de licence et les journaux sont conservés. Si l’exe est lancé depuis un ZIP décompressé, l’application le copie dans `%LOCALAPPDATA%\Global Exam Bot`, supprime l’ancienne copie puis relance le nouvel exe.
 
@@ -415,11 +416,11 @@ Le manifeste contient :
 
 ```json
 {
-  "version": "3.7.23",
-  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.23/Global-Exam-Bot-3.7.23-macOS.dmg",
+  "version": "3.7.24",
+  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.24/Global-Exam-Bot-3.7.24-macOS.dmg",
   "sha256": "<64 caractères hexadécimaux>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.23/Global-Exam-Bot-3.7.23-windows-x64.zip",
+  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.24/Global-Exam-Bot-3.7.24-windows-x64.zip",
   "windows_sha256": "<64 caractères hexadécimaux>",
   "min_windows": "10",
   "signed": false,
@@ -676,7 +677,7 @@ L’application n’envoie pas vos réglages, l’état du lot, le profil du nav
 ## Désinstallation
 
 1. Quittez OrbitAutoPilot.
-2. macOS : glissez `/Applications/Global Exam Bot.app` dans la corbeille. Windows : supprimez le dossier `%LOCALAPPDATA%\Global Exam Bot` (et tout ancien dossier de programme `OrbitAutoPilot`).
+2. macOS : glissez `/Applications/Global Exam Bot.app` dans la corbeille. Windows : ouvrez **Paramètres → Applications → Applications installées**, trouvez **Global Exam Bot** et cliquez sur **Désinstaller** (ou lancez `"%LOCALAPPDATA%\Global Exam Bot\Global Exam Bot.exe" --uninstall`). Cela supprime le raccourci du menu Démarrer, l’entrée de désinstallation et le dossier du programme.
 
 L’application, les réglages et la progression enregistrée sont séparés. Pour supprimer toutes les données locales, exécutez :
 
@@ -920,7 +921,7 @@ Le parcours d’installation est volontairement simple : `python main.py` ou l�
 
 Les chemins d’installation et de compilation actuels sont stables. Gardez-les stables quand vous ajoutez une fonctionnalité :
 
-- `main` contient le code prêt à publier et les étiquettes comme `v3.7.23`.
+- `main` contient le code prêt à publier et les étiquettes comme `v3.7.24`.
 - Créez une branche par changement : `feature/3.5-<nom>`, `fix/<nom>` ou `docs/<nom>`.
 - Gardez `main.py`, `requirements.txt` et le paquet `client/` aux mêmes chemins.
 - Ne mettez pas `ge_secrets.json` dans une branche.
