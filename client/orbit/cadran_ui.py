@@ -545,11 +545,7 @@ class CadranMixin:
                 widget = None
         if widget is None:
             return False
-        try:
-            name = str(widget.winfo_class())
-        except Exception:
-            name = widget.__class__.__name__
-        return name in (
+        text_classes = {
             "Entry",
             "TEntry",
             "Text",
@@ -558,7 +554,22 @@ class CadranMixin:
             "TCombobox",
             "CTkEntry",
             "CTkTextbox",
-        )
+            "CTkComboBox",
+            "CTkOptionMenu",
+            "CTkSpinbox",
+        }
+        current = widget
+        for _ in range(4):
+            if current is None:
+                break
+            try:
+                name = str(current.winfo_class())
+            except Exception:
+                name = current.__class__.__name__
+            if name in text_classes:
+                return True
+            current = getattr(current, "master", None)
+        return False
 
     def _cadran_arrow_key(self, step, event=None):
         if self._cadran_text_focus(event):
@@ -572,11 +583,15 @@ class CadranMixin:
                 f"<Control-Key-{index}>",
                 f"<Command-Key-{index}>",
             ):
+                def on_shortcut(event, target=tab_id):
+                    # Typing a number in an entry must stay in that entry.
+                    if self._cadran_text_focus(event):
+                        return None
+                    self._cadran_show_tab(target)
+                    return "break"
+
                 try:
-                    self.bind(
-                        sequence,
-                        lambda _event, target=tab_id: self._cadran_show_tab(target) or "break",
-                    )
+                    self.bind(sequence, on_shortcut)
                 except Exception:
                     pass
 
@@ -2173,6 +2188,36 @@ class CadranMixin:
         except Exception:
             pass
 
+    def _normal_activity_target(self):
+        """The activity target chosen for normal batches and the planner."""
+        try:
+            slider = getattr(self, "act_slider", None)
+            if slider is not None:
+                value = int(round(float(slider.get())))
+                if value > 0:
+                    return value
+        except Exception:
+            pass
+        settings = getattr(self, "settings", None)
+        if isinstance(settings, dict):
+            try:
+                value = int(settings.get("activities") or 0)
+            except (TypeError, ValueError):
+                value = 0
+            if value > 0:
+                return value
+        return 5
+
+    def _restore_normal_activity_target(self):
+        """Undo the Farm safety limit on the engine activity target."""
+        bot = getattr(self, "bot", None)
+        if bot is None:
+            return
+        try:
+            bot.target_activities = self._normal_activity_target()
+        except Exception:
+            pass
+
     def _clear_farm_batch(self):
         """Clear the active Farm target on the engine (keeps the last target)."""
         bot = getattr(self, "bot", None)
@@ -2190,6 +2235,9 @@ class CadranMixin:
                     pass
         self._farm_active = False
         self._farm_start_requested = False
+        restore = getattr(self, "_restore_normal_activity_target", None)
+        if callable(restore):
+            restore()
 
     def _cadran_farm_primary(self):
         bot = getattr(self, "bot", None)

@@ -319,4 +319,4 @@ def test_farm_source_is_wired_and_planner_untouched():
     assert app.cadran_widgets.CadranButton is not None
     assert "farm" in cadran.TAB_IDS
     assert cadran.TAB_IDS.index("planner") == 1
-    assert config.CURRENT_VERSION == "3.7.21"
+    assert config.CURRENT_VERSION == "3.7.22"

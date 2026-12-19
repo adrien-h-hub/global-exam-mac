@@ -1,5 +1,23 @@
 # OrbitAutoPilot release notes
 
+## 3.7.22
+
+### Français
+
+Cette version corrige deux problèmes signalés sur la 3.7.21. Tout reste gratuit, sans migration de base de données. Les fonctions et correctifs de la 3.7.21 restent en place.
+
+- **Le lot continue après la première activité.** Un objectif Farm plus court ne remplace plus le nombre d'activités du lot normal ou du planificateur. Après Farm, le nombre d'activités choisi est restauré. Le planificateur et Cadran enchaînent aussi les activités même si un ancien fichier de réglages avait désactivé l'enchaînement automatique.
+- **Saisie des nombres dans Farm.** Les raccourcis de changement d'onglet ignorent maintenant les touches tapées dans un champ de texte ou de nombre. Taper un chiffre dans Farm ne change plus d'onglet.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.22-windows-x64.zip` et `Global-Exam-Bot-3.7.22-macOS.dmg`.
+
+### English
+
+This release fixes two bugs reported on 3.7.21. Everything stays free, with no database migration. The 3.7.21 features and fixes remain in place.
+
+- **The batch keeps going after the first activity.** A shorter Farm target no longer overwrites the activity count of a normal batch or a planner batch. After Farm, the chosen activity count is restored. The planner and Cadran also chain activities even if an old settings file turned auto-chain off.
+- **Typing numbers in Farm.** The tab shortcuts now ignore key presses in a text or number entry. Typing a digit in Farm no longer changes the tab.
+- **Planned release files.** `Global-Exam-Bot-3.7.22-windows-x64.zip` and `Global-Exam-Bot-3.7.22-macOS.dmg`.
+
 ## 3.7.21
 
 ### Français

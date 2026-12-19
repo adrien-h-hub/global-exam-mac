@@ -274,6 +274,8 @@ def _cadran_dashboard(light=False, tab="activity"):
         "_cadran_farm_entry_values",
         "_cadran_farm_preview",
         "_cadran_farm_set_status",
+        "_normal_activity_target",
+        "_restore_normal_activity_target",
         "_clear_farm_batch",
         "_cadran_farm_primary",
         "_cadran_start_farm",

@@ -5603,6 +5603,12 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             return False
         if getattr(self.bot, "running", False):
             return False
+        # A planner session runs until its planned time or the daily goal.
+        # Always chain activities, even if an old settings file saved False.
+        try:
+            self.bot.auto_chain = True
+        except Exception:
+            pass
         setter = getattr(self.bot, "set_rhythm", None)
         if callable(setter):
             setter(getattr(self, "rhythm_name", pacing.DEFAULT_RHYTHM))
@@ -13443,6 +13449,24 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             self._farm_running_started = True
         else:
             self._farm_running_started = False
+            clearer = getattr(self, "_clear_farm_batch", None)
+            if callable(clearer):
+                clearer()
+            else:
+                restore = getattr(self, "_restore_normal_activity_target", None)
+                if callable(restore):
+                    restore()
+            # Cadran has no Auto-chain switch. Keep a planner or normal batch
+            # moving until its target or the user's Stop.
+            try:
+                planner_on = bool(getattr(self, "_planner_enabled", lambda: False)())
+            except Exception:
+                planner_on = False
+            if getattr(self, "_use_cadran", False) or planner_on:
+                try:
+                    self.bot.auto_chain = True
+                except Exception:
+                    pass
         self._start_when_ready = False
         self.bot.running = True
         self._batch_paused_recorded = False
