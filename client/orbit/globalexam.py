@@ -314,9 +314,8 @@ _POPUP_CLOSE_SCRIPT = r"""
         .trim();
     const skipLabels = new Set([
         'passer a la suite', 'passer la suite', 'passer', 'skip',
-        'skip tutorial', 'fermer', 'close', 'ok', "j'ai compris",
-        'compris', 'got it', 'plus tard', 'later', 'non merci',
-        '\u00d7', '\u2715', '\u2716',
+        'skip tutorial', 'fermer', 'close', 'plus tard', 'later',
+        'non merci', '\u00d7', '\u2715', '\u2716',
     ]);
     const resultLabels = new Set([
         'continuer', 'continue', 'suivant', 'next', 'terminer', 'finish',
