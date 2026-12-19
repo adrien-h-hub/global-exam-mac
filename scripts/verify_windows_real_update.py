@@ -216,12 +216,24 @@ def read_uninstall_entry():
         return None
 
 
+def same_path(left, right):
+    """True when two Windows paths name the same file or folder."""
+    left = os.path.normcase(os.path.normpath(str(left or "").strip().strip('"')))
+    right = os.path.normcase(os.path.normpath(str(right or "").strip().strip('"')))
+    if left == right:
+        return True
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        return False
+
+
 def cleanup_test_shell_entries(target):
     """Remove the CI test shortcut and uninstall entry only when they point at target."""
     shortcut = start_menu_shortcut_path()
     if shortcut.is_file():
         try:
-            if read_start_menu_shortcut_target().lower() == str(target).lower():
+            if same_path(read_start_menu_shortcut_target(), target):
                 shortcut.unlink()
         except OSError:
             pass
@@ -230,7 +242,8 @@ def cleanup_test_shell_entries(target):
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
             icon = str(winreg.QueryValueEx(key, "DisplayIcon")[0])
-        if icon.lower().startswith(str(target).lower()):
+        icon_path = icon.rsplit(",", 1)[0] if "," in icon else icon
+        if same_path(icon_path, target):
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
     except (FileNotFoundError, OSError):
         pass
@@ -563,10 +576,11 @@ def main():
             )
         try:
             shortcut_target = read_start_menu_shortcut_target()
-            if shortcut_target.lower() != str(target).lower():
+            if not same_path(shortcut_target, target):
                 raise SystemExit(
                     "the updater did not create the Global Exam Bot Start Menu shortcut: "
-                    f"{shortcut_target!r}"
+                    f"shortcut={shortcut_target!r} ({len(shortcut_target)}) "
+                    f"expected={str(target)!r} ({len(str(target))})"
                 )
             entry = read_uninstall_entry()
             if not entry:
@@ -579,10 +593,10 @@ def main():
                     f"{entry.get('DisplayName')!r}"
                 )
             install_location = str(entry.get("InstallLocation") or "")
-            if install_location.lower() != str(install_dir).lower():
+            if not same_path(install_location, install_dir):
                 raise SystemExit(
                     "the Installed apps entry has the wrong InstallLocation: "
-                    f"{install_location!r}"
+                    f"{install_location!r} expected={str(install_dir)!r}"
                 )
             print("Start Menu shortcut and Installed apps entry verified.")
         finally:
