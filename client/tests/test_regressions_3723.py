@@ -99,9 +99,12 @@ def test_live_paint_decodes_at_the_real_label_size_and_redraws_on_resize(monkeyp
         )
         return types.SimpleNamespace(id=len(calls), size=(max_width, max_height))
 
+    import PIL
+
     fake_image_tk = types.ModuleType("PIL.ImageTk")
     fake_image_tk.PhotoImage = lambda image: f"photo:{image.id}"
     monkeypatch.setitem(sys.modules, "PIL.ImageTk", fake_image_tk)
+    monkeypatch.setattr(PIL, "ImageTk", fake_image_tk, raising=False)
     monkeypatch.setattr(liveview, "decode_frame", fake_decode)
 
     class FrameLabel:
