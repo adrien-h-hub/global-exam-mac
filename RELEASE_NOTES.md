@@ -1,5 +1,27 @@
 # OrbitAutoPilot release notes
 
+## 3.7.28
+
+### Français
+
+Cette version corrige les questions « Organisez les mots pour créer une phrase » où le bot s'arrêtait à la dernière question avec des mots encore dans la réserve. Tout reste gratuit, sans migration de base de données. Les fonctions et correctifs de la 3.7.27 et de la 3.7.26 restent en place.
+
+- **Tous les mots placés avant de valider.** Le bot lit la réserve de mots et la boîte de réponse. La question n'est terminée que quand la réserve est vide et que tous les mots sont placés dans l'ordre de la phrase. Les tuiles numérotées (1, 2, 3…) restent visibles.
+- **Tuiles mal placées coupées.** Si un mot est dans la mauvaise position, le bot clique sur la tuile pour la renvoyer dans la réserve, puis reconstruit la phrase dans le bon ordre.
+- **« Terminer » seulement après la réponse complète.** À la dernière question, le bouton du bas dit « Terminer » au lieu de « Valider ». Le bot l'utilise comme bouton de validation, uniquement quand tous les mots sont placés. Il ne l'utilise jamais pour passer une question incomplète. Ensuite il gère la page de résultat (« Bravo pour ce résultat ! »), la pop-in « Information Overload » / « Passer à la suite » / « Retour au parcours », et ouvre l'activité suivante du lot.
+- **Cause.** Le contrôle de fin comptait seulement les cases déjà remplies et ignorait les mots restés dans la réserve. À la dernière question, « Terminer » était aussi utilisé comme bouton de passage, donc l'activité se terminait avec une réponse incomplète.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.28-windows-x64.zip` et `Global-Exam-Bot-3.7.28-macOS.dmg`.
+
+### English
+
+This release fixes the "Organize the words below to create a sentence" questions where the bot stopped on the last question while words were still in the pool. Everything stays free, with no database migration. The 3.7.27 and 3.7.26 features and fixes remain in place.
+
+- **All words placed before validating.** The bot reads the word pool and the answer box. A question is complete only when the pool is empty and every word is placed in sentence order. The numbered tiles (1, 2, 3...) stay visible.
+- **Wrong tiles cut back.** If a word is in the wrong place, the bot clicks the tile to send it back to the pool, then builds the sentence again in the correct order.
+- **"Terminer" only after the answer is complete.** On the last question, the footer button says "Terminer" instead of "Valider". The bot uses it as the validation button only when every word is placed. It never uses it to skip an incomplete question. After that it handles the result page ("Bravo pour ce résultat !"), the "Information Overload" pop-in with "Passer à la suite" and "Retour au parcours", then opens the next activity of the batch.
+- **Cause.** The completion check counted only the already filled boxes and ignored the words left in the pool. On the last question, "Terminer" was also used as a next/skip button, so the activity ended with an incomplete answer.
+- **Planned release files.** `Global-Exam-Bot-3.7.28-windows-x64.zip` and `Global-Exam-Bot-3.7.28-macOS.dmg`.
+
 ## 3.7.27
 
 ### Français

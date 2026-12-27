@@ -101,8 +101,23 @@ NEXT_BUTTON_LABELS = (
     "Next",
     "Finish",
 ) + END_OF_ACTIVITY_LABELS
+# On the last question the footer button says "Terminer" (or "Finish") and
+# acts as the validation control.  It is clicked only after the answer is
+# complete; incomplete answers never press it.
+LAST_QUESTION_VALIDATION_LABELS = ("Terminer", "Finish")
+# Controls that end the activity.  They must never be used to skip a question
+# while words or blanks are still missing.
+INCOMPLETE_ANSWER_NEXT_LABELS = tuple(
+    label
+    for label in NEXT_BUTTON_LABELS
+    if label not in END_OF_ACTIVITY_LABELS
+    and label
+    not in ("Terminer", "Finish", "Voir mes résultats", "See my results")
+)
 VALIDATION_MAX_ATTEMPTS = 3
 PLACEMENT_FILL_MAX_ATTEMPTS = 2
+WORD_ORDER_MAX_STEPS = 24
+PLACEMENT_INCOMPLETE_LOOP_RETRIES = 3
 ANSWER_READY_TIMEOUT = 8.0
 ANSWER_READY_POLL = 0.3
 
@@ -775,6 +790,168 @@ _FILLED_BLANKS_SCRIPT = r"""
         empty,
         filled_words: filledWords,
     };
+}
+"""
+
+# Word-ordering / sentence-building slides: the dashed answer box holds the
+# placed tiles and the word pool holds the tiles that remain to place.  A
+# question is complete only when no pool tile remains and every word sits in
+# the box in the sentence order.
+_WORD_ORDER_STATE_SCRIPT = r"""
+({ words }) => {
+    const norm = (value) => String(value || '')
+        .replace(/[’‘]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const wanted = (words || [])
+        .map((item) => norm(item).toLowerCase())
+        .filter(Boolean);
+    const stripTile = (value) => norm(value).replace(/^\d+\s*/, '').trim();
+    const tileKey = (el) => stripTile(el.innerText || el.textContent || '').toLowerCase();
+    const matchesWanted = (el) => wanted.includes(tileKey(el));
+    const visible = (el) => {
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 4 && rect.height >= 4
+            && style.display !== 'none'
+            && style.visibility !== 'hidden'
+            && parseFloat(style.opacity || '1') >= 0.2;
+    };
+    const chrome = 'header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"], [role="dialog"], .cookie, [class*="cookie"], .modal, [class*="modal"]';
+    const scope = document.querySelector(
+        '[data-question-id], [data-question], .question, .question-container, .exam-question, .quiz-question, [class*="question"]'
+    ) || document.querySelector('#app') || document.body;
+    const empty = {
+        detected: false,
+        box_found: false,
+        placed: 0,
+        placed_words: [],
+        total: wanted.length,
+        pool: 0,
+        pool_words: [],
+        order_ok: false,
+    };
+    if (!scope) return empty;
+    document.querySelectorAll('[data-orbit-word-zone]').forEach((el) => {
+        delete el.dataset.orbitWordZone;
+        delete el.dataset.orbitWordIndex;
+    });
+    const nodes = Array.from(scope.querySelectorAll('*')).filter((el) => {
+        if (['SCRIPT', 'STYLE', 'SVG', 'PATH'].includes(el.tagName)) return false;
+        if (el.closest(chrome)) return false;
+        if (el.getAttribute('draggable') === 'true') return false;
+        return visible(el);
+    });
+    const dashed = (el) => {
+        const style = window.getComputedStyle(el);
+        return [style.borderTopStyle, style.borderRightStyle, style.borderBottomStyle, style.borderLeftStyle]
+            .some((value) => value === 'dashed' || value === 'dotted');
+    };
+    const boxLike = (el) => {
+        if (el.getAttribute('draggable') === 'true') return false;
+        const marker = (String(el.className || '') + ' '
+            + String(el.id || '') + ' '
+            + String(el.getAttribute('data-testid') || '') + ' '
+            + String(el.getAttribute('role') || '')).toLowerCase();
+        if (/(dropzone|drop-zone|drop_zone|answer-zone|answer_zone|answer-box|answer_box|ordering-zone|sort-zone|zone-reponse|zone de reponse|target-zone)/.test(marker)) {
+            return true;
+        }
+        const rect = el.getBoundingClientRect();
+        return dashed(el) && rect.width >= 120 && rect.height >= 50;
+    };
+    let box = null;
+    let boxArea = 0;
+    for (const el of nodes) {
+        if (!boxLike(el)) continue;
+        const rect = el.getBoundingClientRect();
+        const raw = norm(el.innerText || el.textContent || '');
+        if (raw.length > 300) continue;
+        const area = rect.width * rect.height;
+        if (area > boxArea) {
+            box = el;
+            boxArea = area;
+        }
+    }
+    if (!box) return empty;
+    const leafTiles = (root) => {
+        const matches = Array.from(root.querySelectorAll('*')).filter((el) => {
+            if (['SCRIPT', 'STYLE', 'SVG', 'PATH'].includes(el.tagName)) return false;
+            if (el.closest(chrome)) return false;
+            if (el.getAttribute('draggable') === 'true') return false;
+            if (!visible(el)) return false;
+            const text = norm(el.innerText || el.textContent || '');
+            if (!text || text.length > 80) return false;
+            return matchesWanted(el);
+        });
+        return matches.filter((el) => !matches.some((other) => other !== el && el.contains(other)));
+    };
+    const placedWords = [];
+    leafTiles(box).forEach((el, index) => {
+        el.dataset.orbitWordZone = 'box';
+        el.dataset.orbitWordIndex = String(index);
+        placedWords.push(tileKey(el));
+    });
+    const poolWords = [];
+    leafTiles(scope).forEach((el) => {
+        if (box.contains(el) || el.contains(box)) return;
+        el.dataset.orbitWordZone = 'pool';
+        el.dataset.orbitWordIndex = String(poolWords.length);
+        poolWords.push(tileKey(el));
+    });
+    const orderOk = placedWords.length > 0
+        && placedWords.every((word, index) => word === wanted[index]);
+    return {
+        detected: true,
+        box_found: true,
+        placed: placedWords.length,
+        placed_words: placedWords,
+        total: wanted.length,
+        pool: poolWords.length,
+        pool_words: poolWords,
+        order_ok: orderOk,
+    };
+}
+"""
+
+_WORD_ORDER_CLICK_SCRIPT = r"""
+({ word, zone, index }) => {
+    const norm = (value) => String(value || '')
+        .replace(/[’‘]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const stripTile = (value) => norm(value).replace(/^\d+\s*/, '').trim();
+    const target = norm(word).toLowerCase();
+    const nodes = Array.from(
+        document.querySelectorAll('[data-orbit-word-zone="' + zone + '"]')
+    ).filter((el) => !el.dataset.botUsed);
+    let matches = [];
+    if (index !== null && index !== undefined) {
+        matches = nodes.filter(
+            (el) => Number(el.dataset.orbitWordIndex) === Number(index)
+        );
+    } else {
+        matches = nodes.filter(
+            (el) => stripTile(el.innerText || el.textContent || '').toLowerCase() === target
+        );
+    }
+    if (!matches.length) return null;
+    const exact = norm(word);
+    matches.sort((a, b) => {
+        const aText = norm(a.innerText || a.textContent || '');
+        const bText = norm(b.innerText || b.textContent || '');
+        const aExact = aText === exact;
+        const bExact = bText === exact;
+        if (aExact !== bExact) return aExact ? -1 : 1;
+        return Number(a.dataset.orbitWordIndex || 0) - Number(b.dataset.orbitWordIndex || 0);
+    });
+    const best = matches[0];
+    best.dataset.botUsed = 'true';
+    best.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    const rect = best.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return null;
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
 }
 """
 
@@ -2572,16 +2749,17 @@ class BotController:
             return 0.0, 0.0
         return float(box.get("x") or 0), float(box.get("y") or 0)
 
-    async def _scan_validation_candidates(self):
+    async def _scan_validation_candidates(self, labels=None):
         """Every matching control on the page, in every frame."""
         if self.page is None:
             return []
+        wanted = list(labels or VALIDATION_BUTTON_LABELS)
         candidates = []
         for frame in list(getattr(self.page, "frames", []) or []):
             try:
                 result = await frame.evaluate(
                     _VALIDATION_SCAN_SCRIPT,
-                    {"labels": list(VALIDATION_BUTTON_LABELS), "token": "1"},
+                    {"labels": wanted, "token": "1"},
                 )
             except Exception:
                 continue
@@ -2614,12 +2792,16 @@ class BotController:
 
         return min(pool, key=area)
 
-    async def wait_for_clickable_validation(self, timeout=validation.CLICK_TIMEOUT):
+    async def wait_for_clickable_validation(
+        self, timeout=validation.CLICK_TIMEOUT, labels=None
+    ):
         """Wait until one control is visible, enabled and still for two checks."""
         deadline = time.monotonic() + timeout
         samples = []
         while time.monotonic() < deadline:
-            best = self._best_candidate(await self._scan_validation_candidates())
+            best = self._best_candidate(
+                await self._scan_validation_candidates(labels=labels)
+            )
             if best is None:
                 samples = []
             else:
@@ -2760,9 +2942,12 @@ class BotController:
         self._selector_failure = True
         self._emit_event("engine_paused", {"reason": "answer", "slide": q_num})
 
-    async def _try_skip_to_next_slide(self, part_id, q_num, timeout=5.0):
+    async def _try_skip_to_next_slide(
+        self, part_id, q_num, timeout=5.0, next_labels=None
+    ):
         """Click Suivant, then Passer, to leave a slide whose answer cannot move."""
-        for labels in (list(NEXT_BUTTON_LABELS), list(validation.SKIP_LABELS)):
+        allowed = list(next_labels if next_labels is not None else NEXT_BUTTON_LABELS)
+        for labels in (allowed, list(validation.SKIP_LABELS)):
             clicked = await self.real_click_button_or_link(labels, allow_links=True)
             if clicked and await self._slide_advanced(part_id, q_num, timeout=timeout):
                 self.log(
@@ -2788,7 +2973,11 @@ class BotController:
                 "running", total_q=self.current_total_questions, force=True
             )
             return True
-        if await self._try_skip_to_next_slide(part_id, q_num):
+        # A missing answer must never press "Terminer" or another end-of-activity
+        # control: that would finish the activity with an incomplete answer.
+        if await self._try_skip_to_next_slide(
+            part_id, q_num, next_labels=INCOMPLETE_ANSWER_NEXT_LABELS
+        ):
             self._emit_progress(
                 "running", total_q=self.current_total_questions, force=True
             )
@@ -2806,9 +2995,17 @@ class BotController:
         self._validation_before_url = ""
         await self.dismiss_cookie_popup()
         candidate = await self.wait_for_clickable_validation()
+        labels_used = VALIDATION_BUTTON_LABELS
+        if candidate is None and await self.answer_is_registered() is True:
+            # Last question: the footer shows "Terminer" instead of "Valider".
+            # It is the validation control there, never a skip control.
+            candidate = await self.wait_for_clickable_validation(
+                timeout=2.0, labels=LAST_QUESTION_VALIDATION_LABELS
+            )
+            labels_used = LAST_QUESTION_VALIDATION_LABELS
         if candidate is None:
             return None
-        text = str(candidate.get("text") or VALIDATION_BUTTON_LABELS[0])[:40]
+        text = str(candidate.get("text") or labels_used[0])[:40]
         before = await self._page_signature()
         self._validation_before_url = str(
             before.get("url") or getattr(self.page, "url", "") or ""
@@ -3007,6 +3204,11 @@ class BotController:
             clicked = await self.click_validation_control()
             validation_before_url = self._validation_before_url or before_validation_url
             last_clicked = clicked
+            terminer_clicked = bool(
+                clicked
+                and validation.label_matches(clicked, LAST_QUESTION_VALIDATION_LABELS)
+                and not validation.label_matches(clicked, VALIDATION_BUTTON_LABELS)
+            )
             if clicked is None and self._validation_click_failed:
                 # The button was found and clicked twice, and the page did not
                 # move. Looping here only stalls the batch: stop and report.
@@ -3036,10 +3238,14 @@ class BotController:
 
             next_clicked = None
             before_next_url = str(getattr(self.page, "url", "") or "")
-            if validation_clicked or already_validated:
+            if (validation_clicked or already_validated) and not terminer_clicked:
                 next_clicked = await self.real_click_button_or_link(
                     NEXT_BUTTON_LABELS, allow_links=True
                 )
+            elif terminer_clicked:
+                # "Terminer" was the validation control and already moved the
+                # page; do not click it a second time as a next control.
+                self.log("[VALIDATE] 'Terminer' was clicked as the validation control.")
             last_next_clicked = next_clicked
             if next_clicked:
                 if clicked:
@@ -3065,7 +3271,10 @@ class BotController:
                 # Validation can be slow: give the correction or the next step
                 # time to appear before clicking the same control again.
                 if await self._slide_advanced(
-                    part_id, q_num, timeout=3.0, before_url=validation_before_url
+                    part_id,
+                    q_num,
+                    timeout=7.0 if terminer_clicked else 3.0,
+                    before_url=validation_before_url,
                 ):
                     self.log("[VALIDATE] Validation advanced the slide.")
                     self._mark_validated(q_num)
@@ -3805,9 +4014,99 @@ class BotController:
             ok = await self.click_image_or_indexed_option(ans, total_options, q_idx)
         return ok
 
+    async def word_order_state(self, ans_objects):
+        """Read the placed word tiles and the tiles left in the pool."""
+        empty = {
+            "detected": False,
+            "box_found": False,
+            "placed": 0,
+            "placed_words": [],
+            "total": 0,
+            "pool": 0,
+            "pool_words": [],
+            "order_ok": False,
+        }
+        if self.page is None:
+            return empty
+        words = [
+            str(item.get("text") or "").strip()
+            for item in (ans_objects or [])
+            if str(item.get("text") or "").strip()
+        ]
+        if not words:
+            return empty
+        try:
+            state = await self.page.evaluate(
+                _WORD_ORDER_STATE_SCRIPT, {"words": words}
+            )
+        except Exception:
+            return empty
+        if not isinstance(state, dict):
+            return empty
+        raw_placed = state.get("placed_words")
+        placed_words = (
+            [str(item) for item in raw_placed if str(item or "").strip()]
+            if isinstance(raw_placed, list)
+            else []
+        )
+        raw_pool = state.get("pool_words")
+        pool_words = (
+            [str(item) for item in raw_pool if str(item or "").strip()]
+            if isinstance(raw_pool, list)
+            else []
+        )
+        try:
+            placed = int(state.get("placed") or len(placed_words) or 0)
+            pool = int(state.get("pool") or len(pool_words) or 0)
+            total = int(state.get("total") or len(words))
+        except (TypeError, ValueError):
+            return empty
+        return {
+            "detected": bool(state.get("detected") or state.get("box_found")),
+            "box_found": bool(state.get("box_found") or state.get("detected")),
+            "placed": placed,
+            "placed_words": placed_words,
+            "total": total,
+            "pool": pool,
+            "pool_words": pool_words,
+            "order_ok": bool(state.get("order_ok")),
+        }
+
+    async def click_word_order_tile(self, word, zone="pool", index=None):
+        """Click one placed tile (zone='box') or one pool tile (zone='pool')."""
+        if self.page is None:
+            return False
+        try:
+            coords = await self.page.evaluate(
+                _WORD_ORDER_CLICK_SCRIPT,
+                {"word": str(word or ""), "zone": zone, "index": index},
+            )
+        except Exception:
+            return False
+        if not isinstance(coords, dict):
+            return False
+        x, y = coords.get("x"), coords.get("y")
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            return False
+        mouse = getattr(self.page, "mouse", None)
+        if mouse is None:
+            return False
+        try:
+            await self._sleep(0.15)
+            await mouse.click(x, y)
+            await self._sleep(0.35)
+            return True
+        except Exception:
+            return False
+
     @staticmethod
     def placement_fill_complete(state, total_answers, placed, failed):
-        """True only when every detected blank holds a chosen term."""
+        """True only when every blank is filled and no pool tile remains."""
+        if isinstance(state, dict) and "pool" in state:
+            pool = int(state.get("pool") or 0)
+            tiles = int(state.get("placed") or 0)
+            total_slots = max(int(total_answers or 0), int(state.get("total") or 0))
+            return pool == 0 and total_slots > 0 and tiles >= total_slots and not failed
         if isinstance(state, dict) and state.get("detected"):
             total_slots = int(state.get("total") or 0)
             filled = int(state.get("filled") or 0)
@@ -3828,10 +4127,87 @@ class BotController:
             await self._sleep(0.4)
         return clicked
 
+    async def solve_word_order_answers(self, ans_objects, state):
+        """Place every pool word in sentence order, cut wrong tiles, confirm."""
+        expected = [
+            str(item.get("text") or "").strip()
+            for item in (ans_objects or [])
+            if str(item.get("text") or "").strip()
+        ]
+        expected_lower = [word.lower() for word in expected]
+        total = len(expected)
+        self._placement_incomplete = True
+        if total == 0:
+            return False
+        for _step in range(WORD_ORDER_MAX_STEPS):
+            if getattr(self, "shutdown_requested", False):
+                return False
+            state = await self.word_order_state(ans_objects)
+            if not state.get("detected"):
+                break
+            placed_words = [
+                str(word or "").lower()
+                for word in (state.get("placed_words") or [])
+            ]
+            placed = int(state.get("placed") or len(placed_words) or 0)
+            pool = int(state.get("pool") or 0)
+            if not placed_words and placed > 0:
+                prefix_ok = bool(state.get("order_ok"))
+            else:
+                prefix_ok = placed_words == expected_lower[: len(placed_words)]
+            if (
+                pool == 0
+                and placed == total
+                and placed_words == expected_lower
+            ):
+                confirm = await self.confirm_placement_fill()
+                if confirm:
+                    self.log(
+                        "   [ANSWER] "
+                        + i18n.t("engine.placement_confirmed", button=confirm)
+                    )
+                self.answers_given += total
+                self.log(
+                    "   [ANSWER] "
+                    + i18n.t("engine.placement_placed", placed=total, total=total)
+                )
+                self._placement_incomplete = False
+                return True
+            # A tile in the wrong place, or too many tiles in the box: cut it
+            # back to the pool so the sentence can be built in order again.
+            if placed_words and (not prefix_ok or len(placed_words) > total):
+                cut_index = 0 if not prefix_ok else len(placed_words) - 1
+                clicked = await self.click_word_order_tile(
+                    "", zone="box", index=cut_index
+                )
+                if not clicked:
+                    await self._sleep(0.3)
+                continue
+            if len(placed_words) < total:
+                next_word = expected[len(placed_words)]
+                clicked = await self.click_word_order_tile(next_word, zone="pool")
+                if not clicked:
+                    clicked = await self.real_click_word_on_screen(next_word)
+                if not clicked:
+                    self.log("   [ANSWER] " + i18n.t("engine.placement_retry"))
+                    await self._sleep(0.4)
+                continue
+            # Words are in order but the pool still has extra tiles: do not
+            # complete the question.
+            if pool > 0:
+                break
+            await self._sleep(0.3)
+        self._placement_incomplete = True
+        self.log("   [ANSWER] " + i18n.t("engine.word_order_failed"))
+        return False
+
     async def solve_placement_answers(
         self, ans_objects, total_options, q_idx=0, sabotage=False
     ):
         """Fill every blank with a chosen term, confirm the fill, then validate."""
+        order_state = await self.word_order_state(ans_objects)
+        if order_state.get("detected"):
+            return await self.solve_word_order_answers(ans_objects, order_state)
         words = [
             str(item.get("text") or "").strip()
             for item in ans_objects
@@ -3917,7 +4293,9 @@ class BotController:
                     total=total_slots,
                 )
             )
+            self._placement_incomplete = False
             return True
+        self._placement_incomplete = True
         self.log("   [ANSWER] " + i18n.t("engine.placement_failed"))
         return False
 
@@ -3925,6 +4303,7 @@ class BotController:
         await self.dismiss_cookie_popup()
         self._answer_registered = False
         self._answer_kind = ""
+        self._placement_incomplete = False
         q_type = (q.get("exam_question_type_code") or "").upper()
         checkbox_question = self.is_checkbox_question_type(q_type)
         field_detection = not self.is_choice_question_type(q_type)
@@ -4841,6 +5220,34 @@ class BotController:
                                 self.log(i18n.t("engine.validation_partial"))
                             if not all_handled or await self.answer_is_registered() is False:
                                 if getattr(self, "_answer_kind", "") == "placement":
+                                    if getattr(self, "_placement_incomplete", False):
+                                        if getattr(self, "_placement_retry_key", None) != current_slide_key:
+                                            self._placement_retry_key = current_slide_key
+                                            self._placement_retry_loops = 0
+                                        self._placement_retry_loops = int(
+                                            getattr(self, "_placement_retry_loops", 0) or 0
+                                        ) + 1
+                                        if self._placement_retry_loops <= PLACEMENT_INCOMPLETE_LOOP_RETRIES:
+                                            self.report_live_action(
+                                                i18n.t("live.screen.action_placing_words")
+                                            )
+                                            self.log(
+                                                i18n.t("engine.placement_incomplete_retry")
+                                            )
+                                            await self._sleep(0.8)
+                                            continue
+                                        # Words still sit in the pool: keep the question
+                                        # open, never press Terminer or end the activity.
+                                        message = i18n.t("engine.placement_incomplete")
+                                        self.log(message)
+                                        self.set_status(message)
+                                        self.report_live_action(message)
+                                        self.running = False
+                                        self._emit_event(
+                                            "engine_paused",
+                                            {"reason": "placement", "slide": q_num},
+                                        )
+                                        break
                                     if await self._advance_past_missing_answer(part_id, q_num):
                                         last_solved_part_id = current_slide_key
                                         self._fresh_props_url = None
@@ -4862,6 +5269,8 @@ class BotController:
                                         "engine_paused", {"reason": "validation"}
                                     )
                             last_solved_part_id = current_slide_key
+                            self._placement_retry_key = None
+                            self._placement_retry_loops = 0
                             self._fresh_props_url = None
 
             try:

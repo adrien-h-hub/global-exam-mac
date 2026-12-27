@@ -361,7 +361,7 @@ def test_missing_placement_answer_tries_valider_then_skip_and_moves_on():
 
     async def click_buttons(labels, allow_links=False):
         order.append(tuple(labels))
-        if tuple(labels) == tuple(engine.NEXT_BUTTON_LABELS):
+        if tuple(labels) == tuple(engine.INCOMPLETE_ANSWER_NEXT_LABELS):
             return None
         return "Passer"
 
@@ -374,7 +374,9 @@ def test_missing_placement_answer_tries_valider_then_skip_and_moves_on():
 
     assert asyncio.run(controller._advance_past_missing_answer(42, 3)) is True
     assert order[0] == "valider_attempt"
-    assert order[1] == engine.NEXT_BUTTON_LABELS
+    # A missing answer never uses an end-of-activity control such as Terminer.
+    assert order[1] == engine.INCOMPLETE_ANSWER_NEXT_LABELS
+    assert "Terminer" not in order[1]
     assert order[2] == tuple(engine.validation.SKIP_LABELS)
     message = i18n.t("engine.answer_skipped_after_retry")
     assert message in statuses
