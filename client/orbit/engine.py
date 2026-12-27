@@ -70,6 +70,25 @@ CHROMIUM_BUNDLE_PREFIXES = ("chromium-", "chromium_headless_shell-")
 # a <button>-only lookup made the engine wait, then silently never validate.
 # The match ignores case, accents and the non-breaking space.
 VALIDATION_BUTTON_LABELS = validation.VALIDATION_LABELS
+# On the last question the footer button no longer says "next question": it
+# opens the result page or the next activity.  Accept those labels too so the
+# activity ends cleanly instead of waiting for a next-question button.
+END_OF_ACTIVITY_LABELS = (
+    "Activité suivante",
+    "Prochaine activité",
+    "Exercice suivant",
+    "Questionnaire suivant",
+    "Terminer l'activité",
+    "Fin de l'activité",
+    "Voir les résultats",
+    "Voir le résultat",
+    "Mes résultats",
+    "Next activity",
+    "Next exercise",
+    "Finish activity",
+    "See my results",
+    "View results",
+)
 NEXT_BUTTON_LABELS = (
     "Suivant",
     "Passage",
@@ -81,7 +100,7 @@ NEXT_BUTTON_LABELS = (
     "Next question",
     "Next",
     "Finish",
-)
+) + END_OF_ACTIVITY_LABELS
 VALIDATION_MAX_ATTEMPTS = 3
 PLACEMENT_FILL_MAX_ATTEMPTS = 2
 ANSWER_READY_TIMEOUT = 8.0
@@ -2157,12 +2176,22 @@ class BotController:
             self.page, log=self.log, sleep=self._sleep
         )
 
+    async def on_result_page(self, url=None):
+        """True when the result page is shown, by URL or by its visible text."""
+        if self.page is None:
+            return False
+        current_url = (
+            url if url is not None else str(getattr(self.page, "url", "") or "")
+        )
+        if globalexam.is_result_page(current_url):
+            return True
+        return await globalexam.page_shows_result(self.page)
+
     async def dismiss_result_popups(self):
         """Clear result-page guide pop-ins ("Passer à la suite") before moving on."""
         if self.page is None:
             return 0
-        url = str(getattr(self.page, "url", "") or "")
-        if url and not globalexam.is_result_page(url):
+        if not await self.on_result_page():
             return 0
         self.report_live_action(i18n.t("live.screen.action_next_activity"))
         return await globalexam.dismiss_result_popups(
@@ -2423,7 +2452,7 @@ class BotController:
             await asyncio.sleep(step)
             elapsed += step
             current_url = self.page.url
-            if "/result" in current_url:
+            if "/result" in current_url or await self.on_result_page(current_url):
                 return True
             if current_url != baseline_url and "/activity/" in current_url:
                 return True
@@ -2991,6 +3020,19 @@ class BotController:
                 await self._sleep(1.8)
                 await self.close_popups()
                 await self._record_score(q_num)
+
+            # The last question can open the result page at once.  Record the
+            # end of the activity and let the main loop run the result flow.
+            if await self.on_result_page():
+                self.log("[VALIDATE] End of activity reached: result page shown.")
+                self._mark_validated(q_num)
+                await self._record_score(q_num)
+                self._emit_progress(
+                    "running",
+                    total_q=self.current_total_questions,
+                    force=True,
+                )
+                return True
 
             next_clicked = None
             before_next_url = str(getattr(self.page, "url", "") or "")
@@ -4469,11 +4511,13 @@ class BotController:
                         break
 
                     current_url = self.page.url
+                    result_page = await self.on_result_page(current_url)
                     # The app JSON is only fresh on a full page load.  Reload
                     # once per activity content URL before reading answers.
                     if (
                         callable(getattr(self.page, "reload", None))
                         and "/activity/" in current_url
+                        and not result_page
                         and "/result" not in current_url
                         and "/correction" not in current_url
                         and getattr(self, "_fresh_props_url", None) != current_url
@@ -4484,9 +4528,9 @@ class BotController:
                         self._fresh_props_url = str(
                             getattr(self.page, "url", "") or current_url
                         )
-                    if "/result" not in current_url:
+                    if not result_page:
                         self.last_result_url = None
-                    if "/result" in current_url and current_url != self.last_result_url:
+                    if result_page and current_url != self.last_result_url:
                         # Count each result page once; the loop can observe the
                         # same page more than once while it waits/scrolls, even
                         # after a pause or a relaunch.

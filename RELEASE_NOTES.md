@@ -1,5 +1,25 @@
 # OrbitAutoPilot release notes
 
+## 3.7.27
+
+### Français
+
+Cette version corrige le lot de plusieurs activités qui s'arrêtait à la dernière question de la première activité. Tout reste gratuit, sans migration de base de données. Les fonctions et correctifs de la 3.7.26 restent en place, y compris le remplissage de tous les blancs avant Valider.
+
+- **Fin d'activité reconnue.** À la dernière question, le bouton ne dit plus « Question suivante » : il mène à la page de résultat ou à l'activité suivante. Le bot reconnaît maintenant ces boutons (« Activité suivante », « Terminer l'activité », « Voir les résultats », etc.) et détecte aussi la page de résultat par son texte « Bravo pour ce résultat ! ».
+- **Suite du lot sans arrêt.** Après la dernière validation, le bot gère la page de résultat : il clique sur « Passer à la suite » dans la pop-in « Information Overload », clique sur « Retour au parcours », puis ouvre l'activité suivante du lot. Il ne s'arrête pas et ne recharge pas l'écran de départ entre les activités. Le lot de 5 activités va jusqu'au bout.
+- **Cause.** Le bot cherchait seulement un bouton « Suivant » ou « Question suivante » après la validation. Sur la dernière question, le bouton avait changé de texte. Le bot attendait, puis s'arrêtait.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.27-windows-x64.zip` et `Global-Exam-Bot-3.7.27-macOS.dmg`.
+
+### English
+
+This release fixes a batch of several activities that stopped on the last question of the first activity. Everything stays free, with no database migration. The 3.7.26 features and fixes remain in place, including filling every blank before Valider.
+
+- **End of activity detected.** On the last question, the button no longer says "Next question": it leads to the result page or the next activity. The bot now recognizes those buttons ("Activité suivante", "Terminer l'activité", "Voir les résultats", and others) and also detects the result page by its "Bravo pour ce résultat !" text.
+- **Batch keeps going.** After the last validation, the bot handles the result page: it clicks "Passer à la suite" in the "Information Overload" pop-in, clicks "Retour au parcours", then opens the next activity of the batch. It does not stop or reload the start screen between activities. The 5-activity batch runs to the end.
+- **Cause.** The bot looked only for a "Suivant" or "Question suivante" button after validation. On the last question, the button text had changed. The bot waited, then stopped.
+- **Planned release files.** `Global-Exam-Bot-3.7.27-windows-x64.zip` and `Global-Exam-Bot-3.7.27-macOS.dmg`.
+
 ## 3.7.26
 
 ### Français

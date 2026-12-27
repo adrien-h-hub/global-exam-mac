@@ -708,6 +708,78 @@ def is_result_page(url):
     return any(marker in path for marker in RESULT_PATH_MARKERS)
 
 
+_RESULT_PAGE_TEXT_SCRIPT = r"""
+() => {
+    const norm = (value) => String(value || '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    const body = norm(document.body ? (document.body.innerText || document.body.textContent) : '');
+    const bravo = /bravo pour ce (resultat|score)/.test(body);
+    const back = body.includes('retour au parcours')
+        || body.includes('back to course')
+        || body.includes('back to path');
+    const answerControls = Array.from(document.querySelectorAll(
+        'input[type="radio"], input[type="checkbox"], textarea, select'
+    )).some((el) => {
+        const rect = el.getBoundingClientRect();
+        return !el.disabled && rect.width >= 4 && rect.height >= 4;
+    });
+    const activeControl = Array.from(document.querySelectorAll(
+        'button, [role="button"], input[type="submit"], input[type="button"]'
+    )).some((el) => {
+        if (el.disabled) return false;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 8 || rect.height < 8) return false;
+        const text = norm(el.innerText || el.value || el.getAttribute('aria-label') || '');
+        return /^(valider|verifier|validate|submit|suivant|suiv\\.|next|continuer|terminer|finish)\b/.test(text);
+    });
+    return {
+        bravo: bravo,
+        back: back,
+        answer_controls: answerControls,
+        active_control: activeControl,
+    };
+}
+"""
+
+
+def result_signature_is_result(info):
+    """True when the page text signature shows the end-of-activity result page."""
+    if not isinstance(info, dict):
+        return False
+    if info.get("bravo"):
+        return True
+    return bool(
+        info.get("back")
+        and not info.get("answer_controls")
+        and not info.get("active_control")
+    )
+
+
+async def page_shows_result(page):
+    """True when the result page is shown, by URL or by its visible text."""
+    if page is None:
+        return False
+    try:
+        url = str(getattr(page, "url", "") or "")
+    except Exception:
+        url = ""
+    if is_result_page(url):
+        return True
+    evaluate = getattr(page, "evaluate", None)
+    if not callable(evaluate):
+        return False
+    try:
+        info = await _maybe_await(evaluate(_RESULT_PAGE_TEXT_SCRIPT))
+    except Exception:
+        return False
+    return result_signature_is_result(info)
+
+
 def is_home_page(url):
     return is_globalexam_url(url) and not is_login_url(url) and not is_activity_page(url)
 
@@ -950,11 +1022,7 @@ async def dismiss_result_popups(page, *, log=None, sleep=asyncio.sleep):
     """
     if page is None:
         return 0
-    try:
-        url = str(getattr(page, "url", "") or "")
-    except Exception:
-        url = ""
-    if url and not is_result_page(url):
+    if not await page_shows_result(page):
         return 0
     return await close_popups(
         page, log=log, sleep=sleep, allow_result_skip=True
@@ -1462,7 +1530,7 @@ async def _open_levels_page(page, *, log=None, sleep=asyncio.sleep, timeout=15.0
         return True
     nav_before = str(getattr(page, "url", "") or "")
     clicked_link = ""
-    if is_result_page(nav_before):
+    if await page_shows_result(page):
         # The result page has a "Retour au parcours" link back to /levels/content.
         clicked_link = await _click_control(
             page, (), RESULT_RETURN_LABELS, log=log
