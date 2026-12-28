@@ -118,6 +118,14 @@ VALIDATION_MAX_ATTEMPTS = 3
 PLACEMENT_FILL_MAX_ATTEMPTS = 2
 WORD_ORDER_MAX_STEPS = 24
 PLACEMENT_INCOMPLETE_LOOP_RETRIES = 3
+# Match-the-phrases slides: left phrases, dashed boxes and a pool of tiles.
+MATCHING_MAX_ROUNDS = 3
+MATCHING_INTERACTION_MODES = (
+    "left_then_tile",
+    "tile_then_box",
+    "box_then_tile",
+    "drag_tile_box",
+)
 ANSWER_READY_TIMEOUT = 8.0
 ANSWER_READY_POLL = 0.3
 
@@ -950,6 +958,170 @@ _WORD_ORDER_CLICK_SCRIPT = r"""
     best.dataset.botUsed = 'true';
     best.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
     const rect = best.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return null;
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}
+"""
+
+# Match-the-phrases slides: each row has a left phrase, an arrow and a dashed
+# answer box; a pool of tiles sits below.  The state script finds every box and
+# its left phrase by position, so it works with any number of rows.
+_MATCHING_STATE_SCRIPT = r"""
+() => {
+    const norm = (value) => String(value || '')
+        .replace(/[’‘]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const empty = {
+        detected: false,
+        boxes: [],
+        left: [],
+        tiles: [],
+        total_boxes: 0,
+        filled_count: 0,
+        complete: false,
+    };
+    const visible = (el) => {
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 2 && rect.height >= 2
+            && style.display !== 'none'
+            && style.visibility !== 'hidden'
+            && parseFloat(style.opacity || '1') >= 0.2;
+    };
+    const chrome = 'header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"], [role="dialog"], .cookie, [class*="cookie"], .modal, [class*="modal"]';
+    const scope = document.querySelector(
+        '[data-question-id], [data-question], .question, .question-container, .exam-question, .quiz-question, [class*="question"]'
+    ) || document.querySelector('#app') || document.body;
+    if (!scope) return empty;
+    document.querySelectorAll('[data-orbit-match]').forEach((el) => {
+        delete el.dataset.orbitMatch;
+        delete el.dataset.orbitMatchIndex;
+    });
+    const nodes = Array.from(scope.querySelectorAll('*')).filter((el) => {
+        if (['SCRIPT', 'STYLE', 'SVG', 'PATH', 'BR', 'HR'].includes(el.tagName)) return false;
+        if (el.closest(chrome)) return false;
+        return visible(el);
+    });
+    const dashed = (el) => {
+        const style = window.getComputedStyle(el);
+        return [style.borderTopStyle, style.borderRightStyle, style.borderBottomStyle, style.borderLeftStyle]
+            .some((value) => value === 'dashed' || value === 'dotted');
+    };
+    const boxLike = (el) => {
+        if (el.getAttribute('draggable') === 'true') return false;
+        const marker = (String(el.className || '') + ' '
+            + String(el.id || '') + ' '
+            + String(el.getAttribute('data-testid') || '') + ' '
+            + String(el.getAttribute('role') || '')).toLowerCase();
+        if (/(dropzone|drop-zone|drop_zone|answer-box|answer_box|match-box|match_box|matching-box|target-zone|zone-reponse|emplacement)/.test(marker)) {
+            return true;
+        }
+        const rect = el.getBoundingClientRect();
+        return dashed(el) && rect.width >= 50 && rect.height >= 18;
+    };
+    let boxEls = nodes.filter(boxLike);
+    // Keep the innermost dashed boxes so a wrapper around all rows is ignored.
+    boxEls = boxEls.filter((el) => !boxEls.some((other) => other !== el && el.contains(other)));
+    if (!boxEls.length) return empty;
+    const rectOf = (el) => el.getBoundingClientRect();
+    boxEls.sort((a, b) => {
+        const ra = rectOf(a);
+        const rb = rectOf(b);
+        if (Math.abs(ra.top - rb.top) > 8) return ra.top - rb.top;
+        return ra.left - rb.left;
+    });
+    const excluded = /^(passer|skip|valider|validate|soumettre|submit|suivant|next|continuer|continue|terminer|finish|précédent|precedent|previous|voir|résultats|resultats|results?)(\s|$|[>›»→])/i;
+    const placeholder = /^[_.\-\u2026()\[\]\s?]*$/;
+    const textEls = nodes.filter((el) => {
+        if (boxEls.some((box) => box === el || box.contains(el))) return false;
+        const text = norm(el.innerText || el.textContent || '');
+        if (!text || text.length > 200) return false;
+        if (/^[→←↔>-]+$/.test(text)) return false;
+        if (excluded.test(text)) return false;
+        return true;
+    });
+    const textKey = new Map(textEls.map((el) => [el, norm(el.innerText || el.textContent || '').toLowerCase()]));
+    const leaves = textEls.filter((el) => !textEls.some(
+        (other) => other !== el && el.contains(other) && textKey.get(other) === textKey.get(el)
+    ));
+    const items = leaves.map((el) => {
+        const rect = rectOf(el);
+        return {
+            el,
+            text: norm(el.innerText || el.textContent || ''),
+            rect,
+            cx: rect.left + rect.width / 2,
+            cy: rect.top + rect.height / 2,
+        };
+    });
+    const boxes = boxEls.map((el, index) => {
+        const rect = rectOf(el);
+        const raw = norm(el.innerText || el.textContent || '');
+        const filled = raw && !placeholder.test(raw) ? raw : '';
+        el.dataset.orbitMatch = 'box';
+        el.dataset.orbitMatchIndex = String(index);
+        return { el, index, rect, text: filled };
+    });
+    const used = new Set();
+    const left = [];
+    for (const box of boxes) {
+        let best = null;
+        let bestScore = Infinity;
+        const boxCy = box.rect.top + box.rect.height / 2;
+        for (const item of items) {
+            if (used.has(item.el)) continue;
+            if (item.rect.right > box.rect.left + 16) continue;
+            if (item.cy < box.rect.top - 30 || item.cy > box.rect.bottom + 30) continue;
+            const gap = Math.max(0, box.rect.left - item.rect.right);
+            const score = gap + Math.abs(item.cy - boxCy) * 2;
+            if (score < bestScore) {
+                bestScore = score;
+                best = item;
+            }
+        }
+        if (!best) continue;
+        used.add(best.el);
+        best.el.dataset.orbitMatch = 'left';
+        best.el.dataset.orbitMatchIndex = String(box.index);
+        left.push({ index: box.index, text: best.text, box_index: box.index });
+    }
+    const boxesBottom = Math.max(...boxes.map((box) => box.rect.bottom));
+    const tileItems = items
+        .filter((item) => !used.has(item.el) && item.cy > boxesBottom - 4)
+        .sort((a, b) => (Math.abs(a.cy - b.cy) > 8 ? a.cy - b.cy : a.cx - b.cx));
+    const tiles = tileItems.map((item, index) => {
+        item.el.dataset.orbitMatch = 'tile';
+        item.el.dataset.orbitMatchIndex = String(index);
+        return { index, text: item.text };
+    });
+    const boxList = boxes.map((box) => ({
+        index: box.index,
+        text: box.text,
+        empty: !box.text,
+    }));
+    const filledCount = boxList.filter((box) => !box.empty).length;
+    return {
+        detected: boxList.length > 0 && left.length > 0,
+        boxes: boxList,
+        left,
+        tiles,
+        total_boxes: boxList.length,
+        filled_count: filledCount,
+        complete: boxList.length > 0 && filledCount >= boxList.length,
+    };
+}
+"""
+
+_MATCHING_POINT_SCRIPT = r"""
+({ role, index }) => {
+    const el = document.querySelector(
+        '[data-orbit-match="' + role + '"][data-orbit-match-index="' + Number(index) + '"]'
+    );
+    if (!el) return null;
+    el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+    const rect = el.getBoundingClientRect();
     if (rect.width < 2 || rect.height < 2) return null;
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
 }
@@ -3318,6 +3490,22 @@ class BotController:
                 return clicked
         return None
 
+    async def _skip_unanswered_question(self, part_id, q_num, timeout=5.0):
+        """Click Passer (skip) so an unrecognised question never blocks."""
+        for labels in (list(validation.SKIP_LABELS), list(INCOMPLETE_ANSWER_NEXT_LABELS)):
+            clicked = await self.real_click_button_or_link(labels, allow_links=True)
+            if clicked and await self._slide_advanced(part_id, q_num, timeout=timeout):
+                self.log(
+                    "   [ANSWER] "
+                    + i18n.t("engine.placement_advanced", button=clicked)
+                )
+                self._mark_validated(q_num)
+                self._emit_progress(
+                    "running", total_q=self.current_total_questions, force=True
+                )
+                return clicked
+        return None
+
     async def _advance_past_missing_answer(self, part_id, q_num):
         """Try Valider, then Suivant or Passer, so a missing answer cannot freeze."""
         message = i18n.t("engine.answer_skipped_after_retry")
@@ -3557,6 +3745,16 @@ class BotController:
         last_clicked = None
         last_next_clicked = None
         last_already_validated = False
+        if getattr(self, "_matching_auto_advanced", False):
+            # All pairs were matched and the site validated the question by
+            # itself, without a Valider click.
+            self._matching_auto_advanced = False
+            self.log("[VALIDATE] " + i18n.t("engine.matching_auto_validated"))
+            self._mark_validated(q_num)
+            self._emit_progress(
+                "running", total_q=self.current_total_questions, force=True
+            )
+            return True
         # Never click Valider or a next/skip control until an answer is on record.
         already_validated_page = (
             ("/correction" in self.page.url or "/result" in self.page.url)
@@ -3595,6 +3793,29 @@ class BotController:
                 # move. Looping here only stalls the batch: stop and report.
                 await self._stop_validation_no_response()
                 return False
+            if (
+                clicked is None
+                and getattr(self, "_answer_kind", "") == "matching"
+                and not already_validated
+            ):
+                # Matching slides often have no Valider button: validation can
+                # happen by itself when the last pair lands.
+                live_match = await self.matching_state()
+                if not live_match.get("detected"):
+                    self.log(
+                        "[VALIDATE] The matching question advanced after the pairs were matched."
+                    )
+                    self._mark_validated(q_num)
+                    self._emit_progress(
+                        "running",
+                        total_q=self.current_total_questions,
+                        force=True,
+                    )
+                    return True
+                self.log(
+                    "[VALIDATE] No Valider button on this matching question; checking the next control."
+                )
+                break
             if clicked:
                 validation_clicked = True
                 self.log(
@@ -3674,9 +3895,9 @@ class BotController:
             if attempt < VALIDATION_MAX_ATTEMPTS:
                 await self._sleep(1.2)
 
-        if getattr(self, "_answer_kind", "") == "placement":
-            # The words are placed but Valider did not move the slide: leave the
-            # slide with Suivant or Passer instead of freezing the batch.
+        if getattr(self, "_answer_kind", "") in ("placement", "matching"):
+            # The answer is complete but Valider did not move the slide: leave
+            # the slide with Suivant or Passer instead of freezing the batch.
             if await self._try_skip_to_next_slide(part_id, q_num, timeout=4.0):
                 self._emit_progress(
                     "running", total_q=self.current_total_questions, force=True
@@ -4508,6 +4729,514 @@ class BotController:
             await self._sleep(0.4)
         return clicked
 
+    @staticmethod
+    def matching_key(text):
+        """Normalised text used to compare phrases and tiles."""
+        return validation.normalise_label(text)
+
+    async def matching_state(self):
+        """Read left phrases, dashed boxes and pool tiles of a matching slide."""
+        empty = {
+            "detected": False,
+            "boxes": [],
+            "left": [],
+            "tiles": [],
+            "total_boxes": 0,
+            "filled_count": 0,
+            "complete": False,
+        }
+        if self.page is None:
+            return empty
+        try:
+            state = await self.page.evaluate(_MATCHING_STATE_SCRIPT)
+        except Exception:
+            return empty
+        if not isinstance(state, dict):
+            return empty
+
+        def items(value):
+            if not isinstance(value, list):
+                return []
+            return [dict(item) for item in value if isinstance(item, dict)]
+
+        boxes = items(state.get("boxes"))
+        left = items(state.get("left"))
+        tiles = items(state.get("tiles"))
+        try:
+            total = int(state.get("total_boxes") or len(boxes))
+        except (TypeError, ValueError):
+            total = len(boxes)
+        try:
+            filled = int(state.get("filled_count") or 0)
+        except (TypeError, ValueError):
+            filled = 0
+        return {
+            "detected": bool(state.get("detected")),
+            "boxes": boxes,
+            "left": left,
+            "tiles": tiles,
+            "total_boxes": total,
+            "filled_count": filled,
+            "complete": bool(state.get("complete")),
+        }
+
+    async def matching_click(self, role, index=None):
+        """Click one left phrase, box or pool tile found by matching_state."""
+        if self.page is None:
+            return False
+        try:
+            coords = await self.page.evaluate(
+                _MATCHING_POINT_SCRIPT,
+                {"role": str(role), "index": index},
+            )
+        except Exception:
+            return False
+        if not isinstance(coords, dict):
+            return False
+        x, y = coords.get("x"), coords.get("y")
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            return False
+        mouse = getattr(self.page, "mouse", None)
+        if mouse is None:
+            return False
+        try:
+            await self._sleep(0.12)
+            await mouse.click(x, y)
+            await self._sleep(0.25)
+            return True
+        except Exception:
+            return False
+
+    async def matching_drag(self, source_role, source_index, target_role, target_index):
+        """Drag a pool tile onto a dashed box with the mouse."""
+        if self.page is None:
+            return False
+        mouse = getattr(self.page, "mouse", None)
+        if mouse is None:
+            return False
+        points = []
+        for role, index in (
+            (source_role, source_index),
+            (target_role, target_index),
+        ):
+            try:
+                point = await self.page.evaluate(
+                    _MATCHING_POINT_SCRIPT,
+                    {"role": str(role), "index": index},
+                )
+            except Exception:
+                return False
+            if not isinstance(point, dict):
+                return False
+            x, y = point.get("x"), point.get("y")
+            if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+                return False
+            points.append((x, y))
+        (sx, sy), (tx, ty) = points
+        try:
+            await self._sleep(0.12)
+            await mouse.move(sx, sy)
+            await mouse.down()
+            for step in range(1, 9):
+                await mouse.move(
+                    sx + (tx - sx) * step / 8,
+                    sy + (ty - sy) * step / 8,
+                )
+                await self._sleep(0.03)
+            await self._sleep(0.08)
+            await mouse.up()
+            await self._sleep(0.3)
+            return True
+        except Exception:
+            return False
+
+    def matching_pairs(self, q, ans_objects, left_texts, tile_texts):
+        """Map each left phrase to the right tile text from the answer data.
+
+        Returns a dict keyed by ``matching_key(left phrase)``.  It handles
+        answers grouped by order (two entries per pair), explicit partner
+        fields and ordered answer lists (pairs one after another, left half
+        then right half, or right tiles alone).
+        """
+        left_actual = {}
+        for text in left_texts or []:
+            key = self.matching_key(text)
+            if key and key not in left_actual:
+                left_actual[key] = str(text).strip()
+        tile_actual = {}
+        for text in tile_texts or []:
+            key = self.matching_key(text)
+            if key and key not in tile_actual:
+                tile_actual[key] = str(text).strip()
+        if not left_actual or not tile_actual:
+            return {}
+
+        def norm_order(value):
+            if value is None:
+                return None
+            text = str(value).strip()
+            if not text:
+                return None
+            try:
+                return f"{float(text):g}"
+            except ValueError:
+                return text.lower()
+
+        items = []
+        for index, ans in enumerate(ans_objects or []):
+            if not isinstance(ans, dict):
+                continue
+            text = str(ans.get("text") or "").strip()
+            raw = ans.get("raw") if isinstance(ans.get("raw"), dict) else {}
+            items.append(
+                {
+                    "key": self.matching_key(text),
+                    "order": norm_order(ans.get("order")),
+                    "raw": raw,
+                    "index": index,
+                }
+            )
+        mapping = {}
+
+        # 1. Explicit partner fields on the raw answer objects.
+        partner_fields = (
+            "match",
+            "matched",
+            "matches",
+            "matching",
+            "right",
+            "left",
+            "pair",
+            "paired_with",
+            "corresponding",
+            "association",
+            "associate",
+            "target",
+            "partner",
+        )
+        for item in items:
+            if item["key"] not in left_actual or not item["raw"]:
+                continue
+            for field in partner_fields:
+                value = item["raw"].get(field)
+                candidates = []
+                if isinstance(value, str):
+                    candidates.append(value)
+                elif isinstance(value, dict):
+                    for sub in ("name", "text", "label", "value", "content"):
+                        if isinstance(value.get(sub), str):
+                            candidates.append(value[sub])
+                for candidate in candidates:
+                    partner_key = self.matching_key(candidate)
+                    if partner_key in tile_actual:
+                        mapping[item["key"]] = tile_actual[partner_key]
+                        break
+                if item["key"] in mapping:
+                    break
+
+        # 2. Answers grouped by "order": two entries share one pair number.
+        if not mapping:
+            groups = {}
+            for item in items:
+                if item["order"] is None:
+                    continue
+                groups.setdefault(item["order"], []).append(item)
+            for group in groups.values():
+                if len(group) != 2:
+                    continue
+                left_items = [g for g in group if g["key"] in left_actual]
+                tile_items = [g for g in group if g["key"] in tile_actual]
+                if len(left_items) == 1 and len(tile_items) == 1:
+                    mapping[left_items[0]["key"]] = tile_actual[
+                        tile_items[0]["key"]
+                    ]
+
+        # 3. Ordered answer list: consecutive pairs, left half then right
+        # half, or the right tiles alone in pair order.
+        distinct = []
+        seen = set()
+        for item in items:
+            if item["key"] and item["key"] not in seen:
+                seen.add(item["key"])
+                distinct.append(item["key"])
+        left_count = len(left_actual)
+        if not mapping and len(distinct) == 2 * left_count:
+            candidate = {}
+            valid = True
+            for pos in range(0, 2 * left_count, 2):
+                first, second = distinct[pos], distinct[pos + 1]
+                if first in left_actual and second in tile_actual:
+                    candidate[first] = tile_actual[second]
+                elif second in left_actual and first in tile_actual:
+                    candidate[second] = tile_actual[first]
+                else:
+                    valid = False
+                    break
+            if valid and len(candidate) == left_count:
+                mapping = candidate
+        if not mapping and len(distinct) == 2 * left_count:
+            first_half = distinct[:left_count]
+            second_half = distinct[left_count:]
+            if all(k in left_actual for k in first_half) and all(
+                k in tile_actual for k in second_half
+            ):
+                mapping = {
+                    first_half[i]: tile_actual[second_half[i]]
+                    for i in range(left_count)
+                }
+        if (
+            not mapping
+            and len(distinct) == left_count
+            and all(k in tile_actual for k in distinct)
+        ):
+            left_order = [
+                self.matching_key(text)
+                for text in left_texts or []
+                if self.matching_key(text)
+            ]
+            mapping = {
+                left_order[i]: tile_actual[distinct[i]]
+                for i in range(min(left_count, len(left_order)))
+                if i < len(distinct)
+            }
+        return mapping
+
+    def _matching_box_state(self, state, box_index):
+        for box in state.get("boxes") or []:
+            try:
+                if int(box.get("index")) == int(box_index):
+                    return box
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    def _matching_left_text(self, state, box_index):
+        for item in state.get("left") or []:
+            try:
+                linked = int(item.get("box_index", item.get("index")))
+            except (TypeError, ValueError):
+                continue
+            if linked == int(box_index):
+                return str(item.get("text") or "")
+        return ""
+
+    def _matching_tile_for(self, state, target_key):
+        for tile in state.get("tiles") or []:
+            if self.matching_key(tile.get("text")) == target_key:
+                return tile
+        return None
+
+    def _matching_box_matches(self, state, box_index, target_key):
+        box = self._matching_box_state(state, box_index)
+        if box is None:
+            return False
+        text = str(box.get("text") or "").strip()
+        if not text:
+            return False
+        key = self.matching_key(text)
+        if key == target_key:
+            return True
+        shorter = min(len(key), len(target_key))
+        return shorter >= 4 and (target_key in key or key in target_key)
+
+    def _matching_complete(self, state, pairs):
+        """True only when every box holds its correct right tile."""
+        if not isinstance(state, dict) or not state.get("detected"):
+            return False
+        boxes = state.get("boxes") or []
+        if not boxes:
+            return False
+        for box in boxes:
+            index = box.get("index")
+            if not str(box.get("text") or "").strip():
+                return False
+            left_text = self._matching_left_text(state, index)
+            target = pairs.get(self.matching_key(left_text))
+            if target is None:
+                continue
+            if not self._matching_box_matches(
+                state, index, self.matching_key(target)
+            ):
+                return False
+        return True
+
+    async def _try_matching_mode(self, mode, box_index, target_text):
+        """One click or drag pattern for one pair; True when the box fills."""
+        target_key = self.matching_key(target_text)
+        if mode == "left_then_tile":
+            state = await self.matching_state()
+            left_text = self._matching_left_text(state, box_index)
+            left_key = self.matching_key(left_text)
+            found = None
+            for item in state.get("left") or []:
+                if self.matching_key(item.get("text")) == left_key:
+                    found = item
+                    break
+            if found is None:
+                return False
+            if not await self.matching_click("left", found.get("index")):
+                return False
+            await self._sleep(0.25)
+            state = await self.matching_state()
+            tile = self._matching_tile_for(state, target_key)
+            if tile is None:
+                return False
+            if not await self.matching_click("tile", tile.get("index")):
+                return False
+        elif mode == "tile_then_box":
+            state = await self.matching_state()
+            tile = self._matching_tile_for(state, target_key)
+            if tile is None:
+                return False
+            if not await self.matching_click("tile", tile.get("index")):
+                return False
+            await self._sleep(0.25)
+            await self.matching_state()
+            if not await self.matching_click("box", box_index):
+                return False
+        elif mode == "box_then_tile":
+            if not await self.matching_click("box", box_index):
+                return False
+            await self._sleep(0.25)
+            state = await self.matching_state()
+            tile = self._matching_tile_for(state, target_key)
+            if tile is None:
+                return False
+            if not await self.matching_click("tile", tile.get("index")):
+                return False
+        elif mode == "drag_tile_box":
+            state = await self.matching_state()
+            tile = self._matching_tile_for(state, target_key)
+            if tile is None:
+                return False
+            if not await self.matching_drag(
+                "tile", tile.get("index"), "box", box_index
+            ):
+                return False
+        else:
+            return False
+        await self._sleep(0.35)
+        after = await self.matching_state()
+        return self._matching_box_matches(after, box_index, target_key)
+
+    async def solve_matching_answers(self, q, ans_objects, sabotage=False):
+        """Match every left phrase to its right tile, then check all boxes."""
+        self._placement_incomplete = True
+        self._matching_auto_advanced = False
+        state = await self.matching_state()
+        if not state.get("detected"):
+            return False
+        left_texts = [str(item.get("text") or "") for item in (state.get("left") or [])]
+        tile_texts = [str(item.get("text") or "") for item in (state.get("tiles") or [])]
+        pairs = self.matching_pairs(q, ans_objects, left_texts, tile_texts)
+        if not pairs:
+            if len(left_texts) == len(tile_texts) and left_texts:
+                pairs = {
+                    self.matching_key(left): tile
+                    for left, tile in zip(left_texts, tile_texts)
+                    if self.matching_key(left)
+                }
+                self.log("   [ANSWER] " + i18n.t("engine.matching_pair_fallback"))
+            else:
+                self.log("   [ANSWER] " + i18n.t("engine.matching_failed"))
+                return False
+        if sabotage and len(pairs) >= 2:
+            keys = list(pairs)
+            values = [pairs[key] for key in keys]
+            pairs = {
+                keys[i]: values[(i + 1) % len(values)]
+                for i in range(len(keys))
+            }
+        total = int(state.get("total_boxes") or len(state.get("boxes") or []))
+        self.log("   [ANSWER] " + i18n.t("engine.matching_start", total=total))
+        self.report_live_action(i18n.t("live.screen.action_matching"))
+        before_sig = await self._page_signature()
+        modes = list(MATCHING_INTERACTION_MODES)
+        for _round in range(MATCHING_MAX_ROUNDS):
+            if getattr(self, "shutdown_requested", False):
+                return False
+            state = await self.matching_state()
+            if not state.get("detected") or self._matching_complete(state, pairs):
+                break
+            progressed = False
+            for box in state.get("boxes") or []:
+                if getattr(self, "shutdown_requested", False):
+                    break
+                box_index = box.get("index")
+                state = await self.matching_state()
+                current = self._matching_box_state(state, box_index)
+                if current is None:
+                    continue
+                left_text = self._matching_left_text(state, box_index)
+                target = pairs.get(self.matching_key(left_text))
+                if not target:
+                    continue
+                target_key = self.matching_key(target)
+                if self._matching_box_matches(state, box_index, target_key):
+                    continue
+                if str(current.get("text") or "").strip():
+                    # The box already holds another tile: leave it for the
+                    # next round instead of stacking two tiles in one box.
+                    continue
+                if self._matching_tile_for(state, target_key) is None:
+                    continue
+                placed = False
+                for mode in modes:
+                    if await self._try_matching_mode(mode, box_index, target):
+                        placed = True
+                        if modes[0] != mode:
+                            modes.remove(mode)
+                            modes.insert(0, mode)
+                        self.log(
+                            "   [ANSWER] "
+                            + i18n.t(
+                                "engine.matching_pair",
+                                left=left_text[:40],
+                                right=target[:40],
+                            )
+                        )
+                        break
+                if placed:
+                    progressed = True
+            if self._matching_complete(await self.matching_state(), pairs):
+                break
+            if not progressed:
+                self.log("   [ANSWER] " + i18n.t("engine.matching_retry"))
+                await self._sleep(0.5)
+        state = await self.matching_state()
+        if not state.get("detected"):
+            # The page moved after a pair landed, for example an automatic
+            # validation after the last match.
+            self._matching_auto_advanced = True
+            self.answers_given += max(1, total)
+            self._placement_incomplete = False
+            self.log(
+                "   [ANSWER] "
+                + i18n.t("engine.matching_placed", placed=total, total=total)
+            )
+            self.log("   [ANSWER] " + i18n.t("engine.matching_auto_validated"))
+            return True
+        if not self._matching_complete(state, pairs):
+            self._placement_incomplete = True
+            self.log("   [ANSWER] " + i18n.t("engine.matching_failed"))
+            return False
+        placed_count = int(state.get("filled_count") or total)
+        self.answers_given += placed_count
+        self.log(
+            "   [ANSWER] "
+            + i18n.t("engine.matching_placed", placed=placed_count, total=total)
+        )
+        self._placement_incomplete = False
+        await self._sleep(0.8)
+        after_state = await self.matching_state()
+        after_sig = await self._page_signature()
+        if (not after_state.get("detected")) or validation.answer_accepted(
+            before_sig, after_sig
+        ):
+            self._matching_auto_advanced = True
+            self.log("   [ANSWER] " + i18n.t("engine.matching_auto_validated"))
+        return True
+
     async def solve_word_order_answers(self, ans_objects, state):
         """Place every pool word in sentence order, cut wrong tiles, confirm."""
         expected = [
@@ -4685,6 +5414,8 @@ class BotController:
         self._answer_registered = False
         self._answer_kind = ""
         self._placement_incomplete = False
+        self._matching_auto_advanced = False
+        self._unsupported_question = False
         q_type = (q.get("exam_question_type_code") or "").upper()
         checkbox_question = self.is_checkbox_question_type(q_type)
         field_detection = not self.is_choice_question_type(q_type)
@@ -4717,6 +5448,7 @@ class BotController:
         self.log(f"[Q#{q_idx + 1} | {mode_tag}] {q_type} -> {summary}")
 
         if not ans_objects:
+            self._unsupported_question = True
             return False
         if not await self.wait_for_answer_options(ans_objects):
             self.log("   [ANSWER] The answer choices did not appear; stopping this question.")
@@ -4747,6 +5479,27 @@ class BotController:
             self._answer_registered = True
             return True
 
+        matching = {}
+        if q_type not in (
+            globalexam.QUESTION_TYPE_SORTING,
+            globalexam.QUESTION_TYPE_FILL_BLANK_SELECT,
+            globalexam.QUESTION_TYPE_FILL_BLANK_RECON,
+        ):
+            candidate_matching = await self.matching_state()
+            if candidate_matching.get("detected") and int(
+                candidate_matching.get("total_boxes") or 0
+            ) >= 1:
+                if await self.has_answer_controls():
+                    candidate_matching = {}
+            matching = candidate_matching
+        if matching.get("detected"):
+            self._answer_kind = "matching"
+            if await self.solve_matching_answers(q, ans_objects, sabotage=sabotage):
+                self._answer_registered = True
+                return True
+            self._answer_registered = False
+            return False
+
         placement_question = self.is_placement_question_type(q_type)
         if placement_question and q_type == globalexam.QUESTION_TYPE_ASSOCIATE:
             if await self.has_answer_controls():
@@ -4776,6 +5529,15 @@ class BotController:
                 clicked_all = False
         if not clicked_all or confirmed == 0:
             self._answer_registered = False
+            if q_type not in (
+                globalexam.QUESTION_TYPE_SINGLE_SELECTION,
+                globalexam.QUESTION_TYPE_FILL_BLANK_SELECT,
+                globalexam.QUESTION_TYPE_ASSOCIATE,
+                globalexam.QUESTION_TYPE_FILL_BLANK_RECON,
+                globalexam.QUESTION_TYPE_SORTING,
+            ):
+                # An unknown question type: let the batch press Passer and go on.
+                self._unsupported_question = True
             self.log(
                 "   [ANSWER] No answer was registered; stopping this question instead of skipping it."
             )
@@ -5650,6 +6412,26 @@ class BotController:
                                             continue
                                         break
                                     if await self._advance_past_missing_answer(part_id, q_num):
+                                        last_solved_part_id = current_slide_key
+                                        self._fresh_props_url = None
+                                        continue
+                                kind = getattr(self, "_answer_kind", "")
+                                if kind == "matching" or getattr(
+                                    self, "_unsupported_question", False
+                                ):
+                                    message = (
+                                        i18n.t("engine.matching_failed")
+                                        if kind == "matching"
+                                        else i18n.t("engine.unknown_question_skip")
+                                    )
+                                    self.log("[ANSWER] " + message)
+                                    self.report_live_action(
+                                        i18n.t("live.screen.action_skipping")
+                                    )
+                                    skipped = await self._skip_unanswered_question(
+                                        part_id, q_num
+                                    )
+                                    if skipped:
                                         last_solved_part_id = current_slide_key
                                         self._fresh_props_url = None
                                         continue

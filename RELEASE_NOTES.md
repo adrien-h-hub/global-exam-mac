@@ -1,5 +1,27 @@
 # OrbitAutoPilot release notes
 
+## 3.7.30
+
+### Français
+
+Cette version corrige le bot qui se figeait sur les questions « Associer les phrases » (par exemple « Match the phrases to create a logical sentence: » à la question 1/12 de l'activité User Interface). Tout reste gratuit, sans migration de base de données et sans nouvelle fenêtre. Les correctifs de la 3.7.29 (récupération automatique, journal clair) et de la 3.7.28 (toutes les tuiles de mots placées avant « Terminer ») restent en place.
+
+- **Questions d'association répondues.** Le bot lit les phrases de gauche, les cases en pointillés et les tuiles en dessous. Il associe chaque phrase à la bonne tuile avec les données de la question, puis clique la phrase à gauche et la tuile à droite. Si le site attend un autre geste, il essaie aussi tuile puis case, case puis tuile, et le glisser-déposer de la tuile sur la case. Il fonctionne avec n'importe quel nombre de paires.
+- **Toutes les cases vérifiées.** Le bot contrôle que chaque case contient la bonne tuile avant de valider. Si le site valide automatiquement après la dernière paire, il passe à la question suivante sans cliquer « Valider ». Sinon, il cherche le vrai bouton de validation. Il ne clique jamais « Passer » pour sauter une question d'association qui peut être répondue.
+- **Type de question inconnu.** Si un type de question n'est pas reconnu et qu'aucune réponse ne peut être posée, le bot clique « Passer » et passe à la question suivante au lieu de bloquer le lot.
+- **Cause.** Une question ASSOCIATE était envoyée au solveur de mots à placer. Les clics ne remplissaient aucune case, donc le bot réessayait, rechargeait l'activité puis s'arrêtait. Une question inconnue arrêtait aussi le lot.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.30-windows-x64.zip` et `Global-Exam-Bot-3.7.30-macOS.dmg`.
+
+### English
+
+This release fixes the bot freezing on match-the-phrases questions (for example "Match the phrases to create a logical sentence:" on question 1/12 of the User Interface activity). Everything stays free, with no database migration and no new window. The 3.7.29 fixes (automatic recovery and clear stop logs) and the 3.7.28 fix (all word tiles placed before "Terminer") remain in place.
+
+- **Matching questions are answered.** The bot reads the left phrases, the dashed boxes and the tiles below. It pairs each phrase with the right tile from the question data, then clicks the left phrase and the right tile. If the site expects another gesture, it also tries tile then box, box then tile, and dragging the tile onto the box. It works with any number of pairs.
+- **Every box is checked.** The bot checks that every box holds its right tile before it validates. When the site validates automatically after the last pair, the bot moves on without clicking "Valider". Otherwise it looks for the real validation button. It never clicks "Passer" to skip a matching question that can be answered.
+- **Unknown question type.** When a question type is not recognised and no answer can be placed, the bot clicks "Passer" and goes to the next question instead of blocking the batch.
+- **Cause.** An ASSOCIATE question went to the word-placement solver. The clicks filled no box, so the bot retried, reloaded the activity and stopped. An unknown question also stopped the batch.
+- **Planned release files.** `Global-Exam-Bot-3.7.30-windows-x64.zip` and `Global-Exam-Bot-3.7.30-macOS.dmg`.
+
 ## 3.7.29
 
 ### Français
