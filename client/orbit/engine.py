@@ -5489,9 +5489,9 @@ class BotController:
             if candidate_matching.get("detected") and int(
                 candidate_matching.get("total_boxes") or 0
             ) >= 1:
-                if await self.has_answer_controls():
-                    candidate_matching = {}
-            matching = candidate_matching
+                # A real matching layout wins over hidden radio/checkbox inputs
+                # that some themes keep in the DOM for accessibility.
+                matching = candidate_matching
         if matching.get("detected"):
             self._answer_kind = "matching"
             if await self.solve_matching_answers(q, ans_objects, sabotage=sabotage):
