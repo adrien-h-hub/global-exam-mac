@@ -1,5 +1,27 @@
 # OrbitAutoPilot release notes
 
+## 3.7.29
+
+### Français
+
+Cette version corrige le bot qui s'arrêtait tout seul pendant un lot. Tout reste gratuit, sans migration de base de données et sans nouvelle fenêtre. Les fonctions et correctifs de la 3.7.28 restent en place, y compris toutes les tuiles de mots placées avant « Terminer ».
+
+- **Récupération automatique avant l'arrêt.** Avant d'arrêter un lot, le bot attend, ferme les pop-ups, se reconnecte si le compte est déconnecté, recharge la page ou rouvre l'activité. Il réessaie plusieurs fois avant de s'arrêter. Une page lente, une pop-up, une navigation ou un type de question inattendu ne suffit plus à arrêter le lot.
+- **Erreurs de navigation et de délai récupérées.** Les délais dépassés, les rechargements de page, les navigation et les pertes de session navigateur relancent automatiquement la session au lieu d'arrêter le moteur. Le lot reprend à la diapositive enregistrée.
+- **Journal clair.** Si le lot s'arrête quand même, une ligne `[BATCH STOP]` dit pourquoi : activité qui ne s'ouvre pas, compte déconnecté, page bloquée, pop-up, réponse non enregistrée, validation bloquée, page modifiée ou mots encore dans la réserve.
+- **Cause.** Plusieurs chemins arrêtaient le lot sans récupération : l'ouverture d'activité au lancement, le chien de garde (page bloquée, pop-up inconnue, compte déconnecté), une réponse non enregistrée (type de question inattendu) et une validation bloquée. Certaines erreurs de navigation ou de délai étaient aussi classées comme fatales.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.29-windows-x64.zip` et `Global-Exam-Bot-3.7.29-macOS.dmg`.
+
+### English
+
+This release fixes the bot that stopped by itself during a batch. Everything stays free, with no database migration and no new window. The 3.7.28 features and fixes remain in place, including placing every word tile before "Terminer".
+
+- **Automatic recovery before stopping.** Before stopping a batch, the bot waits, closes pop-ups, signs in again if the account is signed out, reloads the page or reopens the activity. It retries several times before it stops. A slow page, a pop-up, a navigation or an unexpected question type no longer stops the batch by itself.
+- **Navigation and timeout errors recovered.** Timeouts, page reloads, navigations and lost browser sessions restart the browser session automatically instead of stopping the engine. The batch resumes at the saved slide.
+- **Clear log.** If the batch still stops, a `[BATCH STOP]` line says why: activity did not open, account signed out, page stuck, pop-up, answer not registered, validation stuck, page changed or words still in the pool.
+- **Cause.** Several paths stopped the batch without recovery: opening the activity at launch, the watchdog (stuck page, unknown pop-up, signed-out account), a missing answer (unexpected question type) and a stuck validation. Some navigation or timeout errors were also classified as fatal.
+- **Planned release files.** `Global-Exam-Bot-3.7.29-windows-x64.zip` and `Global-Exam-Bot-3.7.29-macOS.dmg`.
+
 ## 3.7.28
 
 ### Français

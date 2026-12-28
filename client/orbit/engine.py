@@ -1522,7 +1522,44 @@ TRANSIENT_ENGINE_MARKERS = (
     "protocol error",
     "cdp endpoint",
     "debugging endpoint",
+    # A navigation, reload or slow page must restart the session, not stop
+    # the batch with a fatal error.
+    "execution context was destroyed",
+    "most likely because of a navigation",
+    "frame was detached",
+    "timeout",
+    "timed out",
+    "net::err",
+    "err_connection",
+    "err_timed_out",
+    "err_aborted",
+    "page crashed",
+    "target crashed",
+    "browser disconnected",
+    "peerconnectionclosed",
+    "cannot find context with specified id",
+    "session closed",
 )
+
+# Automatic recovery before a batch is allowed to stop.
+GUARD_RECOVERY_MAX_ATTEMPTS = 3
+ACTIVITY_OPEN_RETRIES = 5
+BATCH_RECOVERY_MAX_ATTEMPTS = 3
+RECOVERY_WAIT_SECONDS = 3.0
+RECOVERY_WAIT_MAX_SECONDS = 15.0
+
+STOP_REASON_KEYS = {
+    "activity": "engine.stop_reason.activity",
+    "logged_out": "engine.stop_reason.logged_out",
+    "stuck": "engine.stop_reason.stuck",
+    "unknown_popup": "engine.stop_reason.unknown_popup",
+    "answer": "engine.stop_reason.answer",
+    "validation": "engine.stop_reason.validation",
+    "selector": "engine.stop_reason.selector",
+    "placement": "engine.stop_reason.placement",
+    "engine": "engine.stop_reason.engine",
+    "next_activity": "engine.stop_reason.next_activity",
+}
 
 
 class EngineRestartRequested(Exception):
@@ -1675,6 +1712,14 @@ class BotController:
         self.guard = guard.GuardWatch()
         self.guard_alert = None
         self.guard_dismiss_popup = False
+        # A stop asked by a helper during a batch is first retried with a page
+        # recovery. These fields keep the pending stop and its retry budget.
+        self._defer_stop = False
+        self._pending_stop = None
+        self._recovery_key = ""
+        self._recovery_attempts = 0
+        self._guard_recovery_reason = ""
+        self._guard_recovery_attempts = 0
 
     def set_rhythm(self, name):
         """Change the human rhythm; the next pause uses it at once."""
@@ -1940,6 +1985,244 @@ class BotController:
         self.report_live_action(i18n.t("live.screen.action_activity_ready"))
         return True
 
+    @staticmethod
+    def _stop_reason_label(reason):
+        key = STOP_REASON_KEYS.get(str(reason or ""), "engine.stop_reason.selector")
+        return i18n.t(key)
+
+    async def _ensure_activity_page_with_retry(self, attempts=ACTIVITY_OPEN_RETRIES):
+        """Wait for the activity page, close pop-ups and retry before stopping."""
+        attempts = max(1, int(attempts))
+        for attempt in range(1, attempts + 1):
+            if self.shutdown_requested:
+                return False
+            try:
+                if await self._ensure_activity_page():
+                    return True
+            except Exception as exc:
+                first_line = str(exc).strip().splitlines()[0][:160] if str(exc).strip() else exc.__class__.__name__
+                self.log(f"[RECOVERY] Activity page not ready: {first_line}")
+            if attempt >= attempts:
+                break
+            self.log(
+                i18n.t(
+                    "engine.activity_open_retry",
+                    attempt=attempt,
+                    max=attempts,
+                )
+            )
+            self.set_status(
+                i18n.t("engine.recovery_status", attempt=attempt, max=attempts)
+            )
+            self.report_live_action(i18n.t("live.screen.action_waiting_activity"))
+            await self._sleep(
+                min(RECOVERY_WAIT_MAX_SECONDS, RECOVERY_WAIT_SECONDS * attempt)
+            )
+            try:
+                await self.dismiss_cookie_popup()
+                await self.close_popups()
+                await globalexam.dismiss_unknown_popup(
+                    self.page, log=self.log, sleep=self._sleep
+                )
+            except Exception:
+                pass
+            try:
+                if await globalexam.looks_logged_out(self.page):
+                    if self.has_globalexam_credentials():
+                        await self._login_globalexam()
+            except Exception:
+                pass
+        return False
+
+    async def _recover_page_state(self, reason=""):
+        """Wait was already done: close pop-ups, sign in and reload if needed."""
+        page = getattr(self, "page", None)
+        if page is None:
+            return False
+        reason = str(reason or "")
+        try:
+            await self.dismiss_cookie_popup()
+        except Exception:
+            pass
+        try:
+            await self.close_popups()
+        except Exception:
+            pass
+        try:
+            await globalexam.dismiss_unknown_popup(
+                page, log=self.log, sleep=self._sleep
+            )
+        except Exception:
+            pass
+        try:
+            if await globalexam.looks_logged_out(page):
+                if not self.has_globalexam_credentials():
+                    return False
+                if not await self._login_globalexam():
+                    return False
+            url = str(getattr(page, "url", "") or "")
+            reload = getattr(page, "reload", None)
+            reloadable = globalexam.is_activity_page(url) or globalexam.is_result_page(url)
+            if (
+                reason in ("stuck", "selector", "validation", "answer", "placement")
+                and reloadable
+                and callable(reload)
+            ):
+                try:
+                    await reload(wait_until="domcontentloaded", timeout=15000)
+                except Exception:
+                    pass
+                await self._sleep(1.0)
+                await self.dismiss_cookie_popup()
+                await self.close_popups()
+            return True
+        except Exception:
+            return False
+
+    async def _recover_batch(self, reason, *, key="", attempts=BATCH_RECOVERY_MAX_ATTEMPTS):
+        """Wait, close pop-ups and reopen the activity. Budget per failure key."""
+        budget_key = f"{reason}|{key}"
+        if getattr(self, "_recovery_key", "") != budget_key:
+            self._recovery_key = budget_key
+            self._recovery_attempts = 0
+        self._recovery_attempts = int(getattr(self, "_recovery_attempts", 0) or 0) + 1
+        attempt = self._recovery_attempts
+        limit = max(1, int(attempts))
+        if attempt > limit:
+            return False
+        label = self._stop_reason_label(reason)
+        self.log(
+            i18n.t(
+                "engine.recovery_try",
+                reason=label,
+                attempt=attempt,
+                max=limit,
+            )
+        )
+        self.set_status(i18n.t("engine.recovery_status", attempt=attempt, max=limit))
+        self.report_live_action(i18n.t("live.screen.action_recovering"))
+        await self._sleep(
+            min(RECOVERY_WAIT_MAX_SECONDS, RECOVERY_WAIT_SECONDS * attempt)
+        )
+        if self.shutdown_requested:
+            return False
+        await self._recover_page_state(reason)
+        try:
+            opened = await self._ensure_activity_page()
+        except Exception:
+            opened = False
+        if not opened:
+            return False
+        self._recovery_key = ""
+        self._recovery_attempts = 0
+        self._pending_stop = None
+        self.log(i18n.t("engine.recovered", reason=label))
+        return True
+
+    async def _resolve_batch_stop(
+        self, reason="selector", *, key="", slide=None, status_message=None
+    ):
+        """Recover from a deferred failure; stop with a clear log if it stays."""
+        pending = self._pending_stop if isinstance(self._pending_stop, dict) else None
+        actual = str((pending or {}).get("reason") or reason or "selector")
+        self._pending_stop = None
+        recovered = False
+        while self.running and not self.shutdown_requested:
+            if await self._recover_batch(actual, key=key or str(slide or "")):
+                recovered = True
+                break
+            if int(getattr(self, "_recovery_attempts", 0) or 0) > BATCH_RECOVERY_MAX_ATTEMPTS:
+                break
+        if recovered:
+            self._selector_failure = False
+            self._answer_registered = None
+            self._placement_incomplete = False
+            self._fresh_props_url = None
+            return True
+        label = self._stop_reason_label(actual)
+        self.log(
+            i18n.t(
+                "engine.recovery_gave_up",
+                reason=label,
+                max=BATCH_RECOVERY_MAX_ATTEMPTS,
+            )
+        )
+        self.log(i18n.t("engine.batch_stopped", reason=label))
+        self._defer_stop = False
+        if pending:
+            await self._finalize_pending_stop(pending)
+            return False
+        if actual == "placement":
+            message = status_message or i18n.t("engine.placement_incomplete")
+            self.set_status(message)
+            self.report_live_action(message)
+            self.running = False
+            self._emit_event(
+                "engine_paused", {"reason": "placement", "slide": slide}
+            )
+        elif actual == "answer":
+            if getattr(self, "stop_on_missing_answer", True):
+                await self._stop_missing_answer(slide)
+            else:
+                self.log(
+                    "[ANSWER] " + i18n.t("engine.answer_not_registered")
+                )
+        elif actual == "validation":
+            self.log(i18n.t("engine.validation_stuck", slide=slide or 0))
+            self.set_status(
+                i18n.t("engine.validation_stuck_status", slide=slide or 0)
+            )
+            self.running = False
+            self._emit_event("engine_paused", {"reason": "validation"})
+        else:
+            message = i18n.t("engine.batch_stopped_status", reason=label)
+            self.set_status(message)
+            self.running = False
+            self._emit_event("engine_paused", {"reason": "selector"})
+        return False
+
+    async def _finalize_pending_stop(self, pending):
+        """Apply a stop recorded by a failure helper once recovery gave up."""
+        reason = str(pending.get("reason") or "selector")
+        info = {
+            "screenshot": pending.get("screenshot", ""),
+            "report": pending.get("report", ""),
+            "tried": pending.get("tried", []),
+        }
+        self._last_change_report = info
+        if reason == "answer":
+            await self._stop_missing_answer(pending.get("slide"))
+            return
+        if reason == "validation":
+            message = pending.get("message") or i18n.t(
+                "engine.validation_no_response"
+            )
+            self.set_status(message)
+            self.running = False
+            self._selector_failure = True
+            self._emit_progress("page_changed", force=True)
+            payload = {"reason": "validation"}
+            if pending.get("screenshot"):
+                payload["screenshot"] = pending.get("screenshot")
+            if pending.get("report"):
+                payload["report"] = pending.get("report")
+            self._emit_event("engine_paused", payload)
+            return
+        message = pending.get("message") or i18n.t("engine.page_changed")
+        self.set_status(message)
+        self.running = False
+        self._selector_failure = True
+        self._emit_progress("page_changed", force=True)
+        self._emit_event(
+            "engine_paused",
+            {
+                "reason": "selector",
+                "step": str(pending.get("step") or ""),
+                "report": info["report"],
+                "screenshot": info["screenshot"],
+            },
+        )
+
     async def _human_pause(self, seconds):
         """Sleep in small steps so Stop and Restart act at once.
 
@@ -2013,6 +2296,8 @@ class BotController:
         """Forget a previous alert before a new or resumed batch."""
         self.guard = guard.GuardWatch()
         self.guard_alert = None
+        self._guard_recovery_reason = ""
+        self._guard_recovery_attempts = 0
 
     async def _guard_observe(self):
         """Check the three signs and return one alert dict or ``None``."""
@@ -2060,6 +2345,78 @@ class BotController:
         self.log(i18n.t("guard.log." + reason))
         self.set_status(i18n.t("guard.status." + reason))
         self._emit_event("guard_alert", payload)
+
+    async def _recover_from_guard_alert(self, alert):
+        """Try to recover from a watchdog sign before the batch stops.
+
+        Returns "recovered", "retry" or "stop". Only a sign that stays after
+        several recovery tries stops the batch through ``_handle_guard_alert``.
+        """
+        if not isinstance(alert, dict):
+            return "stop"
+        reason = str(alert.get("reason") or guard.STUCK)
+        if reason != getattr(self, "_guard_recovery_reason", ""):
+            self._guard_recovery_reason = reason
+            self._guard_recovery_attempts = 0
+        self._guard_recovery_attempts = (
+            int(getattr(self, "_guard_recovery_attempts", 0) or 0) + 1
+        )
+        attempt = self._guard_recovery_attempts
+        limit = GUARD_RECOVERY_MAX_ATTEMPTS
+        label = self._stop_reason_label(reason)
+        if attempt > limit:
+            self.log(
+                i18n.t("engine.recovery_gave_up", reason=label, max=limit)
+            )
+            self._pending_stop = None
+            self._defer_stop = False
+            self._handle_guard_alert(alert)
+            return "stop"
+        self.log(
+            i18n.t(
+                "engine.recovery_try",
+                reason=label,
+                attempt=attempt,
+                max=limit,
+            )
+        )
+        self.set_status(i18n.t("engine.recovery_status", attempt=attempt, max=limit))
+        self.report_live_action(i18n.t("live.screen.action_recovering"))
+        await self._sleep(
+            min(RECOVERY_WAIT_MAX_SECONDS, RECOVERY_WAIT_SECONDS * attempt)
+        )
+        if self.shutdown_requested or self.page is None:
+            return "retry"
+        recovered = False
+        try:
+            if reason == guard.UNKNOWN_POPUP:
+                await globalexam.dismiss_unknown_popup(
+                    self.page, log=self.log, sleep=self._sleep
+                )
+                still_open = await globalexam.detect_unknown_popup(self.page)
+                recovered = still_open is None
+            elif reason == guard.LOGGED_OUT:
+                await self._recover_page_state(reason)
+                still_out = await globalexam.looks_logged_out(self.page)
+                recovered = not still_out and await self._ensure_activity_page()
+            else:
+                await self._recover_page_state(reason)
+                url = str(getattr(self.page, "url", "") or "")
+                if globalexam.is_activity_page(url) or globalexam.is_result_page(url):
+                    recovered = True
+                else:
+                    recovered = await self._ensure_activity_page()
+        except Exception:
+            recovered = False
+        if recovered:
+            self.guard.reset()
+            self.guard_alert = None
+            self._guard_recovery_reason = ""
+            self._guard_recovery_attempts = 0
+            self._fresh_props_url = None
+            self.log(i18n.t("engine.recovered", reason=label))
+            return "recovered"
+        return "retry"
 
     def _record_engine_error(self, exc, first_line):
         """Write the durable failure record; a broken disk must not mask the stop."""
@@ -2938,6 +3295,9 @@ class BotController:
         message = i18n.t("engine.answer_not_registered")
         self.log("[ANSWER] " + message)
         self.set_status(message)
+        if getattr(self, "_defer_stop", False):
+            self._pending_stop = {"reason": "answer", "slide": q_num}
+            return
         self.running = False
         self._selector_failure = True
         self._emit_event("engine_paused", {"reason": "answer", "slide": q_num})
@@ -3045,6 +3405,16 @@ class BotController:
             message = f"{message} {i18n.t('engine.validation_screenshot', path=screenshot)}"
         self.log(message)
         self.set_status(message)
+        if getattr(self, "_defer_stop", False):
+            self._last_change_report = info
+            self._pending_stop = {
+                "reason": "validation",
+                "message": message,
+                "screenshot": screenshot,
+                "report": info.get("report", ""),
+                "tried": info.get("tried", []),
+            }
+            return
         self.running = False
         self._selector_failure = True
         self._last_change_report = info
@@ -3150,6 +3520,17 @@ class BotController:
         if info.get("report"):
             self.log(f"[RESOLVE] Report: {info['report']}")
         self.set_status(message)
+        if getattr(self, "_defer_stop", False):
+            self._last_change_report = info
+            self._pending_stop = {
+                "reason": "selector",
+                "step": str(step or ""),
+                "message": message,
+                "report": info.get("report", ""),
+                "screenshot": info.get("screenshot", ""),
+                "tried": info.get("tried", []),
+            }
+            return False
         self.running = False
         self._selector_failure = True
         self._last_change_report = info
@@ -4318,9 +4699,8 @@ class BotController:
         ):
             self.log(
                 "   [ANSWER] No correct answer is marked on this question; "
-                "pausing instead of guessing."
+                "waiting and retrying instead of guessing."
             )
-            self.running = False
             return False
         total_options = len(q.get("exam_answers", []))
         ans_objects = (
@@ -4774,6 +5154,8 @@ class BotController:
             last_cookie_check = 0.0
             while not self.shutdown_requested:
                 self._check_restart()
+                self._defer_stop = False
+                self._pending_stop = None
                 if not self.running:
                     if time.monotonic() - last_cookie_check >= 2.0:
                         await self.close_popups()
@@ -4832,7 +5214,12 @@ class BotController:
                 )
                 self._emit_progress("running", force=True)
 
-                if not await self._ensure_activity_page():
+                if not await self._ensure_activity_page_with_retry():
+                    label = self._stop_reason_label("activity")
+                    message = i18n.t("engine.batch_stopped_status", reason=label)
+                    self.log(i18n.t("engine.batch_stopped", reason=label))
+                    self.set_status(message)
+                    self.report_live_action(message)
                     self.running = False
                     self._emit_event("engine_paused", {"reason": "activity"})
                     continue
@@ -4870,6 +5257,8 @@ class BotController:
                 self._emit_progress("running", total_q=total_q, force=True)
                 sabotage_slides = self.build_sabotage_set(total_q)
                 self.reset_guard()
+                self._defer_stop = True
+                self._pending_stop = None
 
                 while self.running and completed_activities < target_total:
                     self._check_restart()
@@ -4886,8 +5275,10 @@ class BotController:
                             pass
                     alert = await self._guard_observe()
                     if alert:
-                        self._handle_guard_alert(alert)
-                        break
+                        outcome = await self._recover_from_guard_alert(alert)
+                        if outcome == "stop":
+                            break
+                        continue
 
                     current_url = self.page.url
                     result_page = await self.on_result_page(current_url)
@@ -5062,6 +5453,11 @@ class BotController:
                                 "next_activity",
                                 ["Continuer", "Lancer", "Activité suivante"],
                             )
+                            if self._pending_stop:
+                                await self._resolve_batch_stop(
+                                    "selector", key="next_activity"
+                                )
+                            self._fresh_props_url = None
                         continue
 
                     live_props = await self.extract_initial_props()
@@ -5088,6 +5484,10 @@ class BotController:
                             "next",
                             allow_links=True,
                         )
+                        if self._pending_stop:
+                            await self._resolve_batch_stop(
+                                "selector", key=f"{part_id}_correction"
+                            )
                         self._fresh_props_url = None
                         continue
 
@@ -5104,6 +5504,10 @@ class BotController:
                         await self._advance_special_slide(
                             part_id, intro_labels, "intro_next"
                         )
+                        if self._pending_stop:
+                            await self._resolve_batch_stop(
+                                "selector", key=f"{part_id}_intro"
+                            )
                         self._fresh_props_url = None
                         continue
 
@@ -5238,39 +5642,46 @@ class BotController:
                                             continue
                                         # Words still sit in the pool: keep the question
                                         # open, never press Terminer or end the activity.
-                                        message = i18n.t("engine.placement_incomplete")
-                                        self.log(message)
-                                        self.set_status(message)
-                                        self.report_live_action(message)
-                                        self.running = False
-                                        self._emit_event(
-                                            "engine_paused",
-                                            {"reason": "placement", "slide": q_num},
-                                        )
+                                        if await self._resolve_batch_stop(
+                                            "placement",
+                                            key=current_slide_key,
+                                            slide=q_num,
+                                        ):
+                                            continue
                                         break
                                     if await self._advance_past_missing_answer(part_id, q_num):
                                         last_solved_part_id = current_slide_key
                                         self._fresh_props_url = None
                                         continue
-                                if getattr(self, "stop_on_missing_answer", True):
-                                    await self._stop_missing_answer(q_num)
-                                else:
+                                if await self._resolve_batch_stop(
+                                    "answer",
+                                    key=current_slide_key,
+                                    slide=q_num,
+                                ):
+                                    continue
+                                if not getattr(self, "stop_on_missing_answer", True):
                                     self.log("[ANSWER] " + i18n.t("engine.answer_not_registered"))
                                 break
                             self._emit_progress("running", total_q=total_q)
                             if not await self.validate_and_advance(part_id, q_num):
-                                self.running = False
-                                if not getattr(self, "_selector_failure", False):
-                                    self.log(i18n.t("engine.validation_stuck", slide=q_num))
-                                    self.set_status(
-                                        i18n.t("engine.validation_stuck_status", slide=q_num)
-                                    )
-                                    self._emit_event(
-                                        "engine_paused", {"reason": "validation"}
-                                    )
+                                pending = (
+                                    self._pending_stop
+                                    if isinstance(self._pending_stop, dict)
+                                    else None
+                                )
+                                reason = str(
+                                    (pending or {}).get("reason") or "validation"
+                                )
+                                if await self._resolve_batch_stop(
+                                    reason, key=current_slide_key, slide=q_num
+                                ):
+                                    continue
+                                break
                             last_solved_part_id = current_slide_key
                             self._placement_retry_key = None
                             self._placement_retry_loops = 0
+                            self._recovery_key = ""
+                            self._recovery_attempts = 0
                             self._fresh_props_url = None
 
             try:
