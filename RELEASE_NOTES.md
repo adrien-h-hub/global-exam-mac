@@ -1,5 +1,31 @@
 # OrbitAutoPilot release notes
 
+## 3.7.31
+
+### Français
+
+Cette version corrige le bot qui répondait à une seule question puis arrêtait le lot. Tout reste gratuit, sans migration de base de données et sans nouvelle fenêtre. Les correctifs de la 3.7.30 (questions d'association, « Passer » pour un type inconnu), de la 3.7.29 (récupération automatique, journal clair) et de la 3.7.28 (toutes les tuiles de mots placées avant « Terminer ») restent en place.
+
+- **Une question ne peut plus arrêter le lot.** Quand une question ne peut pas être répondue ou validée (type inconnu, association incomplète, mots restés dans la réserve, bouton Valider sans effet), le bot clique « Passer » (ou « Suivant ») et passe à la question suivante. Il n'arrête le lot que sur demande, à la fin de l'activité, ou sur un vrai blocage de la page après plusieurs essais.
+- **Diapositive bloquée après validation.** Si la page reste sur une question déjà marquée comme répondue, le bot s'en aperçoit en quelques secondes et la retraite au lieu d'attendre le chien de garde.
+- **Nouvelle question reconnue même si le numéro JSON retarde.** Le bot lit aussi le compteur visible (« 2/12 ») et le texte de la question. Un changement de question compte comme un progrès pour la validation et pour le chien de garde.
+- **Une seule ligne pour diagnostiquer un arrêt.** Quand le lot s'arrête, une ligne `[BATCH STOP]` donne la raison, le numéro de question, l'URL et l'état de la page (boutons visibles, champs de réponse, association, page de résultat).
+- **Cause.** Plusieurs chemins arrêtaient le lot pour une seule question : une réponse non enregistrée, un bouton Valider sans effet ou des contrôles modifiés déclenchaient l'arrêt après trois essais de récupération. De plus, après une validation, le bot refusait de retraiter la même diapositive ; si le numéro de question du JSON retardait ou si la page revenait sur la question précédente, il attendait puis s'arrêtait.
+- **Tests de bout en bout.** Le flux complet est testé sur une activité simulée : question d'association, question à choix unique, type inconnu, puis page de résultat, sans arrêt du lot.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.31-windows-x64.zip` et `Global-Exam-Bot-3.7.31-macOS.dmg`.
+
+### English
+
+This release fixes the bot that answered one question and then stopped the batch. Everything stays free, with no database migration and no new window. The 3.7.30 fixes (matching questions, "Passer" for an unknown type), the 3.7.29 fixes (automatic recovery and clear stop logs) and the 3.7.28 fix (all word tiles placed before "Terminer") remain in place.
+
+- **One question can no longer stop the batch.** When a question cannot be answered or validated (unknown type, incomplete matching, words left in the pool, Valider button with no effect), the bot clicks "Passer" (or "Suivant") and goes to the next question. It stops the batch only on request, at the end of the activity, or on a real page block after several tries.
+- **Slide stuck after validation.** When the page stays on a question already marked as answered, the bot notices within seconds and handles it again instead of waiting for the watchdog.
+- **New question seen even when the JSON number lags.** The bot also reads the visible counter ("2/12") and the question text. A new question counts as progress for validation and for the watchdog.
+- **One line to diagnose a stop.** When the batch stops, one `[BATCH STOP]` line gives the reason, the question number, the URL and the page state (visible controls, answer controls, matching layout, result page).
+- **Cause.** Several paths stopped the batch for a single question: an unregistered answer, a Valider button with no effect or changed controls triggered a stop after three recovery tries. Also, after a validation the bot refused to handle the same slide again; when the question number in the JSON lagged or the page returned to the previous question, it waited and then stopped.
+- **End-to-end tests.** The full flow is tested on a simulated activity: matching question, single choice question, unknown type, then the result page, with no batch stop.
+- **Planned release files.** `Global-Exam-Bot-3.7.31-windows-x64.zip` and `Global-Exam-Bot-3.7.31-macOS.dmg`.
+
 ## 3.7.30
 
 ### Français

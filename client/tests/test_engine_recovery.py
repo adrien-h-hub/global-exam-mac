@@ -859,8 +859,13 @@ def test_validate_and_advance_never_advances_without_a_validation_click():
         return None
 
     async def fake_next(labels, allow_links=False):
-        next_calls.append(labels)
-        return "Suivant"
+        next_calls.append(tuple(labels))
+        # The resolver only returns a control whose text is in the labels.
+        if any(engine.validation.is_skip_label(label) for label in labels):
+            return "Passer"
+        if tuple(labels) == tuple(engine.NEXT_BUTTON_LABELS):
+            return "Suivant"
+        return None
 
     async def would_move(part_id, timeout=6.5, old_question=None):
         return True
@@ -882,13 +887,21 @@ def test_validate_and_advance_never_advances_without_a_validation_click():
     controller.validation_control_status = disabled_status
     controller.selected_answer_count = one_selected_answer
 
-    assert asyncio.run(controller.validate_and_advance(42, 3)) is False
+    # Without any accepted validation the slide is left with Passer only,
+    # never with a plain next control that would skip an unanswered question.
+    assert asyncio.run(controller.validate_and_advance(42, 3)) is True
     assert len(attempts) == engine.VALIDATION_MAX_ATTEMPTS
-    assert next_calls == []
-    assert persisted == []
+    assert any(
+        any(engine.validation.is_skip_label(label) for label in labels)
+        for labels in next_calls
+    )
+    assert not any(
+        tuple(labels) == tuple(engine.NEXT_BUTTON_LABELS) for labels in next_calls
+    )
     assert any("No enabled validation button found" in line for line in logs)
     assert any("present but disabled" in line for line in logs)
     assert any("Selected answer inputs: 1" in line for line in logs)
+    assert any("Advanced with 'Passer'" in line for line in logs)
 
 
 def test_validate_and_advance_advances_a_correction_page_without_valider():

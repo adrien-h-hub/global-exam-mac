@@ -165,7 +165,12 @@ def test_main_loop_logs_batch_stop_when_activity_never_opens(monkeypatch):
     assert controller.running is False
     assert ("engine_paused", {"reason": "activity"}) in events
     reason = i18n.t("engine.stop_reason.activity")
-    assert i18n.t("engine.batch_stopped", reason=reason) in logs
+    stop_lines = [line for line in logs if line.startswith("[BATCH STOP]")]
+    assert len(stop_lines) == 1
+    assert reason in stop_lines[0]
+    assert "Question: 0" in stop_lines[0]
+    assert page.url in stop_lines[0]
+    assert "Page state:" in stop_lines[0]
     assert i18n.t("engine.batch_stopped_status", reason=reason) in statuses
 
 
@@ -350,7 +355,12 @@ def test_missing_answer_stops_with_clear_log_when_recovery_fails(monkeypatch):
     assert controller._pending_stop is None
     assert ("engine_paused", {"reason": "answer", "slide": 3}) in events
     reason = i18n.t("engine.stop_reason.answer")
-    assert i18n.t("engine.batch_stopped", reason=reason) in logs
+    stop_lines = [line for line in logs if line.startswith("[BATCH STOP]")]
+    assert len(stop_lines) == 1
+    assert reason in stop_lines[0]
+    assert "Question: 3" in stop_lines[0]
+    assert controller.page.url in stop_lines[0]
+    assert "Page state:" in stop_lines[0]
     assert i18n.t("engine.recovery_gave_up", reason=reason, max=3) in logs
     assert sleeps == [
         engine.RECOVERY_WAIT_SECONDS,
@@ -404,7 +414,12 @@ def test_page_change_failure_is_retried_then_stops_with_clear_log(monkeypatch):
     assert paused[-1]["report"] == "report.json"
     assert paused[-1]["screenshot"] == "shot.png"
     reason = i18n.t("engine.stop_reason.selector")
-    assert i18n.t("engine.batch_stopped", reason=reason) in logs
+    stop_lines = [line for line in logs if line.startswith("[BATCH STOP]")]
+    assert len(stop_lines) == 1
+    assert reason in stop_lines[0]
+    assert "Question:" in stop_lines[0]
+    assert controller.page.url in stop_lines[0]
+    assert "Page state:" in stop_lines[0]
     assert statuses[-1] == i18n.t("engine.page_changed")
 
 

@@ -5,6 +5,7 @@ report problems) even when the driver is missing.
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import random
@@ -443,11 +444,48 @@ _PAGE_SIGNATURE_SCRIPT = r"""
         if (style.display === 'none' || style.visibility === 'hidden') return false;
         return matches((el.innerText || el.value || el.getAttribute('aria-label') || '').trim());
     });
-    const text = document.body ? document.body.innerText : '';
-    const question = (text.match(/(?:question|slide)\s*(\d+)/i) || [])[1] || '';
+        const text = document.body ? document.body.innerText : '';
+    const counter = text.match(/(?:^|\s)(\d{1,2})\s*\/\s*(\d{1,3})(?:\s|$)/);
+    const question = (counter ? counter[1] : '')
+        || (text.match(/(?:question|slide)\s*(\d+)/i) || [])[1] || '';
     const part = (String(location.href).match(/\/activity\/(\d+)/) || [])[1] || '';
     return { url: location.href, part, question, validation };
-}"""
+}
+"""
+
+# Text of the visible question, without header, footer, buttons or pop-ups.
+# The engine hashes it to tell a new question from the same question even when
+# the pagination JSON lags behind the page.
+_SLIDE_FINGERPRINT_SCRIPT = r"""
+() => {
+    const norm = (value) => String(value || '')
+        .replace(/[\u2019\u2018]/g, "'")
+        .replace(/\u00a0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const visible = (el) => {
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width >= 2 && rect.height >= 2
+            && style.display !== 'none'
+            && style.visibility !== 'hidden'
+            && parseFloat(style.opacity || '1') >= 0.2;
+    };
+    const chrome = 'header, nav, footer, button, [role="button"], [role="navigation"], [role="banner"], [role="contentinfo"], [role="dialog"], .cookie, [class*="cookie"], .modal, [class*="modal"]';
+    const scope = document.querySelector('main')
+        || document.querySelector('#app')
+        || document.body;
+    if (!scope) return '';
+    const text = Array.from(scope.querySelectorAll('h1, h2, h3, h4, h5, p, li, span, div, legend, label, td, th, strong, em, blockquote'))
+        .filter((el) => visible(el) && !el.closest(chrome))
+        .filter((el) => !Array.from(el.children || []).some((child) => norm(child.innerText || child.textContent || '')))
+        .map((el) => norm(el.innerText || el.textContent || ''))
+        .filter((value) => value && value.length <= 160)
+        .join(' ');
+    return text.replace(/\d+/g, '#').slice(0, 400).toLowerCase();
+}
+"""
 
 _VISIBLE_DETAILS_SCRIPT = r"""
 (limit) => Array.from(document.querySelectorAll(
@@ -1731,6 +1769,7 @@ STOP_REASON_KEYS = {
     "placement": "engine.stop_reason.placement",
     "engine": "engine.stop_reason.engine",
     "next_activity": "engine.stop_reason.next_activity",
+    "requested": "engine.stop_reason.requested",
 }
 
 
@@ -1892,6 +1931,11 @@ class BotController:
         self._recovery_attempts = 0
         self._guard_recovery_reason = ""
         self._guard_recovery_attempts = 0
+        # Slide progress tracking inside one batch loop.
+        self._last_solved_slide_key = ""
+        self._solved_key_repeats = 0
+        self._batch_stop_logged = False
+        self._dom_question = ""
 
     def set_rhythm(self, name):
         """Change the human rhythm; the next pause uses it at once."""
@@ -2162,6 +2206,79 @@ class BotController:
         key = STOP_REASON_KEYS.get(str(reason or ""), "engine.stop_reason.selector")
         return i18n.t(key)
 
+    async def _page_state_summary(self):
+        """Short page state and URL for the one-line [BATCH STOP] log."""
+        page = getattr(self, "page", None)
+        url = ""
+        if page is not None:
+            try:
+                url = str(getattr(page, "url", "") or "")
+            except Exception:
+                url = ""
+        url = url or str(getattr(self, "current_url", "") or "")
+        yes = i18n.t("engine.page_state.yes")
+        no = i18n.t("engine.page_state.no")
+        controls = []
+        answers = no
+        matching = no
+        result = no
+        if page is not None:
+            try:
+                controls = await asyncio.wait_for(
+                    self.visible_button_texts(), timeout=2.0
+                )
+            except Exception:
+                controls = []
+            try:
+                if await asyncio.wait_for(self.has_answer_controls(), timeout=2.0):
+                    answers = yes
+            except Exception:
+                answers = "?"
+            try:
+                state = await asyncio.wait_for(self.matching_state(), timeout=2.0)
+                if isinstance(state, dict) and state.get("detected"):
+                    matching = yes
+            except Exception:
+                matching = "?"
+            try:
+                if await asyncio.wait_for(self.on_result_page(), timeout=2.0):
+                    result = yes
+            except Exception:
+                result = "?"
+        control_text = ", ".join(
+            str(item) for item in (controls or [])[:6]
+        ) or i18n.t("engine.page_state.none")
+        state_text = i18n.t(
+            "engine.page_state",
+            controls=control_text,
+            answers=answers,
+            matching=matching,
+            result=result,
+        )
+        return state_text, url
+
+    async def _log_batch_stop(self, reason, *, question=None, extra=""):
+        """Log one [BATCH STOP] line: reason, question, URL and page state."""
+        label = self._stop_reason_label(reason)
+        state_text, url = await self._page_state_summary()
+        if extra:
+            state_text = f"{state_text}; {extra}"
+        if question is None:
+            question = getattr(self, "current_question", 0) or 0
+        total = getattr(self, "current_total_questions", 0) or 0
+        question_text = f"{question}/{total}" if total else str(question or 0)
+        self.log(
+            i18n.t(
+                "engine.batch_stop_detail",
+                reason=label,
+                question=question_text,
+                url=str(url or "-")[:200],
+                state=state_text,
+            )
+        )
+        self._batch_stop_logged = True
+        return label
+
     async def _ensure_activity_page_with_retry(self, attempts=ACTIVITY_OPEN_RETRIES):
         """Wait for the activity page, close pop-ups and retry before stopping."""
         attempts = max(1, int(attempts))
@@ -2247,6 +2364,9 @@ class BotController:
                 await self._sleep(1.0)
                 await self.dismiss_cookie_popup()
                 await self.close_popups()
+            self._last_solved_slide_key = ""
+            self._solved_key_repeats = 0
+            self._fresh_props_url = None
             return True
         except Exception:
             return False
@@ -2288,6 +2408,8 @@ class BotController:
         self._recovery_key = ""
         self._recovery_attempts = 0
         self._pending_stop = None
+        self._last_solved_slide_key = ""
+        self._solved_key_repeats = 0
         self.log(i18n.t("engine.recovered", reason=label))
         return True
 
@@ -2319,7 +2441,7 @@ class BotController:
                 max=BATCH_RECOVERY_MAX_ATTEMPTS,
             )
         )
-        self.log(i18n.t("engine.batch_stopped", reason=label))
+        await self._log_batch_stop(actual, question=slide)
         self._defer_stop = False
         if pending:
             await self._finalize_pending_stop(pending)
@@ -2494,7 +2616,16 @@ class BotController:
                     question = meta.get("current_question_number")
         except Exception:
             pass
-        signature = guard.page_signature(url, part_id, question)
+        extra = ""
+        try:
+            sig_info = await self._page_signature()
+            extra = "{}|{}".format(
+                sig_info.get("dom_question") or "",
+                await self.slide_fingerprint(),
+            )
+        except Exception:
+            extra = ""
+        signature = guard.page_signature(url, part_id, question, extra)
         return self.guard.observe(
             now=time.monotonic(),
             url=url,
@@ -2542,6 +2673,7 @@ class BotController:
             )
             self._pending_stop = None
             self._defer_stop = False
+            await self._log_batch_stop(reason)
             self._handle_guard_alert(alert)
             return "stop"
         self.log(
@@ -2586,6 +2718,8 @@ class BotController:
             self._guard_recovery_reason = ""
             self._guard_recovery_attempts = 0
             self._fresh_props_url = None
+            self._last_solved_slide_key = ""
+            self._solved_key_repeats = 0
             self.log(i18n.t("engine.recovered", reason=label))
             return "recovered"
         return "retry"
@@ -2788,6 +2922,8 @@ class BotController:
         self.current_part_id = None
         self.resume_slide_attempts = 0
         self._score_recorded_question = None
+        self._last_solved_slide_key = ""
+        self._solved_key_repeats = 0
 
     async def check_selectors(self):
         """Probe the live page anchors once per activity and log the result."""
@@ -3154,6 +3290,7 @@ class BotController:
         elapsed = 0.0
         step = 0.3
         baseline_url = self.page.url
+        baseline_sig = await self._page_signature()
         while elapsed < timeout:
             await asyncio.sleep(step)
             elapsed += step
@@ -3178,6 +3315,11 @@ class BotController:
                 if new_question is not None and str(new_question) != str(old_question):
                     await asyncio.sleep(0.8)
                     return True
+            # The visible counter can move before the JSON question number:
+            # that is still a new slide, not a stuck page.
+            if self._signature_moved(baseline_sig, await self._page_signature()):
+                await asyncio.sleep(0.5)
+                return True
         return False
 
     async def visible_button_texts(self, limit=8):
@@ -3354,6 +3496,10 @@ class BotController:
                 live = None
             if isinstance(live, dict):
                 signature.update(live)
+                dom_question = str(live.get("question") or "")
+                if dom_question:
+                    signature["dom_question"] = dom_question
+                    self._dom_question = dom_question
         props = self.current_props or {}
         question = (
             (props.get("activityPagination") or {}).get("meta") or {}
@@ -3361,6 +3507,27 @@ class BotController:
         if question is not None:
             signature["question"] = str(question)
         return signature
+
+    @staticmethod
+    def _signature_moved(before, after):
+        """True when the page moved, by URL, JSON question or visible counter."""
+        if validation.answer_accepted(before, after):
+            return True
+        if isinstance(before, dict) and isinstance(after, dict):
+            return before.get("dom_question") != after.get("dom_question")
+        return False
+
+    async def slide_fingerprint(self):
+        """Short hash of the visible question text, to detect a new slide."""
+        if self.page is None:
+            return ""
+        try:
+            text = await self.page.evaluate(_SLIDE_FINGERPRINT_SCRIPT)
+        except Exception:
+            return ""
+        if not isinstance(text, str) or not text.strip():
+            return ""
+        return hashlib.sha1(text.encode("utf-8", "ignore")).hexdigest()[:12]
 
     async def _wait_for_answer_change(self, before, timeout=validation.ACCEPT_TIMEOUT):
         """True when the page moved within the timeout."""
@@ -3374,7 +3541,7 @@ class BotController:
                 live = None
             if live and "examPart" in live:
                 self.current_props = live
-            if validation.answer_accepted(before, await self._page_signature()):
+            if self._signature_moved(before, await self._page_signature()):
                 return True
         return False
 
@@ -3492,6 +3659,8 @@ class BotController:
 
     async def _skip_unanswered_question(self, part_id, q_num, timeout=5.0):
         """Click Passer (skip) so an unrecognised question never blocks."""
+        if getattr(self, "shutdown_requested", False):
+            return None
         for labels in (list(validation.SKIP_LABELS), list(INCOMPLETE_ANSWER_NEXT_LABELS)):
             clicked = await self.real_click_button_or_link(labels, allow_links=True)
             if clicked and await self._slide_advanced(part_id, q_num, timeout=timeout):
@@ -3508,6 +3677,8 @@ class BotController:
 
     async def _advance_past_missing_answer(self, part_id, q_num):
         """Try Valider, then Suivant or Passer, so a missing answer cannot freeze."""
+        if getattr(self, "shutdown_requested", False):
+            return False
         message = i18n.t("engine.answer_skipped_after_retry")
         self.log("[ANSWER] " + message)
         self.set_status(message)
@@ -3895,15 +4066,6 @@ class BotController:
             if attempt < VALIDATION_MAX_ATTEMPTS:
                 await self._sleep(1.2)
 
-        if getattr(self, "_answer_kind", "") in ("placement", "matching"):
-            # The answer is complete but Valider did not move the slide: leave
-            # the slide with Suivant or Passer instead of freezing the batch.
-            if await self._try_skip_to_next_slide(part_id, q_num, timeout=4.0):
-                self._emit_progress(
-                    "running", total_q=self.current_total_questions, force=True
-                )
-                return True
-
         status = await self.validation_control_status()
         if status:
             text = str(status.get("text") or "Valider")[:40]
@@ -3928,6 +4090,21 @@ class BotController:
         details = await self.visible_controls_details()
         if details:
             self.log("[VALIDATE] Control details: " + " | ".join(details))
+        # Valider did not move the slide after every attempt: leave it so a
+        # single slide can never freeze or end the batch.  After an accepted
+        # validation Suivant or Passer is used; without one only Passer is
+        # used, never a plain next control that would skip an unanswered slide.
+        if validation_clicked or already_validated:
+            if await self._try_skip_to_next_slide(part_id, q_num, timeout=4.0):
+                self._emit_progress(
+                    "running", total_q=self.current_total_questions, force=True
+                )
+                return True
+        elif await self._skip_unanswered_question(part_id, q_num, timeout=4.0):
+            self._emit_progress(
+                "running", total_q=self.current_total_questions, force=True
+            )
+            return True
         control_missing = (
             (not last_clicked and not last_already_validated)
             or bool(last_next_clicked is None and (last_clicked or last_already_validated))
@@ -5230,7 +5407,7 @@ class BotController:
         await self._sleep(0.8)
         after_state = await self.matching_state()
         after_sig = await self._page_signature()
-        if (not after_state.get("detected")) or validation.answer_accepted(
+        if (not after_state.get("detected")) or self._signature_moved(
             before_sig, after_sig
         ):
             self._matching_auto_advanced = True
@@ -5764,6 +5941,8 @@ class BotController:
                     if not engine_error_is_transient(message):
                         self.log(i18n.t("engine.engine_stopped", message=first_line))
                         self.log(f"[FATAL] {exc.__class__.__name__}: {first_line}")
+                        if was_running:
+                            await self._log_batch_stop("engine")
                         self._record_engine_error(exc, first_line)
                         self.set_status(i18n.t("engine.error_stopped"))
                         self._emit_event("engine_stopped", {"message": first_line})
@@ -5783,6 +5962,8 @@ class BotController:
                         )
                         self.log(i18n.t("engine.restart_hint"))
                         self.log(f"[FATAL] {exc.__class__.__name__}: {first_line}")
+                        if was_running:
+                            await self._log_batch_stop("engine")
                         self._record_engine_error(exc, first_line)
                         self.set_status(i18n.t("engine.error_stopped"))
                         self._emit_event("engine_stopped", {"message": first_line})
@@ -5977,9 +6158,8 @@ class BotController:
                 self._emit_progress("running", force=True)
 
                 if not await self._ensure_activity_page_with_retry():
-                    label = self._stop_reason_label("activity")
+                    label = await self._log_batch_stop("activity")
                     message = i18n.t("engine.batch_stopped_status", reason=label)
-                    self.log(i18n.t("engine.batch_stopped", reason=label))
                     self.set_status(message)
                     self.report_live_action(message)
                     self.running = False
@@ -6000,8 +6180,9 @@ class BotController:
                     self.current_props = await self.extract_initial_props()
                     self._fresh_props_url = str(getattr(self.page, "url", "") or "")
 
-                last_solved_part_id = None
                 slide_counter = 0
+                self._last_solved_slide_key = ""
+                self._solved_key_repeats = 0
 
                 meta_total_obj = (
                     (self.current_props.get("activityPagination") or {}).get("meta") or {}
@@ -6021,6 +6202,7 @@ class BotController:
                 self.reset_guard()
                 self._defer_stop = True
                 self._pending_stop = None
+                self._batch_stop_logged = False
 
                 while self.running and completed_activities < target_total:
                     self._check_restart()
@@ -6174,6 +6356,7 @@ class BotController:
                                     "farm": farm_state,
                                 },
                             )
+                            self._batch_stop_logged = True
                             self.running = False
                             break
 
@@ -6186,13 +6369,13 @@ class BotController:
                         if not self.auto_chain and not self.has_farm_target():
                             self.log("[PAUSE] Auto-chain is OFF. Bot paused.")
                             self.set_status(i18n.t("engine.paused_next"))
+                            self._batch_stop_logged = True
                             self.running = False
                             continue
 
                         if await self._ensure_activity_page():
                             self._fresh_props_url = None
                             self.current_props = await self.extract_initial_props()
-                            last_solved_part_id = None
                             slide_counter = 0
                             self._reset_slide_tracking()
                             meta_total_obj = (
@@ -6280,6 +6463,23 @@ class BotController:
 
                         q_num = self.current_props.get("activityPagination", {}).get("meta", {}).get("current_question_number", slide_counter)
                         current_slide_key = f"{part_id}_Q{q_num}"
+                        dom_sig = await self._page_signature()
+                        dom_q = str(dom_sig.get("dom_question") or "")
+                        if dom_q and dom_q != str(q_num):
+                            # The pagination JSON can lag behind the visible
+                            # counter: the page text says it is another question.
+                            current_slide_key = f"{part_id}_Q{q_num}_D{dom_q}"
+                        if current_slide_key == self._last_solved_slide_key:
+                            self._solved_key_repeats += 1
+                            if self._solved_key_repeats > 2:
+                                # The slide was marked done but the page still
+                                # shows it. Try to answer or skip it again
+                                # instead of waiting for the watchdog.
+                                self.log(i18n.t("engine.slide_stuck_retry"))
+                                self._last_solved_slide_key = ""
+                                self._solved_key_repeats = 0
+                        else:
+                            self._solved_key_repeats = 0
 
                         # A saved slide can be far ahead of the reopened activity.
                         # The old three-click cap silently resumed in the wrong
@@ -6312,7 +6512,7 @@ class BotController:
                             )
                             self.resume_question = 0
 
-                        if current_slide_key != last_solved_part_id:
+                        if current_slide_key != self._last_solved_slide_key:
                             slide_counter += 1
 
                             meta_obj = (self.current_props.get("activityPagination") or {}).get("meta") or {}
@@ -6385,64 +6585,69 @@ class BotController:
                             if not all_handled:
                                 self.log(i18n.t("engine.validation_partial"))
                             if not all_handled or await self.answer_is_registered() is False:
-                                if getattr(self, "_answer_kind", "") == "placement":
-                                    if getattr(self, "_placement_incomplete", False):
-                                        if getattr(self, "_placement_retry_key", None) != current_slide_key:
-                                            self._placement_retry_key = current_slide_key
-                                            self._placement_retry_loops = 0
-                                        self._placement_retry_loops = int(
-                                            getattr(self, "_placement_retry_loops", 0) or 0
-                                        ) + 1
-                                        if self._placement_retry_loops <= PLACEMENT_INCOMPLETE_LOOP_RETRIES:
-                                            self.report_live_action(
-                                                i18n.t("live.screen.action_placing_words")
-                                            )
-                                            self.log(
-                                                i18n.t("engine.placement_incomplete_retry")
-                                            )
-                                            await self._sleep(0.8)
-                                            continue
-                                        # Words still sit in the pool: keep the question
-                                        # open, never press Terminer or end the activity.
-                                        if await self._resolve_batch_stop(
-                                            "placement",
-                                            key=current_slide_key,
-                                            slide=q_num,
-                                        ):
-                                            continue
-                                        break
-                                    if await self._advance_past_missing_answer(part_id, q_num):
-                                        last_solved_part_id = current_slide_key
-                                        self._fresh_props_url = None
-                                        continue
                                 kind = getattr(self, "_answer_kind", "")
-                                if kind == "matching" or getattr(
-                                    self, "_unsupported_question", False
+                                if kind == "placement" and getattr(
+                                    self, "_placement_incomplete", False
                                 ):
-                                    message = (
-                                        i18n.t("engine.matching_failed")
-                                        if kind == "matching"
-                                        else i18n.t("engine.unknown_question_skip")
-                                    )
-                                    self.log("[ANSWER] " + message)
-                                    self.report_live_action(
-                                        i18n.t("live.screen.action_skipping")
-                                    )
-                                    skipped = await self._skip_unanswered_question(
+                                    if getattr(self, "_placement_retry_key", None) != current_slide_key:
+                                        self._placement_retry_key = current_slide_key
+                                        self._placement_retry_loops = 0
+                                    self._placement_retry_loops = int(
+                                        getattr(self, "_placement_retry_loops", 0) or 0
+                                    ) + 1
+                                    if self._placement_retry_loops <= PLACEMENT_INCOMPLETE_LOOP_RETRIES:
+                                        self.report_live_action(
+                                            i18n.t("live.screen.action_placing_words")
+                                        )
+                                        self.log(
+                                            i18n.t("engine.placement_incomplete_retry")
+                                        )
+                                        await self._sleep(0.8)
+                                        continue
+                                # A question of any type that cannot be answered
+                                # must never end the batch: click Passer and go on.
+                                # "Terminer" is never pressed here.
+                                if kind == "matching":
+                                    message = i18n.t("engine.matching_failed")
+                                elif getattr(self, "_unsupported_question", False):
+                                    message = i18n.t("engine.unknown_question_skip")
+                                else:
+                                    message = i18n.t("engine.skip_after_failure")
+                                self.log("[ANSWER] " + message)
+                                self.report_live_action(
+                                    i18n.t("live.screen.action_skipping")
+                                )
+                                skipped = await self._skip_unanswered_question(
+                                    part_id, q_num
+                                )
+                                if not skipped:
+                                    skipped = await self._advance_past_missing_answer(
                                         part_id, q_num
                                     )
-                                    if skipped:
-                                        last_solved_part_id = current_slide_key
-                                        self._fresh_props_url = None
-                                        continue
+                                if skipped:
+                                    self._last_solved_slide_key = current_slide_key
+                                    self._solved_key_repeats = 0
+                                    self._fresh_props_url = None
+                                    continue
+                                pending = (
+                                    self._pending_stop
+                                    if isinstance(self._pending_stop, dict)
+                                    else None
+                                )
+                                reason = str(
+                                    (pending or {}).get("reason")
+                                    or (
+                                        "placement"
+                                        if kind == "placement"
+                                        else "answer"
+                                    )
+                                )
                                 if await self._resolve_batch_stop(
-                                    "answer",
+                                    reason,
                                     key=current_slide_key,
                                     slide=q_num,
                                 ):
                                     continue
-                                if not getattr(self, "stop_on_missing_answer", True):
-                                    self.log("[ANSWER] " + i18n.t("engine.answer_not_registered"))
                                 break
                             self._emit_progress("running", total_q=total_q)
                             if not await self.validate_and_advance(part_id, q_num):
@@ -6459,12 +6664,22 @@ class BotController:
                                 ):
                                     continue
                                 break
-                            last_solved_part_id = current_slide_key
+                            self._last_solved_slide_key = current_slide_key
+                            self._solved_key_repeats = 0
                             self._placement_retry_key = None
                             self._placement_retry_loops = 0
                             self._recovery_key = ""
                             self._recovery_attempts = 0
                             self._fresh_props_url = None
+
+                # The batch loop ended: log one line if no stop was logged yet
+                # (for example a pause requested by the user).
+                if (
+                    not self.shutdown_requested
+                    and not self._batch_stop_logged
+                    and completed_activities < target_total
+                ):
+                    await self._log_batch_stop("requested")
 
             try:
                 if self.context:
