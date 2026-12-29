@@ -1,5 +1,29 @@
 # OrbitAutoPilot release notes
 
+## 3.7.32
+
+### Français
+
+Cette version compte chaque question passée comme une mauvaise réponse dans le plan de précision du lot. Tout reste gratuit, sans migration de base de données et sans nouvelle fenêtre. Les correctifs de la 3.7.31 (le lot ne s'arrête plus tout seul), de la 3.7.30 (questions d'association, « Passer » pour un type inconnu), de la 3.7.29 (récupération automatique, journal clair) et de la 3.7.28 (toutes les tuiles de mots placées avant « Terminer ») restent en place.
+
+- **Une question passée compte comme une mauvaise réponse.** Quand le bot clique « Passer » (ou « Suivant ») sur une question qu'il ne peut pas répondre, la question compte comme une mauvaise réponse dans l'activité. Le journal écrit une ligne « Question passée comptée comme mauvaise réponse » avec le total de l'activité.
+- **Le mode erreur volontaire tient compte des questions passées.** La précision visée (75 % à 95 %) fait rater volontairement quelques diapositives. Chaque question passée utilise une place de ce budget : quand les questions passées remplissent déjà le nombre de fautes prévu, le bot ne rate plus aucune autre diapositive exprès. Il répond correctement aux diapositives suivantes.
+- **Cause.** Le plan de précision choisissait ses diapositives ratées uniquement par numéro de position. Les questions passées n'étaient pas comptées, donc le bot pouvait passer une question puis rater en plus une autre diapositive exprès, avec plus de fautes que la cible.
+- **Règle.** Pour chaque activité, le bot calcule le nombre de fautes permis : total des diapositives × (1 − précision visée / 100), arrondi. Les questions passées et les erreurs volontaires partagent ce nombre. Le bot ne rate une diapositive prévue que si le total des fautes déjà faites est sous ce nombre.
+- **Tests.** De bout en bout sur une activité simulée : une question inconnue est passée, elle compte comme une faute, puis le plan n'ajoute plus d'erreur volontaire quand le budget est utilisé.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.32-windows-x64.zip` et `Global-Exam-Bot-3.7.32-macOS.dmg`.
+
+### English
+
+This release counts each skipped question as a wrong answer in the batch accuracy plan. Everything stays free, with no database migration and no new window. The 3.7.31 fixes (the batch no longer stops by itself), the 3.7.30 fixes (matching questions, "Passer" for an unknown type), the 3.7.29 fixes (automatic recovery and clear stop logs) and the 3.7.28 fix (all word tiles placed before "Terminer") remain in place.
+
+- **A skipped question counts as a wrong answer.** When the bot clicks "Passer" (or "Suivant") on a question it cannot answer, the question counts as a wrong answer in the activity. The log writes one line, "Skipped question counted as a wrong answer", with the activity total.
+- **The intentional error mode accounts for skipped questions.** Target accuracy (75% to 95%) makes the bot miss a few slides on purpose. Each skipped question uses one slot of that budget: when skipped questions already fill the planned number of wrong answers, the bot stops missing other slides on purpose. It answers the next slides correctly.
+- **Cause.** The accuracy plan picked its wrong slides by position number only. Skipped questions were not counted, so the bot could skip a question and also miss another slide on purpose, with more wrong answers than the target.
+- **Rule.** For each activity, the bot computes the allowed number of wrong answers: total slides × (1 − target accuracy / 100), rounded. Skipped questions and intentional errors share that number. The bot misses a planned slide only while the number of wrong answers already made is below that number.
+- **Tests.** End to end on a simulated activity: an unknown question is skipped, it counts as a wrong answer, and the plan adds no more intentional errors when the budget is used.
+- **Planned release files.** `Global-Exam-Bot-3.7.32-windows-x64.zip` and `Global-Exam-Bot-3.7.32-macOS.dmg`.
+
 ## 3.7.31
 
 ### Français

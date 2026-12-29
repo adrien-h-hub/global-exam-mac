@@ -1936,6 +1936,10 @@ class BotController:
         self._solved_key_repeats = 0
         self._batch_stop_logged = False
         self._dom_question = ""
+        # Wrong answers in the current activity.  A skipped question counts
+        # as a wrong answer, like an intentional miss from the accuracy plan,
+        # so the plan never adds deliberate errors on top of skipped questions.
+        self._activity_wrong_answers = 0
 
     def set_rhythm(self, name):
         """Change the human rhythm; the next pause uses it at once."""
@@ -2924,6 +2928,7 @@ class BotController:
         self._score_recorded_question = None
         self._last_solved_slide_key = ""
         self._solved_key_repeats = 0
+        self._activity_wrong_answers = 0
 
     async def check_selectors(self):
         """Probe the live page anchors once per activity and log the result."""
@@ -3934,6 +3939,7 @@ class BotController:
         if not already_validated_page and await self.answer_is_registered() is False:
             if getattr(self, "_answer_kind", "") == "placement":
                 if await self._advance_past_missing_answer(part_id, q_num):
+                    self.note_wrong_answer(skipped=True)
                     return True
             if getattr(self, "stop_on_missing_answer", True):
                 await self._stop_missing_answer(q_num)
@@ -4101,6 +4107,7 @@ class BotController:
                 )
                 return True
         elif await self._skip_unanswered_question(part_id, q_num, timeout=4.0):
+            self.note_wrong_answer(skipped=True)
             self._emit_progress(
                 "running", total_q=self.current_total_questions, force=True
             )
@@ -5747,6 +5754,31 @@ class BotController:
         )
         return sabotage_slides
 
+    def note_wrong_answer(self, *, skipped=False):
+        """Count one wrong answer in the current activity.
+
+        A skipped question counts as a wrong answer, the same as an
+        intentional miss from the accuracy plan.  The plan reads this count,
+        so it never adds deliberate errors on top of skipped questions.
+        """
+        self._activity_wrong_answers = (
+            int(getattr(self, "_activity_wrong_answers", 0) or 0) + 1
+        )
+        if skipped:
+            self.log(
+                "[ANSWER] "
+                + i18n.t(
+                    "engine.skip_counted_wrong",
+                    wrong=self._activity_wrong_answers,
+                )
+            )
+        return self._activity_wrong_answers
+
+    def accuracy_plan_allows_wrong(self, planned_wrong):
+        """True while the activity still allows an intentional wrong answer."""
+        wrong = int(getattr(self, "_activity_wrong_answers", 0) or 0)
+        return wrong < int(planned_wrong or 0)
+
     def _prepare_profile(self):
         active_profile_dir = self.profile_dir or profile_directory()
         try:
@@ -6183,6 +6215,7 @@ class BotController:
                 slide_counter = 0
                 self._last_solved_slide_key = ""
                 self._solved_key_repeats = 0
+                self._activity_wrong_answers = 0
 
                 meta_total_obj = (
                     (self.current_props.get("activityPagination") or {}).get("meta") or {}
@@ -6574,7 +6607,24 @@ class BotController:
                                         self.running = False
                                         break
 
-                            should_sabotage = (q_num in sabotage_slides) or (slide_counter in sabotage_slides)
+                            planned_wrong_slide = (
+                                (q_num in sabotage_slides)
+                                or (slide_counter in sabotage_slides)
+                            )
+                            # Skipped questions count as wrong answers, so the
+                            # accuracy plan does not add deliberate errors on
+                            # top of them.
+                            should_sabotage = (
+                                planned_wrong_slide
+                                and self.accuracy_plan_allows_wrong(
+                                    len(sabotage_slides)
+                                )
+                            )
+                            if planned_wrong_slide and not should_sabotage:
+                                self.log(
+                                    "[ANSWER] "
+                                    + i18n.t("engine.sabotage_cancelled_quota")
+                                )
                             all_handled = True
                             for q_idx, q in enumerate(questions):
                                 sab_this = should_sabotage and (q_idx == 0)
@@ -6625,6 +6675,7 @@ class BotController:
                                         part_id, q_num
                                     )
                                 if skipped:
+                                    self.note_wrong_answer(skipped=True)
                                     self._last_solved_slide_key = current_slide_key
                                     self._solved_key_repeats = 0
                                     self._fresh_props_url = None
@@ -6664,6 +6715,10 @@ class BotController:
                                 ):
                                     continue
                                 break
+                            if should_sabotage:
+                                # This slide was answered with a deliberate
+                                # error: count it as a wrong answer too.
+                                self.note_wrong_answer()
                             self._last_solved_slide_key = current_slide_key
                             self._solved_key_repeats = 0
                             self._placement_retry_key = None
