@@ -1901,6 +1901,10 @@ class BotController:
         self._activity_started_at = None
         self._farm_time_skipped_url = ""
         self._farm_force_next_activity = False
+        # Activities already counted in the current batch: the parcours must
+        # never reopen them (on a result page or after a Farm time limit).
+        self._batch_skip_ids = set()
+        self._batch_skip_titles = set()
         # Human rhythm: fast keeps the old pacing, normal and prudent pause.
         self.rhythm_name = pacing.DEFAULT_RHYTHM
         self.rhythm = pacing.Rhythm(self.rhythm_name)
@@ -2195,16 +2199,60 @@ class BotController:
         match = re.search(r"/activity/([^/?#]+)", str(url or ""))
         return match.group(1) if match else None
 
+    def _reset_batch_activity_skips(self):
+        """Forget the activities already counted in the current batch."""
+        self._batch_skip_ids = set()
+        self._batch_skip_titles = set()
+
+    def _seed_batch_activity_skips(self, saved):
+        """Restore the counted activities so a resume never redoes them."""
+        saved = saved if isinstance(saved, dict) else {}
+        self._batch_skip_ids = {
+            str(item)
+            for item in (saved.get("visited") or [])
+            if str(item or "").strip()
+        }
+        self._batch_skip_titles = set()
+        key = self._activity_key_from_url(saved.get("last_result") or "")
+        if key:
+            self._batch_skip_ids.add(key)
+
+    def _remember_activity_skip(self, url=None, title=None):
+        """Never reopen this activity in the same batch."""
+        target_url = url if url is not None else getattr(self.page, "url", "")
+        key = self._activity_key_from_url(target_url)
+        if key:
+            self._batch_skip_ids.add(key)
+        name = str(title if title is not None else self._activity_name()).strip()
+        if name:
+            self._batch_skip_titles.add(name)
+
+    def _batch_skip_args(self):
+        return sorted(self._batch_skip_ids), sorted(self._batch_skip_titles)
+
     async def _ensure_activity_page(self):
         """Make sure the page is on an activity, opening one from home if needed."""
         url = str(getattr(self.page, "url", "") or "")
-        skip_ids = None
+        force_next = bool(getattr(self, "_farm_force_next_activity", False))
+        on_result = False
         if globalexam.is_activity_page(url):
-            if not getattr(self, "_farm_force_next_activity", False):
+            on_result = await self.on_result_page(url)
+            if not on_result and not force_next:
                 return True
+        else:
+            on_result = globalexam.is_result_page(url)
+        if on_result:
+            # A finished activity is never reopened in the same batch.  Leave
+            # the result page through the parcours so the site records the
+            # activity, instead of returning "on an activity" and staying stuck.
+            self._remember_activity_skip(url)
+            self._farm_force_next_activity = False
+            await self.dismiss_result_popups()
+            await self.close_popups()
+        elif force_next and globalexam.is_activity_page(url):
             # The Farm time limit for this activity is reached: leave it and
             # open another one from the parcours, skipping the current id.
-            skip_ids = [self._activity_key_from_url(url)] if self._activity_key_from_url(url) else None
+            self._remember_activity_skip(url)
             self._farm_force_next_activity = False
             try:
                 await self.page.goto(
@@ -2216,6 +2264,8 @@ class BotController:
                 pass
             await self._sleep(0.7)
             await self.close_popups()
+        else:
+            self._farm_force_next_activity = False
         if not globalexam.is_logged_in(self.page):
             if not self.has_globalexam_credentials():
                 self.log(i18n.t("globalexam.log.no_account"))
@@ -2227,9 +2277,15 @@ class BotController:
         self.report_live_action(i18n.t("live.screen.action_activities"))
         self.set_status(i18n.t("globalexam.status.opening_activities"))
         self.log("[GLOBALEXAM] Looking for an available activity...")
+        skip_ids, skip_titles = self._batch_skip_args()
+        skip_kwargs = {}
         if skip_ids:
+            skip_kwargs["skip_ids"] = skip_ids
+        if skip_titles:
+            skip_kwargs["skip_titles"] = skip_titles
+        if skip_kwargs:
             opened = await globalexam.open_activity(
-                self.page, log=self.log, sleep=self._sleep, skip_ids=skip_ids
+                self.page, log=self.log, sleep=self._sleep, **skip_kwargs
             )
         else:
             opened = await globalexam.open_activity(
@@ -2940,6 +2996,7 @@ class BotController:
             question=max(self.current_question, self.resume_question),
             part_id=self.current_part_id,
             batch_id=self.batch_id,
+            visited=sorted(self._batch_skip_ids),
         )
 
     def should_fast_forward(self, q_num):
@@ -6185,6 +6242,7 @@ class BotController:
                 if saved and saved["target"] == target_total:
                     completed_activities = saved["completed"]
                     self.last_result_url = saved["last_result"] or None
+                    self._seed_batch_activity_skips(saved)
                     if not self.resume_url:
                         self.resume_url = saved["url"] or None
                     self.resume_question = saved.get("question") or 0
@@ -6204,6 +6262,7 @@ class BotController:
                     self.current_question = 0
                     self.current_part_id = None
                     self.batch_id = uuid.uuid4().hex
+                    self._reset_batch_activity_skips()
                     orbit_state.save_batch(
                         self.batch_state_path, target_total, 0, batch_id=self.batch_id
                     )
@@ -6328,41 +6387,49 @@ class BotController:
                         )
                     if not result_page:
                         self.last_result_url = None
-                    if (result_page and current_url != self.last_result_url) or farm_time_up:
+                    new_result = bool(
+                        result_page and current_url != self.last_result_url
+                    )
+                    if result_page or farm_time_up:
                         # Count each result page once; the loop can observe the
                         # same page more than once while it waits/scrolls, even
                         # after a pause or a relaunch.  An activity that used
                         # its Farm time limit also counts as one activity and
-                        # the bot opens the next one.
+                        # the bot opens the next one.  A result page already
+                        # counted must still leave for the next activity.
                         if result_page:
                             self.last_result_url = current_url
                         else:
                             self._farm_time_skipped_url = current_url
                             self._farm_force_next_activity = True
-                            self.log(
-                                i18n.t(
-                                    "farm.log.activity_time",
-                                    minutes=max(
-                                        1,
-                                        int(
-                                            round(
-                                                self.farm_time_target_seconds / 60.0
-                                            )
+                        self._remember_activity_skip(current_url)
+                        if new_result or farm_time_up:
+                            if not result_page:
+                                self.log(
+                                    i18n.t(
+                                        "farm.log.activity_time",
+                                        minutes=max(
+                                            1,
+                                            int(
+                                                round(
+                                                    self.farm_time_target_seconds / 60.0
+                                                )
+                                            ),
                                         ),
-                                    ),
+                                    )
                                 )
-                            )
-                        completed_activities += 1
-                        self.completed_activities = completed_activities
-                        if completed_activities < target_total:
-                            orbit_state.save_batch(
-                                self.batch_state_path,
-                                target_total,
-                                completed_activities,
-                                url="" if farm_time_up else (self.resume_url or ""),
-                                last_result="" if farm_time_up else current_url,
-                                batch_id=self.batch_id,
-                            )
+                            completed_activities += 1
+                            self.completed_activities = completed_activities
+                            if completed_activities < target_total:
+                                orbit_state.save_batch(
+                                    self.batch_state_path,
+                                    target_total,
+                                    completed_activities,
+                                    url="" if farm_time_up else (self.resume_url or ""),
+                                    last_result="" if farm_time_up else current_url,
+                                    batch_id=self.batch_id,
+                                    visited=sorted(self._batch_skip_ids),
+                                )
                         # The saved slide belongs to the activity that just ended;
                         # carrying it into the next one made the engine skip slides.
                         self._reset_slide_tracking()
@@ -6376,7 +6443,7 @@ class BotController:
                             ),
                         )
                         self._emit_progress("running", force=True)
-                        if result_page:
+                        if new_result:
                             self.log(f"\n[COMPLETED] Activity {completed_activities}/{target_total} finished!")
 
                         decision = self._farm_batch_decision(
@@ -6463,6 +6530,7 @@ class BotController:
                             self._batch_stop_logged = True
                             self._activity_started_at = None
                             self._farm_force_next_activity = False
+                            self._reset_batch_activity_skips()
                             self.running = False
                             break
 

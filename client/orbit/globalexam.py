@@ -1601,8 +1601,14 @@ async def _list_dom_rows(page):
     return rows if isinstance(rows, list) else []
 
 
-def pick_dom_activity(rows):
+def pick_dom_activity(rows, skip_ids=None, skip_titles=None):
     """Fallback picker when the page JSON is missing: first selectable row."""
+    skip_ids = {str(item) for item in (skip_ids or ()) if item is not None}
+    skip_titles = {
+        str(item).strip().lower()
+        for item in (skip_titles or ())
+        if str(item or "").strip()
+    }
     for row in rows or []:
         if not isinstance(row, dict):
             continue
@@ -1615,6 +1621,12 @@ def pick_dom_activity(rows):
             continue
         title = str(row.get("title") or "").strip()
         row_id = str(row.get("row_id") or "").strip()
+        if title and title.lower() in skip_titles:
+            continue
+        if row_id and any(
+            row_id == item or row_id.endswith(f"-{item}") for item in skip_ids
+        ):
+            continue
         if title or row_id:
             return {"title": title, "row_id": row_id, "module_index": 0, "module_title": ""}
     return None
@@ -1749,7 +1761,7 @@ async def open_activity(
     """
     if page is None:
         return False
-    if is_activity_page(getattr(page, "url", "")):
+    if is_activity_page(getattr(page, "url", "")) and not await page_shows_result(page):
         return True
     if is_login_url(getattr(page, "url", "")):
         if log:
@@ -1789,7 +1801,9 @@ async def open_activity(
     dom_rows = []
     while target is None:
         dom_rows = await _list_dom_rows(page)
-        target = pick_dom_activity(dom_rows)
+        target = pick_dom_activity(
+            dom_rows, skip_ids=skip_ids, skip_titles=skip_titles
+        )
         if target is not None:
             if log:
                 log("[GLOBALEXAM] Page JSON was missing; picked a non-done row from the page.")
@@ -1871,7 +1885,9 @@ async def open_activity(
                 await _sleep(sleep, 0.5)
                 continue
         dom_rows = await _list_dom_rows(page)
-        dom_target = pick_dom_activity(dom_rows)
+        dom_target = pick_dom_activity(
+            dom_rows, skip_ids=skip_ids, skip_titles=skip_titles
+        )
         if dom_target and (
             not target.get("title")
             or str(dom_target.get("title") or "").strip().lower()

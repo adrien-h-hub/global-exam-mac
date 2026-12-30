@@ -278,6 +278,23 @@ def _safe_part_id(value):
     return None
 
 
+def _safe_visited(value):
+    """Short activity keys already counted in the batch, without duplicates."""
+    items = []
+    for raw in value if isinstance(value, (list, tuple, set)) else ():
+        text = str(raw or "").strip()
+        if not text or len(text) > 64:
+            continue
+        if not re.match(r"^[A-Za-z0-9_-]+$", text):
+            continue
+        if text in items:
+            continue
+        items.append(text)
+        if len(items) >= 200:
+            break
+    return items
+
+
 def load_batch(path):
     """Return a resumable batch, including its last page and slide."""
     try:
@@ -306,11 +323,22 @@ def load_batch(path):
     batch_id = str(raw.get("batch_id") or "").strip()
     if batch_id:
         result["batch_id"] = batch_id[:64]
+    visited = _safe_visited(raw.get("visited"))
+    if visited:
+        result["visited"] = visited
     return result
 
 
 def save_batch(
-    path, target, completed, url="", last_result="", question=0, part_id=None, batch_id=""
+    path,
+    target,
+    completed,
+    url="",
+    last_result="",
+    question=0,
+    part_id=None,
+    batch_id="",
+    visited=None,
 ):
     """Remember activity progress and the exact slide needed to continue it."""
     try:
@@ -333,6 +361,9 @@ def save_batch(
     batch_id = str(batch_id or "").strip()
     if batch_id:
         payload["batch_id"] = batch_id[:64]
+    visited_items = _safe_visited(visited)
+    if visited_items:
+        payload["visited"] = visited_items
     return _atomic_write(path, payload)
 
 

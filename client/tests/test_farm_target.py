@@ -353,7 +353,7 @@ def test_farm_source_is_wired_and_planner_untouched():
     assert app.cadran_widgets.CadranButton is not None
     assert "farm" in cadran.TAB_IDS
     assert cadran.TAB_IDS.index("planner") == 1
-    assert config.CURRENT_VERSION == "3.7.34"
+    assert config.CURRENT_VERSION == "3.7.35"
 
 
 def test_farm_time_limit_opens_the_next_activity(monkeypatch):
@@ -480,8 +480,9 @@ def test_farm_time_limit_opens_the_next_activity(monkeypatch):
     asyncio.run(controller._run_engine())
 
     # Three activities, each one left when its 30-minute limit is reached.
+    # Already counted activities stay skipped for the whole batch.
     assert visited == [101, 102, 103]
-    assert opened_skips == [(), ("101",), ("102",)]
+    assert opened_skips == [(), ("101",), ("101", "102")]
     assert globalexam.LEVELS_URL in page.gotos
     complete = [payload for name, payload in events if name == "batch_complete"]
     assert complete and complete[-1]["completed"] == 3

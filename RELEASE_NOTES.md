@@ -1,5 +1,27 @@
 # OrbitAutoPilot release notes
 
+## 3.7.35
+
+### Français
+
+Cette version corrige le blocage sur la page de résultat et la même activité relancée en boucle. Tout reste gratuit, sans migration de base de données et sans nouvelle fenêtre. Les correctifs de la 3.7.34 (temps du Farm par activité, temps total affiché), 3.7.33 (mise à jour Mac comme Windows), 3.7.32, 3.7.31, 3.7.30, 3.7.29 et 3.7.28 restent en place. Les lots normaux, le planificateur et le Farm fonctionnent de la même façon sous Windows et macOS.
+
+- **Page de résultat débloquée.** Après « Bravo pour ce résultat ! », le bot quitte toujours la page : il clique sur « Passer à la suite », puis sur « Retour au parcours », et ouvre l'activité suivante. Une page de résultat reconnue par son texte, même si l'adresse ressemble encore à une activité, n'est plus traitée comme une activité. Le bot ne reste plus bloqué sur cette page et ne relance plus la même activité.
+- **Même activité relancée.** Le bot retient les activités déjà comptées dans le lot (y compris après un arrêt ou un redémarrage) et ne les rouvre plus depuis le parcours. Une activité terminée mais encore marquée « En cours » sur le site est donc ignorée au profit de la suivante. Cela vaut aussi quand la limite de temps du Farm est atteinte.
+- **État enregistré.** Le fichier de lot garde la liste des activités comptées. Les anciens fichiers sans cette liste restent lisibles.
+- **Tests.** Texte de résultat sur une adresse d'activité, parcours qui renvoie la même activité, reprise avec une page de résultat déjà comptée, et état de lot.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.35-windows-x64.zip` et `Global-Exam-Bot-3.7.35-macOS.dmg`.
+
+### English
+
+This release fixes the stop on the result page and the same activity reopened in a loop. Everything stays free, with no database migration and no new window. The 3.7.34 fixes (Farm time per activity and total time shown), 3.7.33 fix (Mac update like Windows), 3.7.32, 3.7.31, 3.7.30, 3.7.29 and 3.7.28 remain in place. Normal batches, the planner and Farm work the same way on Windows and macOS.
+
+- **Result page unblocked.** After "Bravo pour ce résultat !", the bot always leaves the page: it clicks "Passer à la suite", then "Retour au parcours", and opens the next activity. A result page recognized by its text, even when the address still looks like an activity, is no longer treated as an activity. The bot no longer stays stuck on this page and no longer restarts the same activity.
+- **Same activity reopened.** The bot remembers the activities already counted in the batch (including after a stop or a restart) and never reopens them from the parcours. A finished activity that the site still shows as in progress is skipped for the next one. This also applies when the Farm time limit is reached.
+- **Saved state.** The batch file keeps the list of counted activities. Older files without this list still load.
+- **Tests.** Result text at an activity address, a parcours that returns the same activity, a resume with a result page already counted, and the batch state.
+- **Planned release files.** `Global-Exam-Bot-3.7.35-windows-x64.zip` and `Global-Exam-Bot-3.7.35-macOS.dmg`.
+
 ## 3.7.34
 
 ### Français
