@@ -11072,18 +11072,9 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             )
             self._begin_update_install(manifest)
             return
-        self._save_update_settings(
-            orbit_state.snooze_update_settings(self.settings, version)
-        )
+        self._update_prompt_dismissed = version
         self._hide_update_progress()
-        until = int(self.settings.get("update_snooze_until") or 0)
-        self.append_log(
-            self._tr(
-                "update.log_snoozed",
-                version=version,
-                until=time.strftime("%Y-%m-%d %H:%M", time.localtime(until)),
-            )
-        )
+        self.append_log(self._tr("update.log_later", version=version))
 
     def start_update_from_screen(self):
         """The update screen's main action: start the found update now."""
@@ -11582,7 +11573,7 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             pass
 
     def _save_update_settings(self, settings):
-        """Persist the snooze/accept choice immediately so a restart remembers it."""
+        """Persist the accepted update version so a failed swap is remembered."""
         self.settings = orbit_state.normalise_settings(settings)
         try:
             values = self._current_settings()
@@ -11787,17 +11778,10 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             manifest["version"], CURRENT_VERSION, self.settings
         )
         self._set_update_button_available(manifest["version"])
-        if decision != "offer":
+        if decision != "offer" or (
+            getattr(self, "_update_prompt_dismissed", "") == manifest["version"]
+        ):
             self._hide_update_progress()
-            if decision == "snoozed":
-                until = int(self.settings.get("update_snooze_until") or 0)
-                self.append_log(
-                    self._tr(
-                        "update.log_snoozed",
-                        version=manifest["version"],
-                        until=time.strftime("%Y-%m-%d %H:%M", time.localtime(until)),
-                    )
-                )
             return
         self._hide_update_progress()
         choice = self._update_prompt_choice(manifest["version"], notes)
@@ -11807,18 +11791,11 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
             )
             self._begin_update_install(manifest)
             return
-        self._save_update_settings(
-            orbit_state.snooze_update_settings(self.settings, manifest["version"])
-        )
+        # "Later" closes the popup for this launch only. Nothing is written to
+        # the settings, so the next launch offers the update again.
+        self._update_prompt_dismissed = manifest["version"]
         self._hide_update_progress()
-        until = int(self.settings.get("update_snooze_until") or 0)
-        self.append_log(
-            self._tr(
-                "update.log_snoozed",
-                version=manifest["version"],
-                until=time.strftime("%Y-%m-%d %H:%M", time.localtime(until)),
-            )
-        )
+        self.append_log(self._tr("update.log_later", version=manifest["version"]))
 
     def _begin_update_install(self, manifest):
         """Start the verified download for an accepted update."""

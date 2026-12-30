@@ -1,5 +1,25 @@
 # OrbitAutoPilot release notes
 
+## 3.7.37
+
+### Français
+
+Cette version fait revenir la fenêtre de mise à jour à chaque lancement tant que la nouvelle version n'est pas installée. Tout reste gratuit, sans migration de base de données et sans nouvelle fenêtre. Les correctifs de la 3.7.36, 3.7.35, 3.7.34, 3.7.33, 3.7.32, 3.7.31, 3.7.30, 3.7.29 et 3.7.28 restent en place.
+
+- **Fenêtre à chaque lancement.** Si une version plus récente est publiée, la fenêtre **Mettre à jour maintenant / Plus tard** s'ouvre à chaque démarrage de l'application, sous Windows comme sous macOS. **Plus tard** ferme la fenêtre pour ce lancement seulement ; elle revient au lancement suivant. Une ancienne mémoire de 24 heures enregistrée par une version précédente ne cache plus la fenêtre.
+- **Rien ne s'installe seul.** La mise à jour ne démarre que quand vous cliquez sur **Mettre à jour maintenant**. Une fois la nouvelle version installée, la version publiée et la version utilisée sont égales et la fenêtre ne s'ouvre plus.
+- **Démarrage non bloqué.** La vérification de la version se fait en arrière-plan, quelques secondes après l'ouverture. Si la connexion est lente ou coupée, l'application démarre normalement et la fenêtre n'apparaît que si la vérification trouve une version plus récente.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.37-windows-x64.zip` et `Global-Exam-Bot-3.7.37-macOS.dmg`.
+
+### English
+
+This release shows the update popup again at every launch until the new version is installed. Everything stays free, with no database migration and no new window. The 3.7.36, 3.7.35, 3.7.34, 3.7.33, 3.7.32, 3.7.31, 3.7.30, 3.7.29 and 3.7.28 fixes remain in place.
+
+- **Popup at every launch.** When a newer version is published, the **Update now / Later** popup opens at each app launch, on Windows and on macOS. **Later** closes the popup for this launch only; it comes back at the next launch. An old 24-hour memory saved by a previous version no longer hides the popup.
+- **Nothing installs by itself.** The update starts only when you click **Update now**. Once the new version is installed, the published version and the running version are equal and the popup no longer opens.
+- **Start is not blocked.** The version check runs in the background, a few seconds after the window opens. If the connection is slow or offline, the app starts normally and the popup appears only when the check finds a newer version.
+- **Planned release files.** `Global-Exam-Bot-3.7.37-windows-x64.zip` and `Global-Exam-Bot-3.7.37-macOS.dmg`.
+
 ## 3.7.36
 
 ### Français

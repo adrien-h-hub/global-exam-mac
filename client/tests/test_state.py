@@ -263,23 +263,25 @@ def test_update_popup_is_offered_for_a_newer_version():
     assert state.update_prompt_decision("3.5.8", "3.5.9", values, now=1000) == "none"
 
 
-def test_update_popup_later_snoozes_the_version_for_24_hours():
-    values = state.snooze_update_settings(state.normalise_settings(None), "3.6.0", now=1000)
-    assert values["update_snooze_version"] == "3.6.0"
-    assert values["update_snooze_until"] == 1000 + 24 * 3600
-    assert state.update_prompt_decision("3.6.0", "3.5.9", values, now=1000 + 23 * 3600) == "snoozed"
-    assert state.update_prompt_decision("3.6.0", "3.5.9", values, now=1000 + 24 * 3600) == "offer"
-
-
-def test_new_version_hides_an_old_snooze_and_accepted_version_stays_hidden():
+def test_update_popup_is_offered_at_every_launch_until_installed():
+    # An old 24-hour snooze or an accepted version in the settings file must
+    # not hide the popup: it shows at each launch while the update is missing.
     snoozed = state.snooze_update_settings(state.normalise_settings(None), "3.6.0", now=1000)
-    assert state.update_prompt_decision("3.7.0", "3.5.9", snoozed, now=1000) == "offer"
+    assert snoozed["update_snooze_version"] == "3.6.0"
+    assert snoozed["update_snooze_until"] == 1000 + 24 * 3600
+    assert state.update_prompt_decision("3.6.0", "3.5.9", snoozed, now=1000) == "offer"
+    assert state.update_prompt_decision("3.6.0", "3.5.9", snoozed, now=1000 + 60) == "offer"
     accepted = state.accept_update_settings(snoozed, "3.6.0")
     assert accepted["update_installed_version"] == "3.6.0"
     assert accepted["update_snooze_version"] == ""
     assert accepted["update_snooze_until"] == 0
-    assert state.update_prompt_decision("3.6.0", "3.5.9", accepted, now=1000) == "none"
-    assert state.update_prompt_decision("3.7.0", "3.5.9", accepted, now=1000) == "offer"
+    # Still on the old build (for example a failed swap): offer again.
+    assert state.update_prompt_decision("3.6.0", "3.5.9", accepted, now=1000) == "offer"
+    # The update is installed: running version equals the published one.
+    assert state.update_prompt_decision("3.6.0", "3.6.0", accepted, now=1000) == "none"
+    assert state.update_prompt_decision("3.6.0", "3.6.0", snoozed, now=2000) == "none"
+    # A newer version is offered even after an older one was installed.
+    assert state.update_prompt_decision("3.7.0", "3.6.0", accepted, now=2000) == "offer"
 
 
 def test_invalid_update_memory_falls_back_to_defaults():

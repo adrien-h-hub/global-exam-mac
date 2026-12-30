@@ -1170,45 +1170,58 @@ def test_startup_update_shows_popup_and_update_now_installs(monkeypatch):
     assert dashboard.closed is False
 
 
-def test_update_popup_later_snoozes_for_24_hours_and_does_not_install(monkeypatch):
-    started = fake_update_thread(monkeypatch)
-    dashboard = _bind_update_flow(update_dashboard())
-    dashboard._update_prompt_choice = lambda version, notes="": "later"
-
-    before = app.time.time()
-    app.GlobalExamDashboard._update_checked(dashboard, dict(FUTURE_MANIFEST), silent=True)
-    after = app.time.time()
-
-    assert started == []
-    assert dashboard._update_installing is False
-    assert dashboard.settings["update_snooze_version"] == "9.9.9"
-    assert int(before) + 24 * 3600 <= dashboard.settings["update_snooze_until"] <= int(after) + 24 * 3600
-    assert dashboard.saved_update_settings
-    assert any("snoozed until" in line for line in dashboard.logs)
-
-
-def test_snoozed_or_accepted_version_does_not_show_the_popup_again(monkeypatch):
+def test_update_popup_later_closes_it_for_this_launch_only(monkeypatch):
     started = fake_update_thread(monkeypatch)
     prompts = []
     dashboard = _bind_update_flow(update_dashboard())
-    dashboard.settings = app.orbit_state.snooze_update_settings(
-        app.orbit_state.normalise_settings(None), "9.9.9", now=app.time.time()
-    )
     dashboard._update_prompt_choice = lambda version, notes="": prompts.append(version) or "later"
 
     app.GlobalExamDashboard._update_checked(dashboard, dict(FUTURE_MANIFEST), silent=True)
-    assert prompts == []
+
+    assert prompts == ["9.9.9"]
+    assert started == []
+    assert dashboard._update_installing is False
+    # "Later" writes no snooze: the next launch offers the same version again.
+    assert dashboard.settings.get("update_snooze_version", "") == ""
+    assert dashboard.settings.get("update_snooze_until", 0) == 0
+    assert not dashboard.saved_update_settings
+    assert any("closed for this launch" in line for line in dashboard.logs)
+
+    # Inside the same launch, a second check does not pop the window again.
+    app.GlobalExamDashboard._update_checked(dashboard, dict(FUTURE_MANIFEST), silent=True)
+    assert prompts == ["9.9.9"]
+
+    # Next launch: same settings, the popup comes back.
+    next_launch = _bind_update_flow(update_dashboard())
+    next_launch.settings = dict(dashboard.settings)
+    next_prompts = []
+    next_launch._update_prompt_choice = lambda version, notes="": next_prompts.append(version) or "later"
+    app.GlobalExamDashboard._update_checked(next_launch, dict(FUTURE_MANIFEST), silent=True)
+    assert next_prompts == ["9.9.9"]
+
+
+def test_update_popup_shows_until_the_new_version_is_installed(monkeypatch):
+    started = fake_update_thread(monkeypatch)
+    prompts = []
+    dashboard = _bind_update_flow(update_dashboard())
+    # Old settings may hold a 24-hour snooze or an accepted version marker.
+    dashboard.settings = app.orbit_state.snooze_update_settings(
+        app.orbit_state.normalise_settings(None), "9.9.9", now=app.time.time()
+    )
+    dashboard.settings = app.orbit_state.accept_update_settings(dashboard.settings, "9.9.9")
+    dashboard._update_prompt_choice = lambda version, notes="": prompts.append(version) or "later"
+
+    app.GlobalExamDashboard._update_checked(dashboard, dict(FUTURE_MANIFEST), silent=True)
+    assert prompts == ["9.9.9"]
     assert started == []
 
-    # A newer version is a new offer and bypasses the old snooze.
-    newer = dict(MANIFEST, version="9.10.0")
-    app.GlobalExamDashboard._update_checked(dashboard, newer, silent=True)
-    assert prompts == ["9.10.0"]
-
-    dashboard.settings = app.orbit_state.accept_update_settings(dashboard.settings, "9.10.0")
-    app.GlobalExamDashboard._update_checked(dashboard, newer, silent=True)
-    assert prompts == ["9.10.0"]
-    assert started == []
+    # Update installed: the manifest version equals the running version.
+    current = dict(FUTURE_MANIFEST, version=app.CURRENT_VERSION)
+    fresh = _bind_update_flow(update_dashboard())
+    fresh_prompts = []
+    fresh._update_prompt_choice = lambda version, notes="": fresh_prompts.append(version) or "later"
+    app.GlobalExamDashboard._update_checked(fresh, current, silent=True)
+    assert fresh_prompts == []
 
 
 def test_manual_update_check_uses_the_same_popup(monkeypatch):

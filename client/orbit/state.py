@@ -32,8 +32,9 @@ SETTINGS_DEFAULTS = {
     "onboarded": False,
     # Optional HTTPS manifest, used by Windows users who keep a Gist manifest.
     "update_url": "",
-    # Update popup memory: "Later" snoozes one version for 24 hours; an
-    # accepted version is not offered again if the swap fails and the app reopens.
+    # Legacy update popup memory, kept so old settings files still load.
+    # "Later" now closes the popup for the current launch only, so these
+    # values no longer hide the popup.
     "update_snooze_version": "",
     "update_snooze_until": 0,
     "update_installed_version": "",
@@ -145,21 +146,17 @@ def _update_version_key(value):
 def update_prompt_decision(remote_version, local_version, settings, now=None):
     """Decide whether the update popup must be offered.
 
-    Returns ``offer``, ``snoozed`` or ``none``. A snooze only hides the same
-    version until its timestamp; a newer version is offered right away. A
-    version accepted with "Update now" is hidden for that version so a failed
-    swap and relaunch of the old build cannot show the popup again.
+    Returns ``offer`` or ``none``. The popup is offered at every launch while
+    the published version is newer than the running one, until the update is
+    installed: "Later" only closes the window for the current launch. Old
+    snooze or accepted values in the settings never hide the popup. When the
+    new version runs, ``remote <= local`` and nothing is offered.
     """
-    values = normalise_settings(settings)
+    normalise_settings(settings)
     remote = str(remote_version or "").strip()
     local = str(local_version or "").strip()
     if not remote or _update_version_key(remote) <= _update_version_key(local):
         return "none"
-    if values.get("update_installed_version") == remote:
-        return "none"
-    until = int(values.get("update_snooze_until") or 0)
-    if values.get("update_snooze_version") == remote and until > int(now or 0):
-        return "snoozed"
     return "offer"
 
 
