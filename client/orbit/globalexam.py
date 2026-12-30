@@ -1369,14 +1369,25 @@ def current_activity_id(props):
 
 
 def pick_next_activity(props, skip_ids=None, skip_titles=None):
-    """Pick a not-DONE activity from props.modeItems.data, in-progress first."""
+    """Pick a not-DONE activity from props.modeItems.data, in-progress first.
+
+    A counted activity id is always skipped.  A title is only skipped while
+    another candidate stays available: several activities of one parcours can
+    share the same title (for example the same part name), and a repeated
+    title must never leave the batch with no activity to open.
+    """
     skip_ids = {str(item) for item in (skip_ids or ()) if item is not None}
     skip_titles = {
         str(item).strip().lower()
         for item in (skip_titles or ())
         if str(item or "").strip()
     }
-    candidates = []
+
+    def _title_skipped(entry):
+        title = str(entry.get("title") or "").strip().lower()
+        return bool(title and title in skip_titles)
+
+    base = []
     seen_ids = set()
     for module, module_index, activity in iter_mode_activities(props):
         if not _activity_selectable(activity):
@@ -1386,28 +1397,27 @@ def pick_next_activity(props, skip_ids=None, skip_titles=None):
             continue
         if entry["id"] is not None and str(entry["id"]) in skip_ids:
             continue
-        if entry["title"] and entry["title"].strip().lower() in skip_titles:
-            continue
         if entry["id"] is not None:
             if str(entry["id"]) in seen_ids:
                 continue
             seen_ids.add(str(entry["id"]))
-        candidates.append(entry)
+        base.append(entry)
     current = props.get("currentActivity") if isinstance(props, dict) else None
     if isinstance(current, dict):
         if isinstance(current.get("data"), dict):
             current = current["data"]
         if _activity_selectable(current):
             current_raw_id = current.get("id") or current.get("activity_id") or current.get("activityId")
-            current_title = _translated_title(current)
-            if (
-                (current_raw_id is None or str(current_raw_id) not in skip_ids)
-                and current_title.strip().lower() not in skip_titles
-                and (current_raw_id is None or str(current_raw_id) not in seen_ids)
-            ):
-                entry = _activity_entry(current, None, 0)
-                if entry and (entry["title"] or entry["id"] is not None):
-                    candidates.append(entry)
+            if current_raw_id is None or str(current_raw_id) not in skip_ids:
+                if current_raw_id is None or str(current_raw_id) not in seen_ids:
+                    entry = _activity_entry(current, None, 0)
+                    if entry and (entry["title"] or entry["id"] is not None):
+                        base.append(entry)
+    candidates = [entry for entry in base if not _title_skipped(entry)]
+    if not candidates:
+        # Every remaining activity has a skipped title: keep the id-safe list
+        # so the batch still moves to the next activity.
+        candidates = base
     if not candidates:
         return None
     # Pick the first IN_PROGRESS activity, else the first TODO, in module order.
@@ -1602,13 +1612,19 @@ async def _list_dom_rows(page):
 
 
 def pick_dom_activity(rows, skip_ids=None, skip_titles=None):
-    """Fallback picker when the page JSON is missing: first selectable row."""
+    """Fallback picker when the page JSON is missing: first selectable row.
+
+    Row ids of counted activities are always skipped.  A title is only
+    skipped while another row stays available, because several activities
+    can share the same title.
+    """
     skip_ids = {str(item) for item in (skip_ids or ()) if item is not None}
     skip_titles = {
         str(item).strip().lower()
         for item in (skip_titles or ())
         if str(item or "").strip()
     }
+    base = []
     for row in rows or []:
         if not isinstance(row, dict):
             continue
@@ -1621,15 +1637,18 @@ def pick_dom_activity(rows, skip_ids=None, skip_titles=None):
             continue
         title = str(row.get("title") or "").strip()
         row_id = str(row.get("row_id") or "").strip()
-        if title and title.lower() in skip_titles:
-            continue
         if row_id and any(
             row_id == item or row_id.endswith(f"-{item}") for item in skip_ids
         ):
             continue
         if title or row_id:
-            return {"title": title, "row_id": row_id, "module_index": 0, "module_title": ""}
-    return None
+            base.append(
+                {"title": title, "row_id": row_id, "module_index": 0, "module_title": ""}
+            )
+    choices = [
+        item for item in base if not (item["title"] and item["title"].lower() in skip_titles)
+    ] or base
+    return choices[0] if choices else None
 
 
 async def _click_module_header(page, target):

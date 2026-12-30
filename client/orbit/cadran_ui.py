@@ -2189,6 +2189,61 @@ class CadranMixin:
         self._cadran_refresh_farm()
         return True
 
+    def _cadran_farm_apply_live(self, target):
+        """Push a changed time per activity (and score goal) to the running batch.
+
+        The batch size chosen at start stays fixed: typing a new activity
+        count must not stop the batch halfway. The new time per activity is
+        used from now on, including the next activity.
+        """
+        bot = getattr(self, "bot", None)
+        if bot is None or not isinstance(target, dict):
+            return False
+        if not getattr(self, "_farm_active", False) or not bool(
+            getattr(bot, "running", False)
+        ):
+            return False
+        # A cleared field while typing must not remove the limit: keep the
+        # last valid time per activity until a new valid value is typed.
+        if not int(target.get("minutes") or 0) and not float(target.get("score") or 0):
+            return False
+        applied = getattr(self, "_cadran_farm_applied", None)
+        if isinstance(applied, dict) and (
+            applied.get("score") == target.get("score")
+            and applied.get("minutes") == target.get("minutes")
+        ):
+            return False
+        current = getattr(self, "_farm_target", None)
+        activities = int(
+            (current or {}).get("activities")
+            or getattr(bot, "farm_activity_target", 0)
+            or 0
+        )
+        setter = getattr(bot, "set_farm_target", None)
+        if callable(setter):
+            setter(activities, target["score"], target["minutes"])
+        else:
+            bot.farm_activity_target = activities
+            bot.farm_score_target = float(target["score"])
+            bot.farm_time_target_seconds = int(target["minutes"]) * 60
+        if isinstance(current, dict):
+            current["score"] = float(target["score"])
+            current["minutes"] = int(target["minutes"])
+        else:
+            self._farm_target = {
+                "activities": activities,
+                "score": float(target["score"]),
+                "minutes": int(target["minutes"]),
+            }
+        self._cadran_farm_applied = dict(target)
+        self.append_log(
+            self._tr(
+                "farm.log.time_changed",
+                minutes=int(target["minutes"]),
+            )
+        )
+        return True
+
     def _cadran_farm_set_status(self, text, tone="muted"):
         label = getattr(self, "_cadran_farm_status_lbl", None)
         if label is None:
@@ -2249,6 +2304,7 @@ class CadranMixin:
                     pass
         self._farm_active = False
         self._farm_start_requested = False
+        self._cadran_farm_applied = None
         restore = getattr(self, "_restore_normal_activity_target", None)
         if callable(restore):
             restore()
@@ -2277,7 +2333,8 @@ class CadranMixin:
         if error or target is None:
             self._cadran_farm_set_status(self._tr(error or "cadran.farm.error.empty"), "danger")
             return False
-        self._farm_target = target
+        self._farm_target = dict(target)
+        self._cadran_farm_applied = dict(target)
         self._farm_active = True
         self._farm_start_requested = True
         self._farm_completed = False
@@ -2322,6 +2379,11 @@ class CadranMixin:
             values.get("minutes", ""),
         )
         any_text = any(values.get(key) for key in ("activities", "score", "minutes"))
+        apply_live = getattr(self, "_cadran_farm_apply_live", None)
+        if preview and not error and callable(apply_live):
+            # A changed time per activity applies to a running Farm batch at
+            # once (current activity and next ones), without a new Start.
+            apply_live(preview)
         display_target = preview if (preview or any_text or error) else getattr(
             self, "_farm_target", None
         )

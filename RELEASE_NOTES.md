@@ -1,5 +1,25 @@
 # OrbitAutoPilot release notes
 
+## 3.7.38
+
+### Français
+
+Cette version corrige deux bugs d'un lot Farm sur macOS et Windows : le lot passe maintenant tout seul à l'activité suivante, et un changement du temps par activité s'applique pendant le lot. Les correctifs de la 3.7.37 (fenêtre de mise à jour à chaque lancement), 3.7.36, 3.7.35, 3.7.34, 3.7.33, 3.7.32, 3.7.31, 3.7.30, 3.7.29 et 3.7.28 restent en place.
+
+- **Le lot enchaîne les activités.** Un lot Farm avec plusieurs activités ouvre l'activité suivante sans nouveau clic sur **Démarrer le lot**. Le lot s'arrête seulement quand le nombre d'activités est atteint, quand le score est atteint, quand la durée limite est atteinte ou quand vous cliquez sur **Arrêter**. Cause : la 3.7.35 excluait l'activité terminée par son titre ; quand plusieurs activités du parcours ont le même titre, toutes les activités restantes étaient exclues et le lot se mettait en pause. Maintenant, le titre n'exclut une activité que s'il reste une autre activité à ouvrir ; l'activité comptée reste toujours exclue par son identifiant.
+- **Temps par activité modifié pendant le lot.** Si vous changez le **Temps par activité (minutes)** pendant un lot Farm, la nouvelle valeur s'applique tout de suite et à l'activité suivante, sans nouveau clic sur **Démarrer le lot**. Le journal affiche « Temps par activité changé à … min ». Le nombre d'activités choisi au départ ne change pas. Cause : la valeur n'était lue qu'au démarrage du lot.
+- **Chargement lent du parcours.** Entre deux activités, le bot utilise la même patience qu'au démarrage du lot avant de se mettre en pause.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.38-windows-x64.zip` et `Global-Exam-Bot-3.7.38-macOS.dmg`.
+
+### English
+
+This release fixes two Farm batch bugs on macOS and Windows: the batch now moves to the next activity by itself, and a changed time per activity applies during the batch. The 3.7.37 fix (update popup at every launch), 3.7.36, 3.7.35, 3.7.34, 3.7.33, 3.7.32, 3.7.31, 3.7.30, 3.7.29 and 3.7.28 fixes remain in place.
+
+- **The batch chains activities.** A Farm batch with several activities opens the next activity without a new click on **Start batch**. The batch stops only when the activity count is reached, the score is reached, the time limit is reached or you click **Stop**. Cause: 3.7.35 excluded the finished activity by its title; when several activities of the parcours share the same title, every remaining activity was excluded and the batch paused. Now a title excludes an activity only while another activity stays available; the counted activity is still always excluded by its id.
+- **Time per activity changed during the batch.** If you change **Time per activity (minutes)** during a Farm batch, the new value applies at once and to the next activity, without a new click on **Start batch**. The log shows "Time per activity changed to ... min". The activity count chosen at start does not change. Cause: the value was read only when the batch started.
+- **Slow parcours load.** Between two activities, the bot uses the same patience as at batch start before it pauses.
+- **Planned release files.** `Global-Exam-Bot-3.7.38-windows-x64.zip` and `Global-Exam-Bot-3.7.38-macOS.dmg`.
+
 ## 3.7.37
 
 ### Français

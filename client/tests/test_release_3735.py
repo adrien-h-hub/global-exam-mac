@@ -450,8 +450,9 @@ def test_same_counted_result_page_never_sticks_on_the_result_page(monkeypatch):
     assert len(site.solve_calls) == 1
     assert sum("[COMPLETED]" in line for line in logs) == 1
     assert not any("did not change after validation" in line for line in logs)
-    # It tried to open the next activity from the parcours, skipping 101.
-    assert calls["open"] == 3
+    # It tried to open the next activity from the parcours, skipping 101,
+    # and retried (same retry budget as a batch start) before pausing.
+    assert calls["open"] == 2 + engine.ACTIVITY_OPEN_RETRIES
     assert site.opened == [((), ()), (("101",), ("First",))]
 
 
@@ -479,9 +480,17 @@ def test_pick_dom_activity_skips_counted_rows():
     assert globalexam.pick_dom_activity(rows)["title"] == "First"
     assert globalexam.pick_dom_activity(rows, skip_ids=["101"])["title"] == "Second"
     assert globalexam.pick_dom_activity(rows, skip_titles=["first"])["title"] == "Second"
+    # 101 is counted (skipped by id). The row titled "Second" is not counted,
+    # so a title alone never blocks the last available activity (3.7.38).
     assert (
         globalexam.pick_dom_activity(
             rows, skip_ids=["101"], skip_titles=["Second"]
+        )["title"]
+        == "Second"
+    )
+    assert (
+        globalexam.pick_dom_activity(
+            rows, skip_ids=["101", "102"], skip_titles=["Second"]
         )
         is None
     )
@@ -511,7 +520,7 @@ def test_release_3735_docs_and_wiring():
 
     root = Path(__file__).resolve().parents[2]
     version = (root / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.37"
+    assert version == "3.7.38"
     notes = (root / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.35" in notes
     section = notes.split("## 3.7.35", 1)[1].split("\n## ", 1)[0]
@@ -521,10 +530,10 @@ def test_release_3735_docs_and_wiring():
     assert "Global-Exam-Bot-3.7.35-macOS.dmg" in section
     assert "3.7.34" in section
     security = (root / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.37" in security
+    assert "Current release: 3.7.38" in security
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
         text = (root / name).read_text(encoding="utf-8")
-        assert "3.7.37" in text
+        assert "3.7.38" in text
         assert "3.7.20" not in text
     migrations = list((root / "supabase" / "migrations").glob("*.sql"))
     assert not any("3735" in item.name for item in migrations)

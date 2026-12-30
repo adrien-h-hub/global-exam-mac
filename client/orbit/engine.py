@@ -6547,7 +6547,10 @@ class BotController:
                             self.running = False
                             continue
 
-                        if await self._ensure_activity_page():
+                        # Same retry budget as the batch start: one slow
+                        # parcours load must not pause the batch and force a
+                        # new Start click after every activity.
+                        if await self._ensure_activity_page_with_retry():
                             self._activity_started_at = time.monotonic()
                             self._farm_time_skipped_url = ""
                             self._farm_force_next_activity = False
