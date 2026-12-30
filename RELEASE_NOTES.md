@@ -1,5 +1,31 @@
 # OrbitAutoPilot release notes
 
+## 3.7.33
+
+### Français
+
+Cette version fait en sorte que l'application Mac se mette à jour exactement comme la version Windows. Tout reste gratuit, sans migration de base de données et sans nouvelle fenêtre. Les correctifs de la 3.7.32 (une question passée compte comme une mauvaise réponse), de la 3.7.31 (le lot ne s'arrête plus tout seul), de la 3.7.30 (questions d'association, « Passer » pour un type inconnu), de la 3.7.29 (récupération automatique, journal clair) et de la 3.7.28 (toutes les tuiles de mots placées avant « Terminer ») restent en place. Le code de mise à jour Windows ne change pas.
+
+- **Vérification de la version.** L'application Mac lit le manifeste publié sur GitHub (`releases/latest/download/manifest.json`) après la connexion, comme la version Windows. Si une version plus récente existe, la même fenêtre propose **Mettre à jour maintenant** ou **Plus tard** (report de 24 heures). Rien ne s'installe sans votre accord.
+- **Installation sans Terminal.** Après **Mettre à jour maintenant**, l'application télécharge le DMG, vérifie l'empreinte SHA-256, extrait la nouvelle application et lance un assistant détaché sans fenêtre Terminal. L'application continue de fonctionner pendant le téléchargement. Le redémarrage attend la fin d'un lot en cours.
+- **Remplacement dans `/Applications`.** L'assistant remplace l'ancienne application installée dans `/Applications` (ou `~/Applications` si `/Applications` n'est pas accessible en écriture), supprime les anciens bundles, les sauvegardes `.previous` et les dossiers temporaires, retire l'attribut de quarantaine, puis rouvre l'application.
+- **Même départ que Windows.** Si vous ouvrez l'application directement depuis le DMG, Téléchargements ou le Bureau, elle s'installe elle-même dans `/Applications` (ou `~/Applications`), remplace l'ancienne copie, supprime les anciens bundles et redémarre depuis cet emplacement. Comme sous Windows, l'application ne reste donc pas bloquée sur une copie temporaire ou en lecture seule.
+- **Contrôle après redémarrage.** L'assistant Mac vérifie que la nouvelle application reste ouverte, comme l'assistant Windows vérifie que le nouvel exe démarre. Si la nouvelle version s'arrête au démarrage, l'ancienne version est remise en place et rouverte, et l'application affiche un message clair avec le lien de téléchargement.
+- **Tests.** Relayage de l'installation macOS vers `/Applications` (remplacement, copie plus récente conservée, échec sans perte), assistant Mac avec nouvelle application stable puis arrêtée au démarrage, manifeste et fenêtre de mise à jour, et vérification que l'assistant Windows reste inchangé.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.33-windows-x64.zip` et `Global-Exam-Bot-3.7.33-macOS.dmg`.
+
+### English
+
+This release makes the Mac app update itself in the same way as the Windows build. Everything stays free, with no database migration and no new window. The 3.7.32 fix (a skipped question counts as a wrong answer), the 3.7.31 fix (the batch no longer stops by itself), the 3.7.30 fixes (matching questions, "Passer" for an unknown type), the 3.7.29 fixes (automatic recovery and clear stop logs) and the 3.7.28 fix (all word tiles placed before "Terminer") remain in place. The Windows update code does not change.
+
+- **Version check.** The Mac app reads the published GitHub manifest (`releases/latest/download/manifest.json`) after sign-in, like the Windows build. When a newer version exists, the same popup offers **Update now** or **Later** (24-hour snooze). Nothing installs without your choice.
+- **Install without a Terminal window.** After **Update now**, the app downloads the DMG, checks the SHA-256 digest, extracts the new app and starts a detached helper with no Terminal window. The app keeps working during the download. The restart waits until a running batch ends.
+- **Replace the copy in `/Applications`.** The helper replaces the installed app in `/Applications` (or `~/Applications` when `/Applications` is not writable), removes old bundles, `.previous` backups and staging folders, clears the quarantine flag and reopens the app.
+- **Same start as Windows.** When you open the app straight from the DMG, Downloads or the Desktop, it installs itself in `/Applications` (or `~/Applications`), replaces the old copy, removes old bundles and restarts from that folder. Like on Windows, the app is not left on a temporary or read-only copy.
+- **Check after restart.** The Mac helper checks that the new app stays running, like the Windows helper checks that the new exe starts. If the new version exits during startup, the previous version is put back and reopened, and the app shows a clear message with the download link.
+- **Tests.** macOS install relocation to `/Applications` (replacement, newer copy kept, failure without loss), Mac helper with a stable new app and with a new app that exits at startup, manifest and update popup, and a check that the Windows helper stays unchanged.
+- **Planned release files.** `Global-Exam-Bot-3.7.33-windows-x64.zip` and `Global-Exam-Bot-3.7.33-macOS.dmg`.
+
 ## 3.7.32
 
 ### Français

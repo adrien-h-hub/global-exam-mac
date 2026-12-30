@@ -9,19 +9,19 @@ The updater (`client/launcher.py`) and the release workflow
 
 ```json
 {
-  "version": "3.7.32",
-  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.32/Global-Exam-Bot-3.7.32-macOS.dmg",
+  "version": "3.7.33",
+  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.33/Global-Exam-Bot-3.7.33-macOS.dmg",
   "sha256": "<64 hex characters>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.32/Global-Exam-Bot-3.7.32-windows-x64.zip",
+  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.33/Global-Exam-Bot-3.7.33-windows-x64.zip",
   "windows_sha256": "<64 hex characters>",
   "min_windows": "10",
   "signed": false,
   "notarized": false,
   "notes": "optional, free text",
   "beta": {
-    "version": "3.7.32-beta.1",
-    "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.32-beta.1/Global-Exam-Bot-3.7.32-beta.1-macOS.dmg",
+    "version": "3.7.33-beta.1",
+    "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.33-beta.1/Global-Exam-Bot-3.7.33-beta.1-macOS.dmg",
     "sha256": "<64 hex characters>",
     "notes": "optional beta notes"
   }
@@ -91,7 +91,10 @@ exists, it publishes nothing and leaves the current assets in place.
    temporary `<app>.previous` backup only to restore a failed swap, `ditto`s the
    new bundle into place, clears `com.apple.quarantine`, removes old
    `OrbitAutoPilot.app`/duplicate bundles, `.previous` backups and staging
-   folders, relaunches the app and removes the temporary directory.
+   folders, relaunches the app and removes the temporary directory. It then
+   checks that the new app process stays running; if it exits during startup,
+   the previous bundle is restored and reopened and the result marker records
+   the failure.
 
 On Windows the flow is the same until staging: the ZIP is extracted with
 `zipfile`, then a detached PowerShell helper (`apply-update.ps1`) waits for the
@@ -105,9 +108,13 @@ new exe and removes the temporary directory. Unknown user data files stay.
 On Windows, a manually extracted exe that is launched while an older install
 exists copies itself into `%LOCALAPPDATA%\Global Exam Bot\Global Exam Bot.exe`,
 then a hidden helper waits for it to exit, removes the extracted copy and old
-program folders, and starts the canonical exe. The macOS app performs the same
-cleanup at startup for legacy bundles, duplicate copies, `.previous` backups and
-staging folders.
+program folders, and starts the canonical exe. On macOS, an app bundle started
+outside `/Applications` and `~/Applications` (DMG, Downloads, Desktop or a
+translocated path) copies itself into `/Applications`, or `~/Applications` when
+that folder is not writable, replaces the older bundle there, removes legacy
+bundles, duplicate copies, `.previous` backups and staging folders, clears the
+quarantine flag and starts the installed copy. The macOS app performs the same
+cleanup at startup when it already runs from a permanent Applications folder.
 
 Because the helper runs detached, an update can replace an app bundle that lives
 in `/Applications` (or the per-user `~/Applications` fallback), or a Windows exe

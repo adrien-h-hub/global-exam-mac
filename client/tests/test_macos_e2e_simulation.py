@@ -132,6 +132,17 @@ if name == "open":
         handle.write(json.dumps(args) + "\\n")
     sys.exit(0)
 
+if name == "ps":
+    # Report every app that `open` started as a running process, so the
+    # helper's startup check sees the relaunched bundle alive.
+    path = os.path.join(STATE, "opened.jsonl")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip():
+                    print(json.loads(line)[0] + "/Contents/MacOS/Global Exam Bot")
+    sys.exit(0)
+
 sys.exit(2)
 """
 
@@ -166,6 +177,7 @@ class MacSimulation:
             "ditto",
             "xattr",
             "open",
+            "ps",
         ):
             link = self.bin / name
             if not link.exists():

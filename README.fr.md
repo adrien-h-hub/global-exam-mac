@@ -18,7 +18,7 @@
   <a href="https://github.com/adrien-h-hub/global-exam-mac/releases/latest">Télécharger</a>
 </p>
 
-> **Version 3.7.32** · macOS 11 Big Sur ou plus récent (Universal2) · Windows 10/11 (x64) · [Notes de version](RELEASE_NOTES.md)
+> **Version 3.7.33** · macOS 11 Big Sur ou plus récent (Universal2) · Windows 10/11 (x64) · [Notes de version](RELEASE_NOTES.md)
 
 > OrbitAutoPilot est un outil indépendant. Il n’est pas affilié à GlobalExam. Utilisez-le uniquement avec un compte et une licence que vous êtes autorisé à utiliser.
 
@@ -49,7 +49,7 @@ Ce guide est interactif : ouvrez les blocs repliables, suivez l’arbre de déci
 <a id="demarrage-rapide"></a>
 ## Démarrage rapide
 
-1. Ouvrez la [dernière version publiée](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) et téléchargez `Global-Exam-Bot-3.7.32-macOS.dmg` (macOS) ou `Global-Exam-Bot-3.7.32-windows-x64.zip` (Windows).
+1. Ouvrez la [dernière version publiée](https://github.com/adrien-h-hub/global-exam-mac/releases/latest) et téléchargez `Global-Exam-Bot-3.7.33-macOS.dmg` (macOS) ou `Global-Exam-Bot-3.7.33-windows-x64.zip` (Windows).
 2. macOS : ouvrez le DMG et glissez **Global Exam Bot** dans **Applications**.
    Windows : décompressez le fichier dans un dossier accessible en écriture, puis lancez `Global Exam Bot.exe`.
 3. Ouvrez l’application. Si macOS la bloque, faites un clic droit sur l’application puis choisissez **Ouvrir**. Si SmartScreen apparaît sous Windows, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
@@ -199,13 +199,13 @@ Téléchargez ces deux fichiers :
 
 | Fichier | Rôle |
 | --- | --- |
-| `Global-Exam-Bot-3.7.32-macOS.dmg` | L’application. Un seul DMG fonctionne sur Apple silicon et sur Intel. |
+| `Global-Exam-Bot-3.7.33-macOS.dmg` | L’application. Un seul DMG fonctionne sur Apple silicon et sur Intel. |
 | `manifest.json` | La version, l’URL de téléchargement et l’empreinte SHA-256 utilisées par le programme de mise à jour et par la vérification facultative ci-dessous. |
 
 Lien de téléchargement direct :
 
 ```text
-https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.32/Global-Exam-Bot-3.7.32-macOS.dmg
+https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.33/Global-Exam-Bot-3.7.33-macOS.dmg
 ```
 
 <details>
@@ -241,7 +241,7 @@ Si le résultat est `MISMATCH` (empreinte différente), supprimez le DMG et tél
 ### Étape 2 — Installer l’application
 
 ```bash
-open ~/Downloads/Global-Exam-Bot-3.7.32-macOS.dmg
+open ~/Downloads/Global-Exam-Bot-3.7.33-macOS.dmg
 ```
 
 Glissez **Global Exam Bot** sur le raccourci **Applications** dans la fenêtre du DMG.
@@ -284,7 +284,7 @@ Voir [CONTRACTS.md](CONTRACTS.md) et [.github/workflows/build-releases.yml](.git
 
 ### Installation sous Windows
 
-1. Téléchargez `Global-Exam-Bot-3.7.32-windows-x64.zip` depuis la page des versions.
+1. Téléchargez `Global-Exam-Bot-3.7.33-windows-x64.zip` depuis la page des versions.
 2. Faites un clic droit sur le ZIP et choisissez **Extraire tout**. Ne lancez pas l’exe depuis le ZIP.
 3. Gardez `Global Exam Bot.exe` dans un dossier accessible en écriture, par exemple `%LOCALAPPDATA%\Global Exam Bot`. Ne le placez pas dans `Program Files` : le programme de mise à jour doit remplacer l’exe.
 4. Lancez `Global Exam Bot.exe`. Si SmartScreen apparaît, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
@@ -295,7 +295,7 @@ La version Windows n’est pas signée. Le programme de mise à jour remplace l�
 
 ### Étape 4 — Garder l’application à jour
 
-Après la connexion, l’application vérifie seule la dernière version publiée sur GitHub. Si une nouvelle version existe, une fenêtre propose **Mettre à jour maintenant** ou **Plus tard** (report de 24 heures). L’application télécharge la mise à jour en HTTPS, vérifie l’empreinte SHA-256, remplace le fichier installé et redémarre. Si un lot est en cours, le redémarrage attend la fin du lot. Après le redémarrage, l’application affiche la version qu’elle utilise. Vous pouvez aussi cliquer sur **Mises à jour** dans la barre d’outils. Sous Windows, l’assistant attend que l’exe et son chargeur libèrent le fichier, remplace l’exe dans `%LOCALAPPDATA%\Global Exam Bot`, supprime les anciennes copies et les anciens dossiers, puis relance le nouvel exe. Sous macOS, l’assistant remplace le bundle dans `/Applications` ou `~/Applications`, supprime les anciens bundles, les sauvegardes `.previous` et les dossiers temporaires, puis retire l’attribut de quarantaine avant de rouvrir l’application.
+Après la connexion, l’application vérifie seule la dernière version publiée sur GitHub. Si une nouvelle version existe, une fenêtre propose **Mettre à jour maintenant** ou **Plus tard** (report de 24 heures). L’application télécharge la mise à jour en HTTPS, vérifie l’empreinte SHA-256, remplace le fichier installé et redémarre. Si un lot est en cours, le redémarrage attend la fin du lot. Après le redémarrage, l’application affiche la version qu’elle utilise. Vous pouvez aussi cliquer sur **Mises à jour** dans la barre d’outils. Sous Windows, l’assistant attend que l’exe et son chargeur libèrent le fichier, remplace l’exe dans `%LOCALAPPDATA%\Global Exam Bot`, supprime les anciennes copies et les anciens dossiers, puis relance le nouvel exe. Sous macOS, l’assistant remplace le bundle dans `/Applications` ou `~/Applications`, supprime les anciens bundles, les sauvegardes `.previous` et les dossiers temporaires, retire l’attribut de quarantaine et rouvre l’application. Si la nouvelle application s’arrête au démarrage, l’assistant remet l’ancienne version en place et la rouvre. Si vous ouvrez l’application depuis le DMG, Téléchargements ou le Bureau, elle se copie dans `/Applications` (ou `~/Applications`), supprime l’ancienne copie et redémarre depuis ce dossier, comme la version Windows.
 
 Vous pouvez aussi lancer la vérification sans ouvrir la fenêtre :
 
@@ -416,11 +416,11 @@ Le manifeste contient :
 
 ```json
 {
-  "version": "3.7.32",
-  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.32/Global-Exam-Bot-3.7.32-macOS.dmg",
+  "version": "3.7.33",
+  "macos_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.33/Global-Exam-Bot-3.7.33-macOS.dmg",
   "sha256": "<64 caractères hexadécimaux>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.32/Global-Exam-Bot-3.7.32-windows-x64.zip",
+  "windows_url": "https://github.com/adrien-h-hub/global-exam-mac/releases/download/v3.7.33/Global-Exam-Bot-3.7.33-windows-x64.zip",
   "windows_sha256": "<64 caractères hexadécimaux>",
   "min_windows": "10",
   "signed": false,
@@ -921,7 +921,7 @@ Le parcours d’installation est volontairement simple : `python main.py` ou l�
 
 Les chemins d’installation et de compilation actuels sont stables. Gardez-les stables quand vous ajoutez une fonctionnalité :
 
-- `main` contient le code prêt à publier et les étiquettes comme `v3.7.32`.
+- `main` contient le code prêt à publier et les étiquettes comme `v3.7.33`.
 - Créez une branche par changement : `feature/3.5-<nom>`, `fix/<nom>` ou `docs/<nom>`.
 - Gardez `main.py`, `requirements.txt` et le paquet `client/` aux mêmes chemins.
 - Ne mettez pas `ge_secrets.json` dans une branche.

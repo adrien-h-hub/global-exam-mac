@@ -1036,6 +1036,137 @@ def cleanup_macos_installs(
     return removed
 
 
+def macos_canonical_install_dirs(home=None):
+    """Folders that hold a permanent Mac install, best first."""
+    home = os.path.expanduser("~") if home is None else str(home)
+    return [SYSTEM_APPLICATIONS, os.path.join(home, "Applications")]
+
+
+def _launch_macos_app(app_path, spawn=subprocess.Popen):
+    """Start an installed .app detached, with no terminal window."""
+    try:
+        spawn(
+            ["open", "-n", str(app_path)],
+            start_new_session=True,
+            close_fds=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return False
+    return True
+
+
+def _clear_macos_quarantine(app_path, runner=subprocess.run):
+    """Remove the download quarantine flag so the new copy opens normally."""
+    try:
+        runner(
+            ["xattr", "-dr", QUARANTINE_ATTR, str(app_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        pass
+
+
+def relocate_macos_install(
+    running_app=None,
+    target_dir=None,
+    home=None,
+    runner=subprocess.run,
+    spawn=subprocess.Popen,
+    cleanup=True,
+):
+    """Install a Mac app that runs outside /Applications and start that copy.
+
+    Same role as :func:`relocate_windows_install`: an app opened from the DMG,
+    Downloads, the Desktop or a translocated path is copied into
+    ``/Applications`` (or ``~/Applications`` when that folder is not writable),
+    replaces the old bundle there, removes old bundles and opens the installed
+    copy. Returns the installed bundle path when the caller must exit, or
+    ``None`` when no move is needed or the copy could not be installed.
+    """
+    source = os.path.normpath(str(running_app or running_app_path() or ""))
+    if not source:
+        return None
+    home = os.path.expanduser("~") if home is None else str(home)
+    canonical = {
+        os.path.normcase(os.path.abspath(directory))
+        for directory in macos_canonical_install_dirs(home)
+    }
+    source_parent = os.path.dirname(source)
+    if os.path.normcase(os.path.abspath(source_parent)) in canonical:
+        return None
+    source_version = installed_version_at(source)
+    if not source_version:
+        return None
+    if target_dir is None:
+        target_dir = ""
+        for directory in macos_canonical_install_dirs(home):
+            try:
+                if os.path.isdir(directory) and os.access(directory, os.W_OK):
+                    target_dir = directory
+                    break
+            except OSError:
+                continue
+        if not target_dir:
+            target_dir = os.path.join(home, "Applications")
+    target = os.path.join(str(target_dir), f"{APP_BUNDLE_NAME}.app")
+    if os.path.normcase(os.path.abspath(target)) == os.path.normcase(
+        os.path.abspath(source)
+    ):
+        return None
+    target_version = installed_version_at(target) if os.path.isdir(target) else None
+    if target_version and is_newer(target_version, source_version):
+        # The installed copy is newer: open it and keep it.
+        return target if _launch_macos_app(target, spawn=spawn) else None
+    staging = target + ".new"
+    previous = target + PREVIOUS_SUFFIX
+    try:
+        os.makedirs(str(target_dir), exist_ok=True)
+        _remove_path(staging)
+        _remove_path(previous)
+        copy = runner(
+            ["ditto", source, staging], capture_output=True, text=True, check=False
+        )
+        if getattr(copy, "returncode", 1) != 0:
+            _remove_path(staging)
+            return None
+        if installed_version_at(staging) != source_version:
+            _remove_path(staging)
+            return None
+        moved_old = False
+        if os.path.isdir(target):
+            try:
+                os.replace(target, previous)
+                moved_old = True
+            except OSError:
+                pass
+        try:
+            os.replace(staging, target)
+        except OSError:
+            if moved_old and not os.path.isdir(target):
+                try:
+                    os.replace(previous, target)
+                except OSError:
+                    pass
+            _remove_path(staging)
+            return None
+        _clear_macos_quarantine(target, runner=runner)
+        _remove_path(previous)
+    except OSError:
+        return None
+    if cleanup:
+        cleanup_macos_installs(
+            running_app=target, protect=[source], extra_dirs=[source_parent]
+        )
+    if not _launch_macos_app(target, spawn=spawn):
+        return None
+    return target
+
+
 def previous_app_path(target_app=None):
     """Path of a transient backup used while swapping an install."""
     return (target_app or installed_app_path()) + PREVIOUS_SUFFIX
@@ -1365,17 +1496,47 @@ def build_helper_script(
         if quarantine:
             reopen_failed += [f"    orbit_clear_state {target} || true"]
         reopen_failed += [f"    open {target} >/dev/null 2>&1 || true"]
+        startup_failed = result_line(
+            _result_json(
+                "failed",
+                expected_version,
+                target_app,
+                detail="the new version exited during startup",
+                download_url=RELEASE_PAGE_URL,
+            )
+        )
+        startup_failed += restore_lines("  ")
+        if quarantine:
+            startup_failed += [f"    orbit_clear_state {target} || true"]
+        startup_failed += [f"    open {target} >/dev/null 2>&1 || true"]
+        # Match the new app process by its bundle executable path, exactly like
+        # the Windows helper checks that the new exe stays alive after start.
+        exec_marker = _shell_quote(str(target_app) + "/Contents/MacOS/")
         lines += [
             f"if open {target} >/dev/null 2>&1; then",
+            "  orbit_started=0",
+            "  for orbit_try in 1 2 3 4 5 6 7 8 9 10 11 12; do",
+            "    sleep 1",
+            f"    if ps -axo command= 2>/dev/null | grep -F {exec_marker} >/dev/null 2>&1; then",
+            "      orbit_started=1",
+            "      break",
+            "    fi",
+            "  done",
+            '  if [ "$orbit_started" -eq 1 ]; then',
         ]
         if result_path:
             payload = _result_json("success", expected_version, target_app)
             lines.append(
-                f"  printf '%s\\n' {_shell_single_quote(payload)} > {result} || true"
+                f"    printf '%s\\n' {_shell_single_quote(payload)} > {result} || true"
             )
         else:
-            lines.append("  :")
+            lines.append("    :")
         lines += [
+            "  else",
+            *startup_failed,
+            "    orbit_finished=1",
+            "    exit 1",
+            "  fi",
             "else",
             *reopen_failed,
             "  orbit_finished=1",

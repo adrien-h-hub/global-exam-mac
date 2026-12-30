@@ -38,6 +38,7 @@ from .launcher import (
     evaluate_update_result,
     has_rollback,
     read_update_result,
+    relocate_macos_install,
     relocate_windows_install,
     rollback as rollback_update,
     run as run_update,
@@ -15117,6 +15118,11 @@ def main(argv=None):
                 if relocate_windows_install():
                     return 0
             elif sys.platform == "darwin":
+                # Same role as the Windows relocation: an app opened from the
+                # DMG, Downloads or a translocated path installs itself in
+                # /Applications (or ~/Applications) and restarts from there.
+                if relocate_macos_install(running_app=running_app_path()):
+                    return 0
                 cleanup_macos_installs(running_app=running_app_path())
         except Exception:
             logger = logging.getLogger(logging_setup.LOGGER_NAME)
