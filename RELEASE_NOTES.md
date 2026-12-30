@@ -1,5 +1,29 @@
 # OrbitAutoPilot release notes
 
+## 3.7.34
+
+### Français
+
+Cette version corrige le temps du Farm : le temps choisi est maintenant une limite pour chaque activité, et non plus une limite pour tout le lot. Tout reste gratuit, sans migration de base de données et sans nouvelle fenêtre. Les correctifs de la 3.7.33 (mise à jour Mac comme Windows), 3.7.32 (une question passée compte comme une mauvaise réponse), 3.7.31 (le lot ne s'arrête plus tout seul), 3.7.30 (questions d'association, « Passer » pour un type inconnu), 3.7.29 (récupération automatique, journal clair) et 3.7.28 (toutes les tuiles de mots placées avant « Terminer ») restent en place. Les lots normaux et le planificateur ne changent pas.
+
+- **Le temps est par activité.** Le champ « Temps par activité (minutes) » s'applique à chaque activité. Par exemple, 5 activités avec 30 minutes : le bot travaille jusqu'à 30 minutes sur une activité, puis ouvre l'activité suivante. Le lot ne s'arrête plus après 30 minutes au total.
+- **Limite atteinte sur une activité.** Quand le temps d'une activité est écoulé, le journal écrit une ligne « Limite de temps atteinte pour cette activité », l'activité compte comme une activité du lot, et le bot ouvre l'activité suivante depuis le parcours. Le lot s'arrête quand le nombre d'activités ou l'objectif de score est atteint.
+- **Temps total affiché.** L'onglet Farm affiche le temps total prévu, calculé avec ce qui est saisi : nombre d'activités × temps par activité (par exemple « Temps total : 5 × 30 min par activité = 2 h 30 min »). L'affichage reste compact et fonctionne en français et en anglais, avec des grands nombres sans débordement.
+- **Suivi du temps.** La ligne de temps montre le temps de l'activité en cours par rapport à la limite de cette activité.
+- **Tests.** Calcul du temps par activité et du temps total, texte total en français et en anglais, limite de temps respectée sur une activité simulée qui passe à l'activité suivante, et vérification que les lots normaux et le planificateur ne changent pas.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.34-windows-x64.zip` et `Global-Exam-Bot-3.7.34-macOS.dmg`.
+
+### English
+
+This release fixes the Farm time field: the chosen time is now a limit for each activity, not a limit for the whole batch. Everything stays free, with no database migration and no new window. The 3.7.33 fixes (Mac update like Windows), 3.7.32 fix (a skipped question counts as a wrong answer), 3.7.31 fix (the batch no longer stops by itself), 3.7.30 fixes (matching questions, "Passer" for an unknown type), 3.7.29 fixes (automatic recovery and clear stop logs) and 3.7.28 fix (all word tiles placed before "Terminer") remain in place. Normal batches and the planner do not change.
+
+- **Time is per activity.** The "Time per activity (minutes)" field applies to each activity. For example, 5 activities with 30 minutes: the bot works up to 30 minutes on one activity, then opens the next activity. The batch no longer stops after 30 minutes in total.
+- **Activity time limit reached.** When an activity reaches its time limit, the log writes one line, "Time limit reached for this activity", the activity counts as one activity of the batch, and the bot opens the next activity from the parcours. The batch stops when the activity count or the score target is reached.
+- **Total time shown.** The Farm tab shows the planned total time, computed from the typed values: activity count × time per activity (for example "Total time: 5 × 30 min per activity = 2 h 30 min"). The display stays compact, works in French and English, and handles large numbers without overflow.
+- **Time tracking.** The time row shows the current activity time against the limit for that activity.
+- **Tests.** Per-activity time and total time calculation, total text in French and English, the time limit on a simulated activity that moves to the next activity, and a check that normal batches and the planner do not change.
+- **Planned release files.** `Global-Exam-Bot-3.7.34-windows-x64.zip` and `Global-Exam-Bot-3.7.34-macOS.dmg`.
+
 ## 3.7.33
 
 ### Français

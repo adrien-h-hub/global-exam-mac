@@ -1893,10 +1893,14 @@ class BotController:
         self.time_per_activity_mins = 15
         self.authorized_email = ""
         self.auto_chain = True
-        # Farm tab targets: stop after the chosen activities / score / time.
+        # Farm tab targets: stop after the chosen activities / score.
+        # The time target is a limit for each activity, not for the batch.
         self.farm_activity_target = 0
         self.farm_score_target = 0.0
         self.farm_time_target_seconds = 0
+        self._activity_started_at = None
+        self._farm_time_skipped_url = ""
+        self._farm_force_next_activity = False
         # Human rhythm: fast keeps the old pacing, normal and prudent pause.
         self.rhythm_name = pacing.DEFAULT_RHYTHM
         self.rhythm = pacing.Rhythm(self.rhythm_name)
@@ -1962,6 +1966,8 @@ class BotController:
         self.farm_activity_target = 0
         self.farm_score_target = 0.0
         self.farm_time_target_seconds = 0
+        self._farm_time_skipped_url = ""
+        self._farm_force_next_activity = False
 
     def has_farm_target(self):
         return bool(
@@ -1969,6 +1975,18 @@ class BotController:
             or self.farm_score_target > 0
             or self.farm_time_target_seconds > 0
         )
+
+    def farm_activity_elapsed(self):
+        """Seconds spent on the current activity (Farm time row)."""
+        if self._activity_started_at is None:
+            return 0.0
+        return max(0.0, time.monotonic() - self._activity_started_at)
+
+    def farm_time_limit_reached(self):
+        """True when the current activity used its Farm time limit."""
+        if not self.has_farm_target() or self.farm_time_target_seconds <= 0:
+            return False
+        return self.farm_activity_elapsed() >= self.farm_time_target_seconds - 1e-9
 
     def _farm_batch_decision(self, completed_activities, target_total):
         """Return the batch stop decision at a result page, or None to continue."""
@@ -2007,10 +2025,7 @@ class BotController:
         if completed is None:
             completed = self.completed_activities
         if elapsed_seconds is None:
-            if self._progress_started_at is not None:
-                elapsed_seconds = max(0.0, time.monotonic() - self._progress_started_at)
-            else:
-                elapsed_seconds = 0.0
+            elapsed_seconds = self.farm_activity_elapsed()
         score = farm.score_percent_from_counts(
             self.score_correct, self.score_total, self.score_available
         )
@@ -2175,11 +2190,32 @@ class BotController:
             self.report_live_action(i18n.t("globalexam.status.login_failed"))
         return ok
 
+    @staticmethod
+    def _activity_key_from_url(url):
+        match = re.search(r"/activity/([^/?#]+)", str(url or ""))
+        return match.group(1) if match else None
+
     async def _ensure_activity_page(self):
         """Make sure the page is on an activity, opening one from home if needed."""
         url = str(getattr(self.page, "url", "") or "")
+        skip_ids = None
         if globalexam.is_activity_page(url):
-            return True
+            if not getattr(self, "_farm_force_next_activity", False):
+                return True
+            # The Farm time limit for this activity is reached: leave it and
+            # open another one from the parcours, skipping the current id.
+            skip_ids = [self._activity_key_from_url(url)] if self._activity_key_from_url(url) else None
+            self._farm_force_next_activity = False
+            try:
+                await self.page.goto(
+                    globalexam.LEVELS_URL,
+                    wait_until="domcontentloaded",
+                    timeout=30000,
+                )
+            except Exception:
+                pass
+            await self._sleep(0.7)
+            await self.close_popups()
         if not globalexam.is_logged_in(self.page):
             if not self.has_globalexam_credentials():
                 self.log(i18n.t("globalexam.log.no_account"))
@@ -2191,9 +2227,14 @@ class BotController:
         self.report_live_action(i18n.t("live.screen.action_activities"))
         self.set_status(i18n.t("globalexam.status.opening_activities"))
         self.log("[GLOBALEXAM] Looking for an available activity...")
-        opened = await globalexam.open_activity(
-            self.page, log=self.log, sleep=self._sleep
-        )
+        if skip_ids:
+            opened = await globalexam.open_activity(
+                self.page, log=self.log, sleep=self._sleep, skip_ids=skip_ids
+            )
+        else:
+            opened = await globalexam.open_activity(
+                self.page, log=self.log, sleep=self._sleep
+            )
         if not opened:
             self.log("[GLOBALEXAM] No activity could be opened automatically.")
             self.set_status(i18n.t("globalexam.status.activities_failed"))
@@ -6198,6 +6239,9 @@ class BotController:
                     self._emit_event("engine_paused", {"reason": "activity"})
                     continue
                 self._fresh_props_url = None
+                self._activity_started_at = time.monotonic()
+                self._farm_time_skipped_url = ""
+                self._farm_force_next_activity = False
 
                 self.current_props = await self.extract_initial_props()
                 if not self.current_props or "examPart" not in self.current_props:
@@ -6259,6 +6303,13 @@ class BotController:
 
                     current_url = self.page.url
                     result_page = await self.on_result_page(current_url)
+                    farm_time_up = (
+                        not result_page
+                        and self.farm_time_target_seconds > 0
+                        and self.has_farm_target()
+                        and current_url != self._farm_time_skipped_url
+                        and self.farm_time_limit_reached()
+                    )
                     # The app JSON is only fresh on a full page load.  Reload
                     # once per activity content URL before reading answers.
                     if (
@@ -6277,11 +6328,30 @@ class BotController:
                         )
                     if not result_page:
                         self.last_result_url = None
-                    if result_page and current_url != self.last_result_url:
+                    if (result_page and current_url != self.last_result_url) or farm_time_up:
                         # Count each result page once; the loop can observe the
                         # same page more than once while it waits/scrolls, even
-                        # after a pause or a relaunch.
-                        self.last_result_url = current_url
+                        # after a pause or a relaunch.  An activity that used
+                        # its Farm time limit also counts as one activity and
+                        # the bot opens the next one.
+                        if result_page:
+                            self.last_result_url = current_url
+                        else:
+                            self._farm_time_skipped_url = current_url
+                            self._farm_force_next_activity = True
+                            self.log(
+                                i18n.t(
+                                    "farm.log.activity_time",
+                                    minutes=max(
+                                        1,
+                                        int(
+                                            round(
+                                                self.farm_time_target_seconds / 60.0
+                                            )
+                                        ),
+                                    ),
+                                )
+                            )
                         completed_activities += 1
                         self.completed_activities = completed_activities
                         if completed_activities < target_total:
@@ -6289,8 +6359,8 @@ class BotController:
                                 self.batch_state_path,
                                 target_total,
                                 completed_activities,
-                                url=self.resume_url or "",
-                                last_result=current_url,
+                                url="" if farm_time_up else (self.resume_url or ""),
+                                last_result="" if farm_time_up else current_url,
                                 batch_id=self.batch_id,
                             )
                         # The saved slide belongs to the activity that just ended;
@@ -6306,7 +6376,8 @@ class BotController:
                             ),
                         )
                         self._emit_progress("running", force=True)
-                        self.log(f"\n[COMPLETED] Activity {completed_activities}/{target_total} finished!")
+                        if result_page:
+                            self.log(f"\n[COMPLETED] Activity {completed_activities}/{target_total} finished!")
 
                         decision = self._farm_batch_decision(
                             completed_activities, target_total
@@ -6390,6 +6461,8 @@ class BotController:
                                 },
                             )
                             self._batch_stop_logged = True
+                            self._activity_started_at = None
+                            self._farm_force_next_activity = False
                             self.running = False
                             break
 
@@ -6407,6 +6480,9 @@ class BotController:
                             continue
 
                         if await self._ensure_activity_page():
+                            self._activity_started_at = time.monotonic()
+                            self._farm_time_skipped_url = ""
+                            self._farm_force_next_activity = False
                             self._fresh_props_url = None
                             self.current_props = await self.extract_initial_props()
                             slide_counter = 0

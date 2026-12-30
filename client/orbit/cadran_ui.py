@@ -2078,6 +2078,16 @@ class CadranMixin:
             wraplength=820,
         )
         target_lbl.pack(anchor="w", pady=(2, 0))
+        total_lbl = c.CTkLabel(
+            inner,
+            text="",
+            text_color=pal["accent"],
+            font=self._cadran_font("body", 10, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=820,
+        )
+        total_lbl.pack(anchor="w", pady=(2, 0))
         overall_bar = cw.CadranBar(
             inner,
             height=10,
@@ -2156,6 +2166,7 @@ class CadranMixin:
         button.pack(side="left")
         self._cadran_farm_btn = button
         self._cadran_farm_target_lbl = target_lbl
+        self._cadran_farm_total_lbl = total_lbl
         self._cadran_farm_status_lbl = status_lbl
         self._cadran_farm_bar = overall_bar
         self._cadran_screens["farm"] = frame
@@ -2347,6 +2358,21 @@ class CadranMixin:
         except Exception:
             pass
 
+        total_text = ""
+        if display_target and display_target.get("activities") and display_target.get("minutes"):
+            total_text = self._tr(
+                "cadran.farm.total",
+                activities=int(display_target["activities"]),
+                minutes=int(display_target["minutes"]),
+                total=farm.format_total(farm.total_time_seconds(display_target)),
+            )
+        total_lbl = getattr(self, "_cadran_farm_total_lbl", None)
+        if total_lbl is not None:
+            try:
+                total_lbl.configure(text=total_text)
+            except Exception:
+                pass
+
         bot = getattr(self, "bot", None)
         running = bool(getattr(bot, "running", False))
         farm_active = bool(getattr(self, "_farm_active", False))
@@ -2360,6 +2386,13 @@ class CadranMixin:
         score = snapshot.get("score")
         score_available = bool(snapshot.get("score_available", False))
         elapsed = float(snapshot.get("elapsed_seconds") or 0.0)
+        if running:
+            activity_elapsed = getattr(bot, "farm_activity_elapsed", None)
+            if callable(activity_elapsed):
+                try:
+                    elapsed = float(activity_elapsed())
+                except Exception:
+                    pass
         if completed_flag:
             farm_payload = last_payload.get("farm") or {}
             completed = max(completed, int(last_payload.get("completed") or 0))
@@ -2367,11 +2400,6 @@ class CadranMixin:
                 score = farm_payload.get("score")
                 score_available = True
             elapsed = float(farm_payload.get("elapsed_seconds") or 0.0)
-            if display_target:
-                elapsed = max(
-                    elapsed,
-                    float(display_target.get("minutes") or 0) * 60.0,
-                )
         prog = farm.progress(
             display_target or {},
             completed=completed,
@@ -2430,10 +2458,7 @@ class CadranMixin:
                 pass
             try:
                 bar = row["bar"]
-                if key == "minutes" and completed_flag and display_target:
-                    ratio = 1.0
-                else:
-                    ratio = ratios.get(key, 0.0)
+                ratio = ratios.get(key, 0.0)
                 if hasattr(bar, "set"):
                     bar.set(ratio, animate=False)
             except Exception:

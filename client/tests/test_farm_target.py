@@ -81,14 +81,23 @@ def test_progress_for_each_target_and_combined():
     assert score_ok["reached"] is True
     assert score_ok["score"] == 90.0
 
+    # Time is a limit per activity, so reaching it does not end the batch.
     time_not_yet = farm.progress(
         {"minutes": 2}, completed=0, elapsed_seconds=119
     )
     assert time_not_yet["reached"] is False
+    assert time_not_yet["met"]["minutes"] is False
     assert time_not_yet["target"]["minutes"] == 2
     time_ok = farm.progress({"minutes": 2}, completed=0, elapsed_seconds=120)
-    assert time_ok["reached"] is True
+    assert time_ok["reached"] is False
+    assert time_ok["met"]["minutes"] is True
     assert time_ok["ratios"]["minutes"] == 1.0
+    # Activities reached ends the batch even when the activity time is not up.
+    activities_early = farm.progress(
+        {"activities": 2, "minutes": 30}, completed=2, elapsed_seconds=300
+    )
+    assert activities_early["reached"] is True
+    assert activities_early["met"]["minutes"] is False
 
     combined = farm.progress(
         {"activities": 5, "score": 80, "minutes": 2},
@@ -117,6 +126,16 @@ def test_progress_for_each_target_and_combined():
     assert farm.format_time(45) == "45 s"
     assert farm.format_time(90) == "1 min 30 s"
     assert farm.format_time(5400) == "1 h 30 min"
+    assert farm.format_total(45) == "45 s"
+    assert farm.format_total(1800) == "30 min"
+    assert farm.format_total(9000) == "2 h 30 min"
+    assert farm.format_total(7200) == "2 h"
+    # Total farm time is the activity count times the time per activity.
+    assert farm.total_time_seconds({"activities": 5, "minutes": 30}) == 5 * 30 * 60
+    assert farm.total_time_seconds({"activities": 1, "minutes": 1}) == 60
+    assert farm.total_time_seconds({"activities": 5}) == 0
+    assert farm.total_time_seconds({"minutes": 30}) == 0
+    assert farm.total_time_seconds({"activities": 1000, "minutes": 1440}) == 1000 * 1440 * 60
 
 
 def test_engine_stops_on_activity_score_time_and_normal_batch():
@@ -159,22 +178,27 @@ def test_engine_stops_on_activity_score_time_and_normal_batch():
 
     controller.clear_farm_target()
     controller.set_farm_target(minutes=1)
-    controller._progress_started_at = time.monotonic() - 61
-    time_done = controller._farm_batch_decision(2, 25)
-    assert time_done["reason"] == "farm_reached"
-    assert time_done["farm"]["elapsed_seconds"] >= 60
-    controller._progress_started_at = None
+    controller._activity_started_at = time.monotonic() - 61
+    # A time-limited activity alone is not a batch target: it caps each
+    # activity and the batch goes on to the next activity.
+    assert controller.farm_time_limit_reached() is True
+    assert controller._farm_batch_decision(2, 25) is None
+    assert controller.farm_progress(2)["elapsed_seconds"] >= 60
+    controller._activity_started_at = None
+    assert controller.farm_activity_elapsed() == 0.0
 
     controller.clear_farm_target()
     controller.score_available = True
     controller.score_correct, controller.score_total = 9, 10
     controller.set_farm_target(activities=2, score=80, minutes=1)
-    controller._progress_started_at = time.monotonic() - 61
+    controller._activity_started_at = time.monotonic() - 61
     assert controller._farm_batch_decision(1, 2) is None
     combined = controller._farm_batch_decision(2, 2)
     assert combined["reason"] == "farm_reached"
     assert combined["reported_target"] == 2
-    controller._progress_started_at = None
+    # The reported time is the current activity time, not the whole batch.
+    assert combined["farm"]["elapsed_seconds"] >= 60
+    controller._activity_started_at = None
 
 
 def test_farm_i18n_keys_exist_in_both_languages():
@@ -284,6 +308,16 @@ def test_farm_reached_state_and_refresh(monkeypatch):
     )
     assert dashboard._cadran_farm_bar.value == pytest.approx(1.0)
     assert dashboard._cadran_farm_rows["score"]["value"].kwargs["text"] == "90 % / 85 %"
+    assert dashboard._cadran_farm_rows["minutes"]["value"].kwargs["text"] == i18n.t(
+        "cadran.farm.progress_time",
+        elapsed=dashboard._cadran_ui.format_duration(120),
+        target=dashboard._cadran_ui.format_duration(600),
+    )
+    # The total time follows the typed fields: activities x time per activity.
+    assert dashboard._cadran_farm_total_lbl.kwargs["text"] == i18n.t(
+        "cadran.farm.total", activities=2, minutes=10, total="20 min"
+    )
+    assert "min per activity" in dashboard._cadran_farm_target_lbl.kwargs["text"]
     assert dashboard._cadran_farm_btn._text == i18n.t("cadran.farm.start")
     # Rebuilding for a theme/language change keeps the typed fields and target.
     dashboard._cadran_rebuild(tab="farm")
@@ -319,4 +353,148 @@ def test_farm_source_is_wired_and_planner_untouched():
     assert app.cadran_widgets.CadranButton is not None
     assert "farm" in cadran.TAB_IDS
     assert cadran.TAB_IDS.index("planner") == 1
-    assert config.CURRENT_VERSION == "3.7.33"
+    assert config.CURRENT_VERSION == "3.7.34"
+
+
+def test_farm_time_limit_opens_the_next_activity(monkeypatch):
+    """A Farm activity that uses its time limit moves to the next one."""
+    import asyncio
+    import re
+    from types import SimpleNamespace
+
+    from client.orbit import engine, globalexam
+
+    logs, events = [], []
+    controller = make_controller(logs=logs, events=events)
+
+    def on_event(name, payload):
+        events.append((name, payload))
+        if name == "batch_complete":
+            controller.shutdown_requested = True
+
+    controller.event_callback = on_event
+    controller.running = True
+    controller.auto_chain = True
+    controller.set_farm_target(activities=3, minutes=30)
+    controller.target_activities = 3
+    controller.start_url = globalexam.HOME_URL
+    controller.set_rhythm("fast")
+    clock = {"elapsed": 0.0}
+    controller.farm_activity_elapsed = lambda: clock["elapsed"]
+
+    visited, opened_skips = [], []
+
+    class FakePage:
+        def __init__(self):
+            self.url = globalexam.HOME_URL
+            self.gotos = []
+
+        def on(self, *_args):
+            pass
+
+        async def goto(self, url, **_kwargs):
+            self.gotos.append(url)
+            self.url = url
+
+        async def reload(self, **_kwargs):
+            pass
+
+        async def evaluate(self, script, payload=None):
+            if script == globalexam._RESULT_PAGE_TEXT_SCRIPT:
+                return {"bravo": False, "back": False}
+            if script == globalexam._POPUP_CLOSE_SCRIPT:
+                return {"closed": False}
+            return None
+
+    page = FakePage()
+
+    async def fake_open_activity(active_page, **kwargs):
+        opened_skips.append(tuple(kwargs.get("skip_ids") or ()))
+        clock["elapsed"] = 0.0
+        active_page.url = f"https://general.global-exam.com/activity/{100 + len(opened_skips)}/content/1"
+        return True
+
+    async def fake_props():
+        match = re.search(r"/activity/(\d+)/content/", page.url)
+        if not match:
+            return None
+        activity_id = int(match.group(1))
+        return {
+            "examPart": {"data": {"id": activity_id, "is_scorable": True}},
+            "examQuestions": {"data": [{"id": activity_id * 10, "exam_answers": []}]},
+            "activityPagination": {"meta": {"current_question_number": 1, "total": 1}},
+        }
+
+    async def fake_solve(q, q_idx, sabotage=False):
+        controller._answer_registered = True
+        controller._answer_kind = ""
+        return True
+
+    async def fake_validate(part_id, q_num):
+        match = re.search(r"/activity/(\d+)/content/", page.url)
+        visited.append(int(match.group(1)))
+        # The activity used its 30-minute limit; no result page is reached.
+        clock["elapsed"] = 31 * 60.0
+        return True
+
+    async def fake_sleep(delay):
+        pass
+
+    async def fake_close():
+        return None
+
+    async def fake_launch(playwright, args):
+        context = SimpleNamespace(pages=[page], close=fake_close)
+        browser = SimpleNamespace(close=fake_close)
+        return context, browser
+
+    controller._launch_browser_context = fake_launch
+    controller.extract_initial_props = fake_props
+    controller.solve_question = fake_solve
+    controller.validate_and_advance = fake_validate
+
+    async def fake_selectors():
+        return {}
+
+    controller.check_selectors = fake_selectors
+    controller._persist_position = lambda: None
+    controller._sleep = fake_sleep
+
+    monkeypatch.setattr(globalexam, "open_activity", fake_open_activity)
+    monkeypatch.setattr(engine.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(engine.orbit_state, "load_batch", lambda *a, **k: None)
+    monkeypatch.setattr(engine.orbit_state, "save_batch", lambda *a, **k: None)
+    monkeypatch.setattr(engine.orbit_state, "clear_batch", lambda *a, **k: None)
+
+    class FakePlaywright:
+        async def __aenter__(self):
+            return SimpleNamespace()
+
+        async def __aexit__(self, *exc_info):
+            return False
+
+    monkeypatch.setattr(
+        "playwright.async_api.async_playwright", lambda: FakePlaywright()
+    )
+
+    asyncio.run(controller._run_engine())
+
+    # Three activities, each one left when its 30-minute limit is reached.
+    assert visited == [101, 102, 103]
+    assert opened_skips == [(), ("101",), ("102",)]
+    assert globalexam.LEVELS_URL in page.gotos
+    complete = [payload for name, payload in events if name == "batch_complete"]
+    assert complete and complete[-1]["completed"] == 3
+    assert complete[-1]["target"] == 3
+    assert complete[-1]["reason"] == "farm_reached"
+    assert any("Time limit reached for this activity" in line for line in logs)
+
+
+def test_farm_total_time_text_in_both_languages():
+    for lang, expected in (
+        ("en", "Total time: 5 × 30 min per activity = 2 h 30 min"),
+        ("fr", "Temps total : 5 × 30 min par activité = 2 h 30 min"),
+    ):
+        assert i18n.translate(lang, "cadran.farm.total", activities=5, minutes=30, total=farm.format_total(9000)) == expected
+        assert "par activité" in i18n.translate(lang, "cadran.farm.time") or "per activity" in i18n.translate(lang, "cadran.farm.time")
+        assert i18n.translate(lang, "farm.log.activity_time", minutes=30)

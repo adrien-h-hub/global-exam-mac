@@ -9,19 +9,19 @@ The updater (`client/launcher.py`) and the release workflow
 
 ```json
 {
-  "version": "3.7.33",
-  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.33/Global-Exam-Bot-3.7.33-macOS.dmg",
+  "version": "3.7.34",
+  "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.34/Global-Exam-Bot-3.7.34-macOS.dmg",
   "sha256": "<64 hex characters>",
   "min_macos": "11.0",
-  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.33/Global-Exam-Bot-3.7.33-windows-x64.zip",
+  "windows_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.34/Global-Exam-Bot-3.7.34-windows-x64.zip",
   "windows_sha256": "<64 hex characters>",
   "min_windows": "10",
   "signed": false,
   "notarized": false,
   "notes": "optional, free text",
   "beta": {
-    "version": "3.7.33-beta.1",
-    "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.33-beta.1/Global-Exam-Bot-3.7.33-beta.1-macOS.dmg",
+    "version": "3.7.34-beta.1",
+    "macos_url": "https://github.com/<owner>/<repo>/releases/download/v3.7.34-beta.1/Global-Exam-Bot-3.7.34-beta.1-macOS.dmg",
     "sha256": "<64 hex characters>",
     "notes": "optional beta notes"
   }

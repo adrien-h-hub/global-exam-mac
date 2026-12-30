@@ -1,9 +1,10 @@
 """Target helpers for the Farm tab (without the semester planner).
 
 A farm target can ask for any mix of completed activities, a cumulative score
-percentage and a time limit.  A field left empty is ignored.  The batch stops
-when every chosen target is reached.  Everything here is pure so it can be
-tested without Tk or a browser.
+percentage and a time limit per activity.  A field left empty is ignored.  The
+time field caps each activity: when it runs out, the bot opens the next
+activity.  The batch stops when the activity count or the score target is
+reached.  Everything here is pure so it can be tested without Tk or a browser.
 """
 
 import math
@@ -120,6 +121,14 @@ def selected(target):
     }
 
 
+def total_time_seconds(target):
+    """Planned total farm time: activity count x time per activity."""
+    target = normalise_target(target)
+    if not target["activities"] or not target["minutes"]:
+        return 0
+    return target["activities"] * target["minutes"] * 60
+
+
 def format_time(seconds):
     """Compact duration for farm logs and progress rows."""
     try:
@@ -134,6 +143,22 @@ def format_time(seconds):
         return f"{minutes} min {secs:02d} s"
     return f"{secs} s"
 
+
+def format_total(seconds):
+    """Compact total time, without the seconds when they are zero."""
+    try:
+        total = max(0, int(round(float(seconds))))
+    except (TypeError, ValueError):
+        total = 0
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours and minutes:
+        return f"{hours} h {minutes:02d} min"
+    if hours:
+        return f"{hours} h"
+    if minutes:
+        return f"{minutes} min"
+    return f"{secs} s"
 
 def score_percent_from_counts(correct, total, available=True):
     """Score percentage, or ``None`` when the page did not show score data."""
@@ -188,11 +213,13 @@ def progress(
         ratios.append(ratio)
         met["score"] = score is not None and score >= target["score"] - 1e-9
     if chosen["minutes"]:
+        # The time target is a limit for one activity, not a batch target.
         ratio = min(1.0, elapsed_seconds / float(target["minutes"] * 60))
         ratios.append(ratio)
         met["minutes"] = elapsed_seconds >= target["minutes"] * 60 - 1e-9
 
     has_target = any(chosen.values())
+    has_completion = bool(chosen["activities"] or chosen["score"])
     return {
         "target": target,
         "chosen": chosen,
@@ -202,6 +229,7 @@ def progress(
         "score_available": score is not None,
         "elapsed_seconds": elapsed_seconds,
         "elapsed_minutes": round(elapsed_minutes, 2),
+        "total_seconds": total_time_seconds(target),
         "ratios": {
             "activities": min(1.0, completed / float(target["activities"]))
             if target["activities"]
@@ -215,7 +243,8 @@ def progress(
         },
         "met": met,
         "reached": bool(
-            has_target and all(met[key] for key in chosen if chosen[key])
+            has_completion
+            and all(met[key] for key in ("activities", "score") if chosen[key])
         ),
         "overall_ratio": (sum(ratios) / len(ratios)) if ratios else 0.0,
     }

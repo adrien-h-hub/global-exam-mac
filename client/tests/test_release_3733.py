@@ -353,7 +353,7 @@ def test_windows_update_helpers_stay_in_place():
 
 def test_release_3733_docs_and_kept_features():
     version = (ROOT / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.33"
+    assert version == "3.7.34"
     notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.33" in notes
     section = notes.split("## 3.7.33", 1)[1].split("\n## ", 1)[0]
@@ -365,10 +365,10 @@ def test_release_3733_docs_and_kept_features():
     assert "/Applications" in section
     assert "## 3.7.32" in notes
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.33" in security
+    assert "Current release: 3.7.34" in security
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
         text = (ROOT / name).read_text(encoding="utf-8")
-        assert "3.7.33" in text
+        assert "3.7.34" in text
     migrations = list((ROOT / "supabase" / "migrations").glob("*.sql"))
     assert not any("3733" in item.name for item in migrations)
     # 3.7.32 skip-as-wrong, 3.7.31 no-self-stop, 3.7.30 matching stay in place.
