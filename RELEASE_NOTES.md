@@ -1,5 +1,25 @@
 # OrbitAutoPilot release notes
 
+## 3.7.36
+
+### Français
+
+Cette version rend clair le refus d'une deuxième copie et confirme la reprise d'un lot enregistré par une ancienne version. Tout reste gratuit, sans migration de base de données et sans nouvelle fenêtre. Les correctifs de la 3.7.35 (page de résultat débloquée, même activité non relancée), 3.7.34, 3.7.33, 3.7.32, 3.7.31, 3.7.30, 3.7.29 et 3.7.28 restent en place.
+
+- **Deuxième copie.** Une seule copie tourne à la fois. Si une autre copie est déjà ouverte (par exemple la copie 24-7), la deuxième s'arrête tout de suite et affiche maintenant un message clair dans une fenêtre : « Global Exam Bot est déjà ouvert ». Le journal dit aussi « Global Exam Bot » au lieu d'OrbitAutoPilot. Deux copies ne peuvent donc pas se disputer le lot ni le profil du navigateur.
+- **Ancien lot enregistré.** Un lot enregistré par une version plus ancienne (par exemple la 3.7.26, sans la liste des activités comptées) se reprend sans problème : l'activité terminée est reconnue par son adresse de résultat et n'est pas rouverte. Un lot arrêté au milieu d'une activité reprend cette activité.
+- **Google Chrome.** Le repli sur Google Chrome quand Chromium n'est pas installé reste pris en charge, comme avant.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.36-windows-x64.zip` et `Global-Exam-Bot-3.7.36-macOS.dmg`.
+
+### English
+
+This release makes the refusal of a second copy clear and confirms the resume of a saved batch written by an older version. Everything stays free, with no database migration and no new window. The 3.7.35 fixes (result page unblocked, same activity not reopened), 3.7.34, 3.7.33, 3.7.32, 3.7.31, 3.7.30, 3.7.29 and 3.7.28 remain in place.
+
+- **Second copy.** Only one copy runs at a time. If another copy is already open (for example the 24-7 copy), the second one stops at once and now shows a clear message in a window: "Global Exam Bot is already open". The log also says "Global Exam Bot" instead of OrbitAutoPilot. Two copies cannot fight over the batch or the browser profile.
+- **Old saved batch.** A batch saved by an older version (for example 3.7.26, without the counted-activity list) resumes normally: the finished activity is recognized by its result address and is not reopened. A batch stopped in the middle of an activity resumes that activity.
+- **Google Chrome.** The fallback to Google Chrome when Chromium is not installed stays supported, as before.
+- **Planned release files.** `Global-Exam-Bot-3.7.36-windows-x64.zip` and `Global-Exam-Bot-3.7.36-macOS.dmg`.
+
 ## 3.7.35
 
 ### Français

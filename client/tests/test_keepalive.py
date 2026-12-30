@@ -112,9 +112,20 @@ def test_main_exits_when_another_copy_holds_the_lock(monkeypatch, capsys):
         def release(self):
             pytest.fail("a lock that was not taken must not be released")
 
+    shown = []
     monkeypatch.setattr(app.keepalive, "SingleInstanceLock", lambda: BusyLock())
+    monkeypatch.setattr(
+        app, "show_info", lambda message, title=None: shown.append((title, message))
+    )
     assert app.main([]) == 0
-    assert "already running" in capsys.readouterr().out.lower()
+    output = capsys.readouterr().out
+    assert "already running" in output.lower()
+    assert "Global Exam Bot" in output
+    # The second copy shows the reason in the app, not only in the log.
+    assert shown and len(shown) == 1
+    title, message = shown[0]
+    assert "already open" in title.lower()
+    assert "Two copies cannot run at the same time" in message
 
 
 # -- login hooks -----------------------------------------------------------

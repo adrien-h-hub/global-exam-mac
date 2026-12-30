@@ -14904,6 +14904,25 @@ def smoke_test(report_path=None):
     return 0 if passed else 1
 
 
+def show_info(message, title=None):
+    """Show a short information dialog; a --windowed .app has no console."""
+    name = f"{config.DISPLAY_NAME} v{CURRENT_VERSION}"
+    try:
+        tk_messagebox.showinfo(title or name, message)
+        return
+    except (tk.TclError, RuntimeError):
+        pass
+    if IS_WINDOWS:
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(
+                0, str(message), title or name, 0x40
+            )
+        except Exception:
+            pass
+
+
 def show_fatal_error(message):
     """Surface a startup failure: a --windowed .app has no console to print to."""
     config.emit(f"[!] FATAL: {message}")
@@ -15139,6 +15158,10 @@ def main(argv=None):
         lock = keepalive.SingleInstanceLock()
         if not lock.acquire():
             config.emit(i18n.t("keepalive.log.already_running"))
+            show_info(
+                i18n.t("keepalive.already_running.body"),
+                i18n.t("keepalive.already_running.title"),
+            )
             return 0
     try:
         return _run_gui(saved_settings, argv)

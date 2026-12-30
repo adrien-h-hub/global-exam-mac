@@ -363,7 +363,11 @@ def test_open_activity_leaves_a_result_text_page_through_the_parcours(monkeypatc
 
 
 def test_resume_on_counted_result_does_not_reopen_the_same_activity(monkeypatch):
-    """A restart with the finished activity still IN_PROGRESS opens the next one."""
+    """A restart with the finished activity still IN_PROGRESS opens the next one.
+
+    The saved batch has the 3.7.26 shape: no ``visited`` list, only the saved
+    result URL.  Updating from 3.7.26 must still skip the finished activity.
+    """
     site = FakeSite()
     site.result_url_mode = True
     page = EngineSitePage(site)
@@ -374,9 +378,8 @@ def test_resume_on_counted_result_does_not_reopen_the_same_activity(monkeypatch)
         "completed": 1,
         "url": ACTIVITY_101_URL,
         "last_result": RESULT_101_URL,
-        "question": 1,
-        "part_id": 101,
-        "visited": ["101"],
+        "question": 0,
+        "part_id": None,
     }
     monkeypatch.setattr(engine.orbit_state, "load_batch", lambda *a, **k: dict(saved))
     monkeypatch.setattr(engine.orbit_state, "save_batch", lambda *a, **k: None)
@@ -452,6 +455,22 @@ def test_same_counted_result_page_never_sticks_on_the_result_page(monkeypatch):
     assert site.opened == [((), ()), (("101",), ("First",))]
 
 
+def test_legacy_saved_batch_skips_from_the_result_url():
+    """A 3.7.26 batch file has no visited list; last_result still skips the activity."""
+    controller = make_controller()
+    controller._seed_batch_activity_skips({"last_result": RESULT_101_URL})
+    assert controller._batch_skip_ids == {"101"}
+    controller._seed_batch_activity_skips(
+        {"last_result": "", "visited": ["7", "8"]}
+    )
+    assert controller._batch_skip_ids == {"7", "8"}
+    # A batch saved mid-activity (no result yet) keeps its activity for the resume.
+    controller._seed_batch_activity_skips({"last_result": "", "visited": []})
+    assert controller._batch_skip_ids == set()
+    controller._remember_activity_skip(RESULT_101_URL, "First")
+    assert controller._batch_skip_args() == (["101"], ["First"])
+
+
 def test_pick_dom_activity_skips_counted_rows():
     rows = [
         {"row_id": "ge-flow-item-7-101", "title": "First", "text": "First"},
@@ -492,7 +511,7 @@ def test_release_3735_docs_and_wiring():
 
     root = Path(__file__).resolve().parents[2]
     version = (root / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.35"
+    assert version == "3.7.36"
     notes = (root / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.35" in notes
     section = notes.split("## 3.7.35", 1)[1].split("\n## ", 1)[0]
@@ -502,10 +521,10 @@ def test_release_3735_docs_and_wiring():
     assert "Global-Exam-Bot-3.7.35-macOS.dmg" in section
     assert "3.7.34" in section
     security = (root / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.35" in security
+    assert "Current release: 3.7.36" in security
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
         text = (root / name).read_text(encoding="utf-8")
-        assert "3.7.35" in text
+        assert "3.7.36" in text
         assert "3.7.20" not in text
     migrations = list((root / "supabase" / "migrations").glob("*.sql"))
     assert not any("3735" in item.name for item in migrations)
