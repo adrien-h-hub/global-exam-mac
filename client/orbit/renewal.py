@@ -62,9 +62,13 @@ def banner(licence, today=None):
     if expired:
         result.update(show=True, expired=True, days_left=0)
     else:
-        days = data.get("days_left")
+        evaluated_days = plans.evaluate_licence(data, today)["days_left"]
+        # With an end date the date is the reference, like the licence column;
+        # a stale payload days_left must not show a different number.
+        has_end_date = bool(data.get("end_date") or data.get("expires_at"))
+        days = evaluated_days if has_end_date else data.get("days_left")
         if not isinstance(days, int) or isinstance(days, bool):
-            days = plans.evaluate_licence(data, today)["days_left"]
+            days = evaluated_days
         if days is None or days > BANNER_DAYS:
             result["days_left"] = days
             return result

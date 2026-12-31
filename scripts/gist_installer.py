@@ -75,11 +75,21 @@ def version_is_newer(candidate, current):
     return bool(candidate_key) and (not current_key or candidate_key > current_key)
 
 
-def fetch_manifest(opener=urllib.request.urlopen):
+def _has_artifact(manifest, platform_key):
+    try:
+        _validate_release(manifest, platform_key)
+        return True
+    except RuntimeError:
+        return False
+
+
+def fetch_manifest(opener=urllib.request.urlopen, platform_key=None):
     """Read every manifest source and return the newest valid one.
 
     The Gist can lag behind a release. Reading both sources means a stale Gist
-    can never make the installer download an older build.
+    can never make the installer download an older build. When two sources
+    carry the same version, the one with the build for this computer wins:
+    the Gist is refreshed before the macOS DMG is attached to the release.
     """
     manifests = []
     last_error = None
@@ -96,7 +106,16 @@ def fetch_manifest(opener=urllib.request.urlopen):
         raise RuntimeError(
             "Cannot read the update manifest. Check your connection: " + str(last_error)
         )
-    return max(manifests, key=lambda item: version_key(item.get("version")))
+    platform_key = platform_key or (
+        "windows" if platform.system() == "Windows" else "macos"
+    )
+    return max(
+        manifests,
+        key=lambda item: (
+            version_key(item.get("version")),
+            _has_artifact(item, platform_key),
+        ),
+    )
 
 
 def sha256_of(path):

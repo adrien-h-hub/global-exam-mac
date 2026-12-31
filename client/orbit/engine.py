@@ -2746,6 +2746,25 @@ class BotController:
             except Exception:
                 pass
 
+    def _same_saved_batch(self, saved, target_total):
+        """True when the saved batch state continues the batch in memory."""
+        return bool(
+            isinstance(saved, dict)
+            and saved.get("target") == target_total
+            and str(saved.get("batch_id") or "")
+            and str(saved.get("batch_id") or "") == str(self.batch_id or "")
+            and int(self.completed_activities or 0) == int(saved.get("completed") or 0)
+        )
+
+    def _reset_batch_score(self):
+        """Start the score, the answers and the clock of a new batch."""
+        self.answers_given = 0
+        self.score_correct = 0
+        self.score_total = 0
+        self.score_available = False
+        self._score_recorded_question = None
+        self._progress_started_at = time.monotonic()
+
     def reset_guard(self):
         """Forget a previous alert before a new or resumed batch."""
         self.guard = guard.GuardWatch()
@@ -6298,6 +6317,7 @@ class BotController:
 
                 target_total = self.target_activities
                 saved = orbit_state.load_batch(self.batch_state_path)
+                resumed_same_batch = self._same_saved_batch(saved, target_total)
                 if saved and saved["target"] == target_total:
                     completed_activities = saved["completed"]
                     self.last_result_url = saved["last_result"] or None
@@ -6331,12 +6351,14 @@ class BotController:
                 self.batch_target = target_total
                 self.completed_activities = completed_activities
                 self.restart_count = 0
-                self.answers_given = 0
-                self.score_correct = 0
-                self.score_total = 0
-                self.score_available = False
-                self._score_recorded_question = None
-                self._progress_started_at = time.monotonic()
+                if not resumed_same_batch:
+                    # Only a new batch starts the score and the clock from
+                    # zero; a pause or a reconnect in the same batch keeps
+                    # them, so a Farm score target and the elapsed time stay
+                    # correct.
+                    self._reset_batch_score()
+                elif self._progress_started_at is None:
+                    self._progress_started_at = time.monotonic()
                 self._last_progress_signature = None
                 self.set_progress(
                     completed_activities / max(1, target_total),
@@ -6515,14 +6537,6 @@ class BotController:
                             reason = decision["reason"]
                             reported_target = decision["reported_target"]
                             orbit_state.clear_batch(self.batch_state_path)
-                            self.resume_url = None
-                            self.last_result_url = None
-                            self.batch_target = 0
-                            self.completed_activities = 0
-                            self.resume_question = 0
-                            self.current_question = 0
-                            self.current_part_id = None
-                            self.current_total_questions = 0
                             if farm_reached:
                                 score_text = (
                                     f"{farm_state['score']:g} %"
@@ -6586,6 +6600,17 @@ class BotController:
                                     "farm": farm_state,
                                 },
                             )
+                            # Reset the batch counters only after the finished
+                            # progress and the completion event carried the
+                            # final numbers (completed/target, questions).
+                            self.resume_url = None
+                            self.last_result_url = None
+                            self.batch_target = 0
+                            self.completed_activities = 0
+                            self.resume_question = 0
+                            self.current_question = 0
+                            self.current_part_id = None
+                            self.current_total_questions = 0
                             self._batch_stop_logged = True
                             self._activity_started_at = None
                             self._farm_force_next_activity = False
@@ -6728,7 +6753,12 @@ class BotController:
                             saved_slide = int(self.resume_question)
                         except (TypeError, ValueError):
                             saved_slide = 0
-                        fast_forward_limit = max(3, min(60, saved_slide + 1))
+                        # Cap by the activity length, not by a fixed 60: a
+                        # saved slide past 60 must still resume in place.
+                        slide_cap = max(1, int(total_q or 0)) + 2
+                        fast_forward_limit = max(
+                            3, min(saved_slide + 1, slide_cap)
+                        )
                         if self.should_fast_forward(q_num) and self.resume_slide_attempts < fast_forward_limit:
                             self.resume_slide_attempts += 1
                             self.log(i18n.t("engine.fast_forward", slide=self.resume_question))

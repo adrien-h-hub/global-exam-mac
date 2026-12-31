@@ -93,6 +93,20 @@ def progress_units(payload):
     return completed
 
 
+def _activity_pause_seconds(payload):
+    """Mean human pause for one activity unit (one activity's questions).
+
+    The engine sends the pause for one question; one batch unit is one
+    activity, so the pause is multiplied by the question count when known.
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    pause = max(0.0, _number(payload.get("pause_seconds"), 0.0))
+    questions = max(0.0, _number(payload.get("questions"), 0.0))
+    if questions > 0:
+        pause *= questions
+    return pause
+
+
 def estimate_remaining(elapsed_seconds, completed, total, samples=None, pause_seconds=0.0):
     """Estimate seconds left from recent samples, else the average pace.
 
@@ -168,7 +182,7 @@ class ProgressTracker:
             units,
             total,
             samples=self.samples,
-            pause_seconds=self.payload.get("pause_seconds") or 0.0,
+            pause_seconds=_activity_pause_seconds(self.payload),
         )
 
     def snapshot(self, now=None):
@@ -213,7 +227,7 @@ def build_snapshot(payload, tracker=None, now=None):
             progress_units(payload),
             target,
             samples=None,
-            pause_seconds=payload.get("pause_seconds") or 0.0,
+            pause_seconds=_activity_pause_seconds(payload),
         )
     available = bool(payload.get("score_available"))
     score = score_percentage(payload.get("correct"), payload.get("score_total"), available)

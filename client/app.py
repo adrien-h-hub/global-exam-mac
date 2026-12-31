@@ -1406,7 +1406,9 @@ class LoginWindow(ctk.CTk):
         self._renew_url = ""
 
         self.hwids = hwids or candidate_hwids()
-        self.session = session or SessionStore(hwid=self.hwids[0])
+        self.session = session or SessionStore(
+            hwid=self.hwids[0], alternate_hwids=self.hwids[1:]
+        )
 
         try:
             from supabase import create_client
@@ -13309,10 +13311,12 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
                 self.set_badge("LIC", "warn" if status == "warn" else "ok", "OFFLINE" if status == "warn" else "OK")
             except Exception:
                 pass
-        elif reason in ("blocked", "expired"):
+        elif status == "fail":
+            # Every refused licence keeps the LIC badge and the history state
+            # in error, not only blocked and expired.
             self._licence_invalid = True
             try:
-                self.set_badge("LIC", "error", reason.upper())
+                self.set_badge("LIC", "error", (reason or "fail").upper())
             except Exception:
                 pass
 
@@ -14990,7 +14994,7 @@ def resume_saved_session(secrets, hwids=None):
         hwids = list(hwids) if hwids is not None else candidate_hwids()
         if not hwids:
             return "no_session", None
-        saved = SessionStore(hwid=hwids[0]).load() or {}
+        saved = SessionStore(hwid=hwids[0], alternate_hwids=hwids[1:]).load() or {}
         username = str(saved.get("username") or "").strip()
         license_key = str(saved.get("license_key") or "").strip()
         if not username or not license_key:
@@ -15334,12 +15338,26 @@ def _run_gui(saved_settings, argv):
                     refresh_plan()
                 dashboard.mainloop()
                 return getattr(dashboard, "exit_code", keepalive.EXIT_OK)
-            if status in ("invalid", "blocked", "expired", "pending", "refused"):
-                message = (
-                    i18n.t("auth." + status)
-                    if status in ("blocked", "expired", "pending", "refused")
-                    else i18n.t("keepalive.log.licence_invalid")
-                )
+            if status in (
+                "invalid",
+                "blocked",
+                "expired",
+                "pending",
+                "refused",
+                "too_many_running",
+                "device_not_registered",
+            ):
+                if status == "too_many_running":
+                    message = i18n.t("auth.too_many_running")
+                elif status == "device_not_registered":
+                    message = i18n.t(
+                        "auth.device_not_registered",
+                        code=(candidate_hwids() or ["?"])[0],
+                    )
+                elif status in ("blocked", "expired", "pending", "refused"):
+                    message = i18n.t("auth." + status)
+                else:
+                    message = i18n.t("keepalive.log.licence_invalid")
                 config.emit(message)
                 return keepalive.EXIT_LICENCE_INVALID
             if (

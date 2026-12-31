@@ -87,6 +87,10 @@ def licence_status(licence, today=None):
         return "blocked"
     if status == "expired":
         return "expired"
+    if status and status != "active":
+        # An unknown licence state (pending, suspended...) is not an active
+        # licence.
+        return "expired"
     end = licence.get("end_date") or licence.get("expires_at")
     end_date = parse_date(end)
     if end_date is not None and today_date(today) > end_date:

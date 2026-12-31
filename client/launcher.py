@@ -1299,7 +1299,11 @@ def build_helper_script(
         + "; do",
         "      orbit_path=\"$orbit_dir/$orbit_name\"",
         f"      if [ \"$orbit_path\" != {target_norm} ]; then",
-        "        rm -rf \"$orbit_path\" >/dev/null 2>&1 || true",
+        # Never delete the legacy bundle name when the target app is missing:
+        # after a failed first swap that would remove the only working app.
+        f"        if [ \"$orbit_name\" = {_shell_quote(target_base)} ] || [ -d {target} ]; then",
+        "          rm -rf \"$orbit_path\" >/dev/null 2>&1 || true",
+        "        fi",
         "      fi",
         "    done",
         "    for orbit_path in \"$orbit_dir\"/.orbit-update.*; do",

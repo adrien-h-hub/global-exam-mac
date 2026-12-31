@@ -977,6 +977,13 @@ async def close_popups(
     except Exception:
         url = ""
     on_result = bool(url and is_result_page(url))
+    if allow_result_skip and not on_result:
+        # The result page can keep an activity-like address and be recognised
+        # only by its text; the guide pop-in must still be dismissed there.
+        try:
+            on_result = await page_shows_result(page)
+        except Exception:
+            on_result = False
     on_activity = bool(url and (is_activity_page(url) or on_result))
     closed_count = 0
     last_key = None
@@ -1817,8 +1824,12 @@ async def open_activity(
     deadline = time.monotonic() + max(1.0, min(10.0, float(timeout)))
     props = await read_page_props(page)
     target = pick_next_activity(props, skip_ids=skip_ids, skip_titles=skip_titles)
+    has_parcours_json = bool(list(iter_mode_activities(props)))
     dom_rows = []
-    while target is None:
+    # The page rows carry no state.  When the parcours JSON is present it is
+    # the authority: a finished or locked parcours must report why instead of
+    # clicking a DONE row for 25 seconds.
+    while target is None and not has_parcours_json:
         dom_rows = await _list_dom_rows(page)
         target = pick_dom_activity(
             dom_rows, skip_ids=skip_ids, skip_titles=skip_titles
@@ -1833,6 +1844,7 @@ async def open_activity(
         await close_popups(page, log=log, sleep=sleep)
         props = await read_page_props(page)
         target = pick_next_activity(props, skip_ids=skip_ids, skip_titles=skip_titles)
+        has_parcours_json = bool(list(iter_mode_activities(props)))
 
     if target is None:
         if props:

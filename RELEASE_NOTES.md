@@ -1,5 +1,43 @@
 # OrbitAutoPilot release notes
 
+## 3.7.40
+
+### Français
+
+Cette version corrige des défauts trouvés pendant une revue du code : la reprise d'un lot garde le score, la page de résultat reconnue par son texte est bien fermée, le parcours terminé donne une raison claire, le support ne contient plus le texte des réponses, la session reste lisible après une connexion sur un autre identifiant machine, le bandeau de renouvellement et la colonne licence montrent le même nombre de jours, et Setup affiche la vraie version installée. Tout reste gratuit, sans migration de base de données et sans nouvelle fenêtre. Les correctifs de la 3.7.39, 3.7.38, 3.7.37, 3.7.36, 3.7.35, 3.7.34, 3.7.33, 3.7.32, 3.7.31, 3.7.30, 3.7.29 et 3.7.28 restent en place. Le Cadran ne change pas.
+
+- **Parcours terminé.** Quand toutes les activités du parcours sont déjà terminées ou verrouillées, le bot le dit tout de suite (« Every activity in the active parcours is already DONE. ») au lieu de cliquer une ligne terminée pendant 25 secondes puis d'échouer cinq fois.
+- **Reprise d'un lot.** Une pause puis Démarrer, ou une reconnexion, dans le même lot garde le score, les réponses comptées et l'heure de début. Un objectif de score Farm n'est plus remis à zéro.
+- **Fin de lot.** Le dernier événement de progression montre le bon total (25 / 25 au lieu de 0 / 25) et le bon nom d'activité.
+- **Page de resultat reconnue par son texte.** La fenêtre « Passer à la suite » est fermée même quand l'adresse ressemble encore à une activité.
+- **Reprise d'une diapositive avancée.** La reprise d'une activité de plus de 60 questions ne s'arrête plus au clic 60.
+- **Temps restant.** Le temps restant affiche compte la pause entre les questions pour chaque question de l'activité.
+- **Support.** Le fichier journal du paquet de support masque maintenant le texte des réponses et des options.
+- **Session.** Après une connexion sur un autre identifiant machine (adresse MAC ou UUID), l'application retrouve la session enregistrée au lancement suivant.
+- **Jours restants.** Le bandeau de renouvellement et la colonne licence utilisent la date de fin : ils montrent le même nombre de jours.
+- **Licence refusee.** Toute licence refusée avant un lot met le badge LIC en erreur. Le démarrage 24-7 affiche le message clair pour « deux ordinateurs » et « nouvel ordinateur » au lieu de demander le mot de passe. Un état de licence inconnu n'est plus affiché comme actif.
+- **Setup.** L'application Setup affiche la version installée (3.7.40) au lieu de 3.5.9.
+- **Mise à jour.** Si deux sources de manifeste portent la même version, l'installateur prend celle qui contient le fichier pour cet ordinateur. Une mise à jour ratée ne supprime plus l'ancienne application portant l'ancien nom.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.40-windows-x64.zip` et `Global-Exam-Bot-3.7.40-macOS.dmg`.
+
+### English
+
+This release fixes defects found in a code review: a batch resume keeps the score, a result page recognised by its text is dismissed, a finished parcours gives a clear reason, the support bundle no longer contains answer text, the session stays readable after a login that matched another machine fingerprint, the renewal banner and the licence column show the same days left, and Setup shows the real installed version. Everything stays free, with no database migration and no new window. The 3.7.39, 3.7.38, 3.7.37, 3.7.36, 3.7.35, 3.7.34, 3.7.33, 3.7.32, 3.7.31, 3.7.30, 3.7.29 and 3.7.28 fixes remain in place. The Cadran does not change.
+
+- **Finished parcours.** When every activity in the parcours is already DONE or LOCKED, the bot says so at once ("Every activity in the active parcours is already DONE.") instead of clicking a DONE row for 25 seconds and then failing five times.
+- **Batch resume.** A pause then Start, or a reconnect, in the same batch keeps the score, the counted answers and the start time. A Farm score target is no longer reset to zero.
+- **Batch end.** The last progress event shows the right numbers (25 / 25 instead of 0 / 25) and the right activity name.
+- **Result page recognised by its text.** The "Passer a la suite" guide pop-in is dismissed even when the address still looks like an activity.
+- **Resume on a late slide.** Resuming an activity with more than 60 questions no longer stops at click 60.
+- **Time left.** The remaining-time label now counts the pause between questions for each question of the activity.
+- **Support.** The log file in the support bundle now masks answer and option text.
+- **Session.** After a login that matched another machine fingerprint (MAC address or UUID), the app finds the saved session at the next launch.
+- **Days left.** The renewal banner and the licence column use the end date: they show the same number of days.
+- **Refused licence.** Every licence refused before a batch sets the LIC badge to error. The 24-7 start shows the clear "two computers" and "new computer" messages instead of asking for the password. An unknown licence state is no longer shown as active.
+- **Setup.** The Setup app shows the installed version (3.7.40) instead of 3.5.9.
+- **Update.** When two manifest sources carry the same version, the installer picks the one with the build for this computer. A failed update no longer removes the old app that still carries the old name. The Gist manifest now gets the final manifest with the macOS DMG, the "notarized" flag reports the real Apple notarization, and the arm64 DMG smoke test runs on an available GitHub runner.
+- **Planned release files.** `Global-Exam-Bot-3.7.40-windows-x64.zip` and `Global-Exam-Bot-3.7.40-macOS.dmg`.
+
 ## 3.7.39
 
 ### Français

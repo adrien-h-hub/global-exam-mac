@@ -150,7 +150,7 @@ jobs:
     outputs:
       dmg: ${{ steps.dmg.outputs.path }}
       signed: ${{ steps.signing.outputs.enabled }}
-      notarized: ${{ steps.signing.outputs.enabled }}
+      notarized: ${{ steps.notarize.outcome == 'success' }}
     # macos-13 was retired by GitHub on 4 December 2025; macos-15-intel is the
     # supported Intel runner where the universal2 wheel merge is valid.
     runs-on: macos-15-intel
@@ -419,6 +419,7 @@ jobs:
           codesign --force --timestamp --sign "$IDENTITY" "${{ steps.dmg.outputs.path }}"
 
       - name: Notarize and staple
+        id: notarize
         if: steps.signing.outputs.enabled == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -460,7 +461,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26
+          - runner: macos-15
             arch: arm64
           - runner: macos-15-intel
             arch: x86_64
@@ -645,33 +646,6 @@ jobs:
           fi
           gh release upload "$TAG" "$WINDOWS_ZIP" "$MANIFEST" --clobber
 
-      - name: Refresh the Windows update Gist (optional)
-        env:
-          GIST_ID: ${{ secrets.WINDOWS_GIST_ID }}
-          GIST_TOKEN: ${{ secrets.WINDOWS_GIST_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${GIST_ID:-}" ] || [ -z "${GIST_TOKEN:-}" ]; then
-            echo "::notice::WINDOWS_GIST_ID / WINDOWS_GIST_TOKEN absent; skipping Gist refresh."
-            exit 0
-          fi
-          python3 - <<'PY'
-          import json
-          import pathlib
-
-          manifest = json.loads(
-              pathlib.Path("downloaded/manifest.json").read_text(encoding="utf-8")
-          )
-          payload = {"files": {"manifest.json": {"content": json.dumps(manifest, indent=2)}}}
-          pathlib.Path("gist-payload.json").write_text(json.dumps(payload), encoding="utf-8")
-          PY
-          curl -fsS -X PATCH \
-            -H "Authorization: Bearer $GIST_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/gists/$GIST_ID" \
-            --data-binary @gist-payload.json > /dev/null
-          echo "Windows Gist manifest refreshed."
-
   publish-macos:
     name: Attach macOS DMG and update manifest
     needs:
@@ -739,6 +713,33 @@ jobs:
           print(json.dumps(data, indent=2))
           PY
           gh release upload "$TAG" "$DMG" downloaded/manifest.json --clobber
+
+      - name: Refresh the update Gist with the final manifest (optional)
+        env:
+          GIST_ID: ${{ secrets.WINDOWS_GIST_ID }}
+          GIST_TOKEN: ${{ secrets.WINDOWS_GIST_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GIST_ID:-}" ] || [ -z "${GIST_TOKEN:-}" ]; then
+            echo "::notice::WINDOWS_GIST_ID / WINDOWS_GIST_TOKEN absent; skipping Gist refresh."
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json
+          import pathlib
+
+          manifest = json.loads(
+              pathlib.Path("downloaded/manifest.json").read_text(encoding="utf-8")
+          )
+          payload = {"files": {"manifest.json": {"content": json.dumps(manifest, indent=2)}}}
+          pathlib.Path("gist-payload.json").write_text(json.dumps(payload), encoding="utf-8")
+          PY
+          curl -fsS -X PATCH \
+            -H "Authorization: Bearer $GIST_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/gists/$GIST_ID" \
+            --data-binary @gist-payload.json > /dev/null
+          echo "Update Gist manifest refreshed."
 
   verify-release:
     name: Verify published release assets

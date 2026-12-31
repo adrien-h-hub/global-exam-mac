@@ -779,7 +779,7 @@ def write_support_bundle(
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
         bundle.writestr("diagnostics.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
         bundle.writestr("diagnostics.txt", format_diagnostics(report) + "\n")
-        lines = recent_log_lines(log_path, limit=limit)
+        lines = redact_log_lines(recent_log_lines(log_path, limit=limit))
         if lines:
             bundle.writestr("orbitautopilot.log", "\n".join(lines) + "\n")
     config.restrict_permissions(archive, 0o600)

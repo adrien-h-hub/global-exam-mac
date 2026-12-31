@@ -138,7 +138,7 @@ def test_workflow_gates_signing_behind_all_five_secrets():
 def test_workflow_builds_tests_universal2_dmg_and_manifest():
     body = read(WORKFLOW)
     assert "python -m pytest client/tests -q" in body
-    assert "runs-on: macos-15-intel" in body and "macos-26" in body
+    assert "runs-on: macos-15-intel" in body and "macos-15" in body
     assert "python-3.11.9-macos11.pkg" in body
     assert "--target-arch universal2" in body
     assert "lipo -archs" in read(SCRIPTS / "verify_bundle.sh")
@@ -201,7 +201,7 @@ def test_workflow_runs_a_live_dmg_smoke_test_on_a_macos_runner():
     assert "Live DMG smoke test" in body
     smoke = body.split("Live DMG smoke test")[1]
     assert "runs-on: ${{ matrix.runner }}" in smoke
-    assert "macos-26" in smoke and "macos-15-intel" in smoke
+    assert "macos-15" in smoke and "macos-15-intel" in smoke
     assert "hdiutil attach" in body
     assert "--smoke-test" in body
     assert "dmg_smoke_test.py" in body
@@ -327,7 +327,7 @@ def test_workflow_is_valid_yaml_with_the_expected_jobs():
     assert "needs.macos.result == 'success'" in publish_macos_if
     assert "needs.publish.result == 'success'" in publish_macos_if
     smoke_runners = {entry["runner"] for entry in jobs["smoke"]["strategy"]["matrix"]["include"]}
-    assert smoke_runners == {"macos-26", "macos-15-intel"}
+    assert smoke_runners == {"macos-15", "macos-15-intel"}
     assert jobs["smoke"]["needs"] == "macos"
     macos_steps = str(jobs["macos"]["steps"])
     assert "--target-arch universal2" in macos_steps

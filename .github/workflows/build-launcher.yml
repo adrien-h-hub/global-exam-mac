@@ -39,6 +39,7 @@ jobs:
           --name "Global Exam Bot Setup"
           --icon "assets/launcher.ico"
           --add-data "assets/launcher_logo.png;assets"
+          --add-data "client/VERSION;client"
           launcher.py
 
       - name: Name the setup file
@@ -89,6 +90,7 @@ jobs:
           --name "Global Exam Bot Setup"
           --icon "assets/OrbitAutoPilot.icns"
           --add-data "assets/launcher_logo.png:assets"
+          --add-data "client/VERSION:client"
           launcher.py
 
       - name: Zip the single-architecture app
