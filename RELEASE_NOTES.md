@@ -1,5 +1,23 @@
 # OrbitAutoPilot release notes
 
+## 3.7.39
+
+### Français
+
+Cette version corrige la récupération d'un lot qui ne trouve pas d'activité : chaque nouvelle tentative recharge maintenant la page du parcours avant de réessayer, et un lot Farm garde ses limites quand le navigateur se reconnecte. Les correctifs de la 3.7.38 (enchaînement des activités et temps par activité modifié), 3.7.37 (fenêtre de mise à jour à chaque lancement), 3.7.36, 3.7.35, 3.7.34, 3.7.33, 3.7.32, 3.7.31, 3.7.30, 3.7.29 et 3.7.28 restent en place. Le Cadran ne change pas.
+
+- **Récupération de la page après un problème.** Quand le bot ne peut pas ouvrir l'activité au démarrage ou à la reprise d'un lot, il affiche « Récupération de la page après un problème (1/5)... ». Chaque nouvelle tentative recharge maintenant la page du parcours (rechargement ou retour au parcours, fermeture des pop-ups, reconnexion du compte si besoin) avant de réessayer. Cause : la récupération fermait seulement les pop-ups ; une page de parcours mal chargée restait identique pendant les 5 tentatives, puis le lot s'arrêtait. Une pause manuelle arrête aussi la récupération tout de suite. Après 5 tentatives, le lot s'arrête avec la raison claire « Lot arrêté : l'activité ne s'est pas ouverte » et la ligne `[BATCH STOP]` dans le journal.
+- **Lot Farm après reconnexion.** Si le navigateur se reconnecte pendant un lot Farm, la reprise garde les limites Farm (nombre d'activités, score, temps par activité) et le nombre d'activités du lot. Cause : la reprise après reconnexion passait par un démarrage normal qui effaçait les limites Farm.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.39-windows-x64.zip` et `Global-Exam-Bot-3.7.39-macOS.dmg`.
+
+### English
+
+This release fixes the recovery of a batch that cannot open an activity: each new try now reloads the parcours page before it retries, and a Farm batch keeps its limits when the browser reconnects. The 3.7.38 fixes (activity chaining and changed time per activity), 3.7.37 fix (update popup at every launch), 3.7.36, 3.7.35, 3.7.34, 3.7.33, 3.7.32, 3.7.31, 3.7.30, 3.7.29 and 3.7.28 fixes remain in place. The Cadran does not change.
+
+- **Recovering the page after a problem.** When the bot cannot open the activity at batch start or resume, it shows "Recovering the page after a problem (1/5)...". Each new try now reloads the parcours page (reload or return to the parcours, close pop-ups, sign in again if needed) before it retries. Cause: the recovery only closed pop-ups; a badly loaded parcours page stayed the same for all 5 tries, then the batch stopped. A manual pause now stops the recovery at once. After 5 tries, the batch stops with the clear reason "Batch stopped: the activity did not open" and the `[BATCH STOP]` line in the log.
+- **Farm batch after a reconnect.** When the browser reconnects during a Farm batch, the resume keeps the Farm limits (activity count, score, time per activity) and the activity count of the batch. Cause: the resume after a reconnect went through a normal start that cleared the Farm limits.
+- **Planned release files.** `Global-Exam-Bot-3.7.39-windows-x64.zip` and `Global-Exam-Bot-3.7.39-macOS.dmg`.
+
 ## 3.7.38
 
 ### Français

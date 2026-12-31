@@ -12942,7 +12942,11 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
     def start_bot(self):
         if self.bot.running or getattr(self, "_preflight_running", False):
             return
-        if not getattr(self, "_farm_start_requested", False):
+        # A resume after a browser reconnect keeps the Farm limits of the
+        # running batch; only a fresh Start clears them.
+        if not getattr(self, "_farm_start_requested", False) and not getattr(
+            self, "_farm_active", False
+        ):
             clearer = getattr(self, "_clear_farm_batch", None)
             if callable(clearer):
                 clearer()
@@ -13425,6 +13429,9 @@ class GlobalExamDashboard(cadran_ui.CadranMixin, ctk.CTk):
         if getattr(self, "_farm_start_requested", False):
             self._farm_active = True
             self._farm_start_requested = False
+            self._farm_running_started = True
+        elif getattr(self, "_farm_active", False):
+            # Resume after a reconnect: keep the Farm limits of the batch.
             self._farm_running_started = True
         else:
             self._farm_running_started = False

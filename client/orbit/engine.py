@@ -2380,8 +2380,75 @@ class BotController:
         self._batch_stop_logged = True
         return label
 
+    async def _recover_activity_page_for_retry(self):
+        """Reload the parcours page so the next open attempt starts clean.
+
+        Closing pop-ups alone left a stale or half-loaded parcours page in
+        place, so every retry failed the same way.  A fresh page load gives
+        the activity opener a new document and fresh JSON.
+        """
+        page = getattr(self, "page", None)
+        if page is None:
+            return False
+        try:
+            await self.dismiss_cookie_popup()
+        except Exception:
+            pass
+        try:
+            await self.close_popups()
+        except Exception:
+            pass
+        try:
+            await globalexam.dismiss_unknown_popup(
+                page, log=self.log, sleep=self._sleep
+            )
+        except Exception:
+            pass
+        try:
+            if await globalexam.looks_logged_out(page):
+                if self.has_globalexam_credentials():
+                    await self._login_globalexam()
+        except Exception:
+            pass
+        url = str(getattr(page, "url", "") or "")
+        try:
+            if globalexam.is_levels_page(url):
+                reload = getattr(page, "reload", None)
+                if callable(reload):
+                    self.log(
+                        i18n.t("engine.activity_reload_retry", url=url[:200])
+                    )
+                    await reload(wait_until="domcontentloaded", timeout=15000)
+            else:
+                goto = getattr(page, "goto", None)
+                if callable(goto):
+                    self.log(
+                        i18n.t(
+                            "engine.activity_reload_retry",
+                            url=globalexam.LEVELS_URL,
+                        )
+                    )
+                    await goto(
+                        globalexam.LEVELS_URL,
+                        wait_until="domcontentloaded",
+                        timeout=30000,
+                    )
+        except Exception as exc:
+            first_line = (
+                str(exc).strip().splitlines()[0][:160]
+                if str(exc).strip()
+                else exc.__class__.__name__
+            )
+            self.log(f"[RECOVERY] Parcours reload failed: {first_line}")
+        try:
+            await self.dismiss_cookie_popup()
+            await self.close_popups()
+        except Exception:
+            pass
+        return True
+
     async def _ensure_activity_page_with_retry(self, attempts=ACTIVITY_OPEN_RETRIES):
-        """Wait for the activity page, close pop-ups and retry before stopping."""
+        """Wait for the activity page, recover the page and retry before stopping."""
         attempts = max(1, int(attempts))
         for attempt in range(1, attempts + 1):
             if self.shutdown_requested:
@@ -2405,21 +2472,13 @@ class BotController:
                 i18n.t("engine.recovery_status", attempt=attempt, max=attempts)
             )
             self.report_live_action(i18n.t("live.screen.action_waiting_activity"))
-            await self._sleep(
+            waited = await self._sleep(
                 min(RECOVERY_WAIT_MAX_SECONDS, RECOVERY_WAIT_SECONDS * attempt)
             )
+            if waited is False or self.shutdown_requested:
+                return False
             try:
-                await self.dismiss_cookie_popup()
-                await self.close_popups()
-                await globalexam.dismiss_unknown_popup(
-                    self.page, log=self.log, sleep=self._sleep
-                )
-            except Exception:
-                pass
-            try:
-                if await globalexam.looks_logged_out(self.page):
-                    if self.has_globalexam_credentials():
-                        await self._login_globalexam()
+                await self._recover_activity_page_for_retry()
             except Exception:
                 pass
         return False
