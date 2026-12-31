@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_release_3732_docs_and_kept_features():
     version = (ROOT / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.40"
+    assert version == "3.7.41"
     notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.32" in notes
     section = notes.split("## 3.7.32", 1)[1].split("\n## ", 1)[0]
@@ -22,10 +22,10 @@ def test_release_3732_docs_and_kept_features():
     assert "wrong answer" in section
     assert "## 3.7.31" in notes
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.40" in security
+    assert "Current release: 3.7.41" in security
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
         text = (ROOT / name).read_text(encoding="utf-8")
-        assert "3.7.40" in text
+        assert "3.7.41" in text
     migrations = list((ROOT / "supabase" / "migrations").glob("*.sql"))
     assert not any("3732" in item.name for item in migrations)
 

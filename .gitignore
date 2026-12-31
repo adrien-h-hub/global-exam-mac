@@ -14,3 +14,7 @@ dist/
 ge_secrets.json
 ge_keystore.json
 bot_browser_profile*/
+
+# Local live-test login and report (never commit)
+.live_test.env
+live_test_report.json

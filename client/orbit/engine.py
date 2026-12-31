@@ -779,6 +779,41 @@ _FILLED_BLANKS_SCRIPT = r"""
             && style.visibility !== 'hidden'
             && parseFloat(style.opacity || '1') >= 0.2;
     };
+    // Real GlobalExam "Choose the corresponding term(s)" slides (seen live on
+    // 3.7.40): each blank is a visible [data-name="user-answer-container"] span
+    // and the word pool is [data-name="exam-answer-container"] with one
+    // draggable button per word.  The generic dashed-border scan below also
+    // caught decoy elements elsewhere on the page (11 "blanks" for 3 real
+    // ones), so the answer never counted as complete.
+    const siteBlanks = Array.from(document.querySelectorAll('[data-name="user-answer-container"]')).filter(visible);
+    if (siteBlanks.length) {
+        let filled = 0;
+        const empty = [];
+        const filledWords = [];
+        for (let index = 0; index < siteBlanks.length; index += 1) {
+            const el = siteBlanks[index];
+            const text = norm(el.innerText || el.textContent || '');
+            if (!text || placeholder.test(text)) {
+                empty.push(index);
+                continue;
+            }
+            filled += 1;
+            filledWords.push(text.toLowerCase());
+        }
+        const poolButtons = Array.from(
+            document.querySelectorAll('[data-name="exam-answer-container"] button')
+        ).filter((el) => visible(el) && !el.closest('[data-name="user-answer-container"]'));
+        return {
+            detected: true,
+            filled: filled,
+            total: siteBlanks.length,
+            empty: empty,
+            filled_words: filledWords,
+            pool: poolButtons.length,
+            placed: filled,
+            pool_words: poolButtons.map((el) => norm(el.innerText || el.textContent || '').toLowerCase()).filter(Boolean),
+        };
+    }
     const blankLike = (el) => {
         if (el.hasAttribute('data-blank') || el.hasAttribute('data-slot')) return true;
         if (el.getAttribute('contenteditable') === 'true') return true;
@@ -879,6 +914,15 @@ _WORD_ORDER_STATE_SCRIPT = r"""
         order_ok: false,
     };
     if (!scope) return empty;
+    // Real GlobalExam fill-in-the-blank slides use several (2+) small
+    // [data-name="user-answer-container"] drop zones in the sentence (class
+    // includes "drop-zone"). That is a term-placement slide, not one word-order
+    // box: leave it to the placement solver. A word-order slide keeps a single
+    // box, so it still goes through the box logic below (seen live on 3.7.40).
+    const siteBlankNodes = Array.from(
+        scope.querySelectorAll('[data-name="user-answer-container"]')
+    ).filter(visible);
+    if (siteBlankNodes.length >= 2) return empty;
     document.querySelectorAll('[data-orbit-word-zone]').forEach((el) => {
         delete el.dataset.orbitWordZone;
         delete el.dataset.orbitWordIndex;
@@ -3303,6 +3347,18 @@ class BotController:
         if await self._cookie_target_is_visible():
             if await self.hide_cookie_popup():
                 return label
+            # The real Didomi dialog (seen live on 3.7.40) sometimes ignores the
+            # mouse click and keeps its "OK pour moi" button; the general pop-up
+            # closer handles it, so try it before giving up.
+            try:
+                await globalexam.close_popups(
+                    self.page, log=self.log, sleep=self._sleep
+                )
+            except Exception:
+                pass
+            if not await self._cookie_target_is_visible():
+                self.log(f"[COOKIE] Closed the cookie popup: '{label}'.")
+                return label
             self.log("[COOKIE] The cookie popup is still visible after the click.")
             return None
         if action == "close":
@@ -4933,13 +4989,26 @@ class BotController:
             if isinstance(raw_filled_words, list)
             else []
         )
-        return {
+        result = {
             "detected": bool(state.get("detected")),
             "filled": filled,
             "total": total,
             "empty": empty,
             "filled_words": filled_words,
         }
+        # The real-site term-placement widget also reports how many word tiles
+        # are still in the pool; placement_fill_complete needs that count.
+        if "pool" in state:
+            try:
+                result["pool"] = int(state.get("pool") or 0)
+            except (TypeError, ValueError):
+                result["pool"] = 0
+        if "placed" in state:
+            try:
+                result["placed"] = int(state.get("placed") or 0)
+            except (TypeError, ValueError):
+                result["placed"] = filled
+        return result
 
     async def _click_choice_answer(
         self,

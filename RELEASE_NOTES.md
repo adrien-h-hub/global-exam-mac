@@ -1,5 +1,27 @@
 # OrbitAutoPilot release notes
 
+## 3.7.41
+
+### Français
+
+Cette version corrige des défauts trouvés par un test réel du moteur sur le site GlobalExam, avec le parcours « Jeux vidéo ».
+
+- **Choix de mots dans les phrases à trous.** Sur une diapositive « Choose the corresponding term(s) to fill in the blank(s) », le moteur comptait 11 « trous » au lieu des 3 vrais, prenait un trou pour une case de remise en ordre, recliquait sans fin les mêmes mots puis passait la question. Il utilise maintenant les vrais contenants du site (`user-answer-container` et `exam-answer-container`). Les 3 mots sont posés, validés et la diapositive avance.
+- **Remise en ordre des mots.** La phrase à reconstituer n'est plus confondue avec une phrase à trous : les mots sont posés dans l'ordre, la diapositive est validée.
+- **Fenêtre de cookies.** La fenêtre de consentement Didomi (« OK pour moi ») bloquait parfois le bouton Valider et faisait passer une question. Le moteur essaie maintenant le fermeur général de fenêtres avant d'abandonner.
+- **Test réel réutilisable.** `scripts/live_test.py` lance le vrai moteur, sans interface, sur le vrai site. Le mot de passe se lit dans `GLOBALEXAM_EMAIL` / `GLOBALEXAM_PASSWORD` ou dans le fichier `.live_test.env` ignoré par Git. Le script écrit un rapport JSON sans identifiants.
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.41-windows-x64.zip` et `Global-Exam-Bot-3.7.41-macOS.dmg`.
+
+### English
+
+This release fixes defects found by a real live test of the engine on the GlobalExam site, with the "Jeux vidéo" parcours.
+
+- **Word choice in gap-fill sentences.** On a "Choose the corresponding term(s) to fill in the blank(s)" slide, the engine counted 11 "blanks" instead of the 3 real ones, took one blank for a word-order box, clicked the same words again and again and then skipped the question. It now uses the real site containers (`user-answer-container` and `exam-answer-container`). The 3 words are placed, validated and the slide advances.
+- **Word ordering.** The sentence to rebuild is no longer confused with a gap-fill sentence: the words are placed in order and the slide is validated.
+- **Cookie dialog.** The Didomi consent dialog ("OK pour moi") sometimes blocked the Valider button and made the bot skip a question. The engine now tries the general pop-up closer before giving up.
+- **Rerunnable live test.** `scripts/live_test.py` drives the real engine, headless, against the real site. The password is read from `GLOBALEXAM_EMAIL` / `GLOBALEXAM_PASSWORD` or from the git-ignored `.live_test.env` file. The script writes a JSON report with no credentials.
+- **Planned release files.** `Global-Exam-Bot-3.7.41-windows-x64.zip` and `Global-Exam-Bot-3.7.41-macOS.dmg`.
+
 ## 3.7.40
 
 ### Français

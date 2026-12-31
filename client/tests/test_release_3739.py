@@ -15,7 +15,7 @@ ACTIVITY_URL = "https://general.global-exam.com/activity/101/content/1"
 
 def test_release_3739_docs_and_kept_fixes():
     version = (ROOT / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.40"
+    assert version == "3.7.41"
     notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.39" in notes
     section = notes.split("## 3.7.39", 1)[1].split("\n## ", 1)[0]
@@ -27,10 +27,10 @@ def test_release_3739_docs_and_kept_fixes():
     for old in ("## 3.7.38", "## 3.7.37", "## 3.7.36", "## 3.7.35"):
         assert old in notes
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.40" in security
+    assert "Current release: 3.7.41" in security
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
         text = (ROOT / name).read_text(encoding="utf-8")
-        assert "3.7.40" in text
+        assert "3.7.41" in text
     migrations = list((ROOT / "supabase" / "migrations").glob("*.sql"))
     assert not any("3739" in item.name for item in migrations)
 
