@@ -1,4 +1,4 @@
-"""Tests for the live fixes in 3.7.41.
+"""Tests for the live fixes in 3.7.42.
 
 The real GlobalExam "Choose the corresponding term(s) to fill in the blank(s)"
 slide (FILL_BLANK_SELECT) has one [data-name="user-answer-container"] drop zone
@@ -251,7 +251,7 @@ def test_cookie_popup_falls_back_to_the_general_closer(monkeypatch):
 
 def test_release_3741_docs_and_version():
     version = (ROOT / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.41"
+    assert version == "3.7.42"
     notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.41" in notes
     section = notes.split("## 3.7.41", 1)[1].split("\n## ", 1)[0]
@@ -262,9 +262,9 @@ def test_release_3741_docs_and_version():
     assert "scripts/live_test.py" in section
     assert "## 3.7.40" in notes
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.41" in security
+    assert "Current release: 3.7.42" in security
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
-        assert "3.7.41" in (ROOT / name).read_text(encoding="utf-8")
+        assert "3.7.42" in (ROOT / name).read_text(encoding="utf-8")
     gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     assert ".live_test.env" in gitignore
     assert "live_test_report.json" in gitignore

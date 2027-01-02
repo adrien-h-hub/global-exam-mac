@@ -678,8 +678,17 @@ def create_ticket(
         if isinstance(report, dict) and report:
             alert_kwargs["report"] = report
         discord_alert.notify_ticket_saved(**alert_kwargs)
-    except Exception:
-        pass
+    except Exception as exc:
+        # The ticket is saved; a Discord problem must never fail it, but it
+        # must leave a line in the log so a missed alert cannot go silent.
+        from . import config
+
+        detail = str(exc).strip().splitlines()[0][:160] if str(exc).strip() else ""
+        suffix = f" ({detail})" if detail else ""
+        config.emit(
+            f"[DISCORD] Ticket alert failed for ticket #{number}: "
+            f"{exc.__class__.__name__}{suffix}"
+        )
     return {"ok": True, "ticket_number": number}
 
 

@@ -2335,6 +2335,14 @@ class BotController:
             opened = await globalexam.open_activity(
                 self.page, log=self.log, sleep=self._sleep
             )
+        if opened and not (
+            globalexam.is_activity_page(str(getattr(self.page, "url", "") or ""))
+            and not await self.on_result_page()
+        ):
+            # A click reported as successful can still leave the result page on
+            # screen.  Do not return "on an activity" in that case.
+            self.log("[GLOBALEXAM] The activity page is still not shown after the click.")
+            opened = False
         if not opened:
             self.log("[GLOBALEXAM] No activity could be opened automatically.")
             self.set_status(i18n.t("globalexam.status.activities_failed"))
@@ -2491,40 +2499,153 @@ class BotController:
             pass
         return True
 
-    async def _ensure_activity_page_with_retry(self, attempts=ACTIVITY_OPEN_RETRIES):
-        """Wait for the activity page, recover the page and retry before stopping."""
-        attempts = max(1, int(attempts))
-        for attempt in range(1, attempts + 1):
-            if self.shutdown_requested:
-                return False
-            try:
-                if await self._ensure_activity_page():
-                    return True
-            except Exception as exc:
-                first_line = str(exc).strip().splitlines()[0][:160] if str(exc).strip() else exc.__class__.__name__
-                self.log(f"[RECOVERY] Activity page not ready: {first_line}")
-            if attempt >= attempts:
-                break
-            self.log(
-                i18n.t(
-                    "engine.activity_open_retry",
-                    attempt=attempt,
-                    max=attempts,
-                )
+    async def _full_page_reload_for_retry(self):
+        """Fresh document: go to the site home, then open the parcours page."""
+        page = getattr(self, "page", None)
+        if page is None:
+            return False
+        self.log(i18n.t("engine.activity_full_reload"))
+        try:
+            await self.dismiss_cookie_popup()
+        except Exception:
+            pass
+        try:
+            await self.close_popups()
+        except Exception:
+            pass
+        try:
+            await globalexam.dismiss_unknown_popup(
+                page, log=self.log, sleep=self._sleep
             )
+        except Exception:
+            pass
+        goto = getattr(page, "goto", None)
+        if callable(goto):
+            for url in (globalexam.HOME_URL, globalexam.LEVELS_URL):
+                try:
+                    await goto(url, wait_until="domcontentloaded", timeout=30000)
+                except Exception as exc:
+                    first_line = (
+                        str(exc).strip().splitlines()[0][:160]
+                        if str(exc).strip()
+                        else exc.__class__.__name__
+                    )
+                    self.log(f"[RECOVERY] Full page reload warning: {first_line}")
+                await self._sleep(0.8)
+                try:
+                    await self.close_popups()
+                except Exception:
+                    pass
+        try:
+            if await globalexam.looks_logged_out(page):
+                if not self.has_globalexam_credentials():
+                    return True
+                if not await self._login_globalexam():
+                    return True
+        except Exception:
+            pass
+        try:
+            await self.dismiss_cookie_popup()
+            await self.close_popups()
+        except Exception:
+            pass
+        return True
+
+    async def _ensure_activity_page_with_retry(self, attempts=ACTIVITY_OPEN_RETRIES):
+        """Open the activity page.  During a batch, never give up on recovery.
+
+        A short recovery budget closes pop-ups and reloads the parcours.  When
+        that budget is used up, the bot does a full page reload (home, then
+        parcours) and keeps trying until the activity opens, the batch is
+        paused or the app quits.  A direct unit call with the batch stopped
+        keeps the short bounded behaviour.
+        """
+        attempts = max(1, int(attempts))
+        keep_going = bool(getattr(self, "running", False))
+        retried = False
+
+        def stopped():
+            if self.shutdown_requested:
+                return True
+            return bool(keep_going and not self.running)
+
+        while not stopped():
+            for attempt in range(1, attempts + 1):
+                if stopped():
+                    return False
+                try:
+                    if await self._ensure_activity_page():
+                        if retried:
+                            self._recovery_key = ""
+                            self._recovery_attempts = 0
+                            self.log(
+                                i18n.t(
+                                    "engine.recovered",
+                                    reason=self._stop_reason_label("activity"),
+                                )
+                            )
+                            self.set_status(
+                                i18n.t("engine.activity_recovered_status")
+                            )
+                        return True
+                except Exception as exc:
+                    first_line = (
+                        str(exc).strip().splitlines()[0][:160]
+                        if str(exc).strip()
+                        else exc.__class__.__name__
+                    )
+                    self.log(f"[RECOVERY] Activity page not ready: {first_line}")
+                if attempt >= attempts:
+                    break
+                retried = True
+                self.log(
+                    i18n.t(
+                        "engine.activity_open_retry",
+                        attempt=attempt,
+                        max=attempts,
+                    )
+                )
+                self.set_status(
+                    i18n.t("engine.recovery_status", attempt=attempt, max=attempts)
+                )
+                self.report_live_action(i18n.t("live.screen.action_waiting_activity"))
+                waited = await self._sleep(
+                    min(RECOVERY_WAIT_MAX_SECONDS, RECOVERY_WAIT_SECONDS * attempt)
+                )
+                if waited is False or self.shutdown_requested:
+                    return False
+                if stopped():
+                    return False
+                try:
+                    await self._recover_activity_page_for_retry()
+                except Exception:
+                    pass
+            if not keep_going:
+                return False
+            if stopped():
+                return False
+            # The recovery budget is used up: full page reload, then continue.
+            retried = True
             self.set_status(
-                i18n.t("engine.recovery_status", attempt=attempt, max=attempts)
+                i18n.t("engine.recovery_status", attempt=attempts, max=attempts)
             )
             self.report_live_action(i18n.t("live.screen.action_waiting_activity"))
             waited = await self._sleep(
-                min(RECOVERY_WAIT_MAX_SECONDS, RECOVERY_WAIT_SECONDS * attempt)
+                min(RECOVERY_WAIT_MAX_SECONDS, RECOVERY_WAIT_SECONDS * attempts)
             )
             if waited is False or self.shutdown_requested:
                 return False
+            if stopped():
+                return False
             try:
-                await self._recover_activity_page_for_retry()
-            except Exception:
-                pass
+                await self._full_page_reload_for_retry()
+            except Exception as exc:
+                first_line = (
+                    str(exc).strip().splitlines()[0][:160]
+                    if str(exc).strip()
+                    else exc.__class__.__name__
+                )
+                self.log(f"[RECOVERY] Full page reload failed: {first_line}")
         return False
 
     async def _recover_page_state(self, reason=""):

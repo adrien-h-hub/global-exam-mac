@@ -1,5 +1,27 @@
 # OrbitAutoPilot release notes
 
+## 3.7.42
+
+### Français
+
+Cette version corrige deux défauts signalés par le testeur Mac : l'alerte Discord d'un nouveau ticket de support n'arrivait pas, et un lot restait bloqué sur « Récupération de la page après un problème (3/5)... » à l'activité 21 sur 25.
+
+- **Alerte Discord des tickets.** Le webhook est bien présent et valide dans l'application (salon et guilde corrects). Le POST vers Discord utilisait `urllib` sans magasin de certificats : dans l'application macOS figée, `urllib` utilise OpenSSL et non le Keychain, donc la connexion TLS échouait, et l'erreur était avalée. L'alerte utilise maintenant le paquet de certificats `certifi` inclus dans l'application (comme Supabase). Le webhook est aussi lu même si la clé Supabase échoue à la validation, et la comparaison des clés ignore la casse. Un webhook Discord est maintenant obligatoire pour construire une version : une version sans webhook ne peut plus passer en silence.
+- **Journal de l'alerte Discord.** Chaque étape écrit une ligne `[DISCORD]` dans le journal : webhook absent, erreur de construction, envoi réussi avec le code HTTP, ou échec avec la raison (`OSError`, `http_error 401`, etc.). Une exception du notifieur est aussi écrite dans le journal au lieu d'être ignorée.
+- **Fin d'activité reconnue.** La page de fin d'activité (« Activité suivante », « Voir mes résultats », « Terminer l'activité », « Fin de l'activité »...) est reconnue comme page de résultat même quand son bouton remplace « Valider ». Le bouton « Activité suivante » est utilisé quand « Retour au parcours » ne quitte pas la page.
+- **Récupération en lot : rechargement complet.** Quand les 5 tentatives de récupération sont épuisées pendant un lot, le bot ne s'arrête plus : il recharge complètement la page (accueil puis parcours), efface le message « Récupération... » et continue jusqu'à la fin du lot. La pause et l'arrêt l'interrompent tout de suite. Le clic « Continuer » / « Reprendre » de l'activité en cours est aussi plus robuste (carte « EN COURS », bouton « Reprendre », lien d'activité).
+- **Fichiers de version prévus.** `Global-Exam-Bot-3.7.42-windows-x64.zip` et `Global-Exam-Bot-3.7.42-macOS.dmg`.
+
+### English
+
+This release fixes two defects reported by the Mac tester: the Discord alert for a new support ticket did not arrive, and a batch stayed stuck on "Recovering the page after a problem (3/5)..." at activity 21 of 25.
+
+- **Discord ticket alert.** The webhook is present and valid in the app (correct channel and guild). The Discord POST used `urllib` with no certificate store: in the frozen macOS app, `urllib` uses OpenSSL, not the Keychain, so the TLS connection failed and the error was swallowed. The alert now uses the `certifi` certificate bundle included in the app (the same one Supabase uses). The webhook is also read even when the Supabase key fails validation, and key matching ignores case. A Discord webhook is now required to build a release: a build without a webhook can no longer ship silently.
+- **Discord alert log.** Each step writes a `[DISCORD]` line in the log: missing webhook, payload error, successful send with the HTTP code, or failure with the reason (`OSError`, `http_error 401`, and so on). An exception from the notifier is also written to the log instead of being ignored.
+- **End-of-activity page detected.** The end-of-activity page ("Activité suivante", "Voir mes résultats", "Terminer l'activité", "Fin de l'activité"...) is detected as a result page even when its button replaces "Valider". The "Activité suivante" button is used when "Retour au parcours" does not leave the page.
+- **Batch recovery: full page reload.** When the 5 recovery attempts are used up during a batch, the bot no longer stops: it does a full page reload (home, then parcours), clears the "Recovering..." status message and continues to the end of the batch. Pause and stop interrupt it at once. The "Continuer" / "Reprendre" click for the current activity is also stronger ("EN COURS" card, "Reprendre" button, activity link).
+- **Planned release files.** `Global-Exam-Bot-3.7.42-windows-x64.zip` and `Global-Exam-Bot-3.7.42-macOS.dmg`.
+
 ## 3.7.41
 
 ### Français

@@ -8,8 +8,11 @@ module is used, and every network or JSON error is caught here.
 
 import json
 import os
+import re
+import ssl
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from . import config
@@ -160,26 +163,59 @@ def build_ticket_payload(
     }
 
 
+WEBHOOK_HOSTS = frozenset(
+    {
+        "discord.com",
+        "discordapp.com",
+        "ptb.discord.com",
+        "canary.discord.com",
+        "ptb.discordapp.com",
+        "canary.discordapp.com",
+    }
+)
+_WEBHOOK_PATH = re.compile(r"^/api(?:/v\d+)?/webhooks/\d+/[^/?#\s]+$", re.IGNORECASE)
+
+
 def _valid_webhook_url(value):
     url = str(value or "").strip()
     if not url:
         return ""
-    low = url.lower()
-    if not low.startswith("https://"):
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
         return ""
-    if "discord.com/api/webhooks/" not in low and "discordapp.com/api/webhooks/" not in low:
+    if parsed.scheme.lower() != "https":
+        return ""
+    if (parsed.hostname or "").lower() not in WEBHOOK_HOSTS:
+        return ""
+    if not _WEBHOOK_PATH.match(parsed.path or ""):
         return ""
     return url
+
+
+def _lookup_webhook(mapping):
+    """Find a webhook URL in a mapping, whatever the key capitalisation."""
+    if not isinstance(mapping, dict):
+        return ""
+    lowered = {}
+    for key, value in mapping.items():
+        if isinstance(key, str):
+            lowered.setdefault(key.strip().lower(), value)
+    for key in WEBHOOK_SECRET_KEYS:
+        url = _valid_webhook_url(mapping.get(key))
+        if not url:
+            url = _valid_webhook_url(lowered.get(key.lower()))
+        if url:
+            return url
+    return ""
 
 
 def load_webhook_url(secrets=None, environ=None, filename="ge_secrets.json"):
     """Resolve the Discord webhook from bundled secrets, with environment fallback."""
     environ = os.environ if environ is None else environ
-    if isinstance(secrets, dict):
-        for key in WEBHOOK_SECRET_KEYS:
-            url = _valid_webhook_url(secrets.get(key))
-            if url:
-                return url
+    url = _lookup_webhook(secrets)
+    if url:
+        return url
     for key in WEBHOOK_ENV_KEYS:
         url = _valid_webhook_url(environ.get(key))
         if url:
@@ -191,14 +227,45 @@ def load_webhook_url(secrets=None, environ=None, filename="ge_secrets.json"):
     except Exception:
         data, error = None, "unavailable"
     if not error and isinstance(data, dict):
-        for key in WEBHOOK_SECRET_KEYS:
-            url = _valid_webhook_url(data.get(key))
+        url = _lookup_webhook(data)
+        if url:
+            return url
+    # The Supabase pair can fail validation (for example during a key
+    # rotation) while the webhook key is still right there in the file.  Read
+    # the bundled file directly so a ticket alert never depends on that check.
+    try:
+        path = config.resolve_resource_path(filename)
+        if path:
+            with open(path, "r", encoding="utf-8") as handle:
+                raw = json.load(handle)
+            url = _lookup_webhook(raw)
             if url:
                 return url
+    except Exception:
+        pass
     return ""
 
 
-def send_payload(url, payload, timeout=DEFAULT_TIMEOUT, opener=None):
+def build_ssl_context():
+    """TLS context with the bundled certifi CA file, else Python's default.
+
+    A frozen macOS app has no system CA bundle for ``urllib`` (it uses
+    OpenSSL, not the Keychain), so a POST to Discord failed silently with
+    CERTIFICATE_VERIFY_FAILED while Supabase worked through httpx/certifi.
+    """
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        pass
+    try:
+        return ssl.create_default_context()
+    except Exception:
+        return None
+
+
+def send_payload(url, payload, timeout=DEFAULT_TIMEOUT, opener=None, context=None):
     """POST one JSON payload.  Returns a small result dict, never raises."""
     webhook = _valid_webhook_url(url)
     if not webhook:
@@ -213,10 +280,23 @@ def send_payload(url, payload, timeout=DEFAULT_TIMEOUT, opener=None):
         },
         method="POST",
     )
-    opener = opener or urllib.request.urlopen
     response = None
+    wait = float(timeout or DEFAULT_TIMEOUT)
     try:
-        response = opener(request, timeout=float(timeout or DEFAULT_TIMEOUT))
+        if opener is None:
+            active_context = context if context is not None else build_ssl_context()
+            try:
+                if active_context is not None:
+                    response = urllib.request.urlopen(
+                        request, timeout=wait, context=active_context
+                    )
+                else:
+                    response = urllib.request.urlopen(request, timeout=wait)
+            except TypeError:
+                # A test double or a minimal opener may not accept context.
+                response = urllib.request.urlopen(request, timeout=wait)
+        else:
+            response = opener(request, timeout=wait)
         status = getattr(response, "status", None)
         if status is None and hasattr(response, "getcode"):
             status = response.getcode()
@@ -267,9 +347,16 @@ def notify_ticket_saved(
         url = _valid_webhook_url(webhook_url) or load_webhook_url(
             secrets=secrets, environ=environ
         )
-    except Exception:
-        url = ""
+    except Exception as exc:
+        config.emit(
+            f"[DISCORD] Ticket alert skipped: webhook lookup failed ({exc.__class__.__name__})."
+        )
+        return False
     if not url:
+        config.emit(
+            f"[DISCORD] Ticket alert skipped for ticket #{ticket_number}: "
+            "no valid Discord webhook configured."
+        )
         return False
     try:
         ping_user_id = load_ping_user_id(secrets=secrets, environ=environ)
@@ -283,26 +370,45 @@ def notify_ticket_saved(
             report=report,
             diagnostic_log=diagnostic_log,
         )
-    except Exception:
+    except Exception as exc:
+        config.emit(
+            f"[DISCORD] Ticket alert skipped for ticket #{ticket_number}: "
+            f"payload error ({exc.__class__.__name__})."
+        )
         return False
 
     def deliver():
         try:
             result = send_payload(url, payload, timeout=timeout, opener=opener)
-            if not result.get("ok"):
+            if result.get("ok"):
                 config.emit(
-                    "[DISCORD] Ticket alert not delivered: "
-                    + str(result.get("error") or result.get("status") or "unknown")
+                    f"[DISCORD] Ticket alert sent for ticket #{ticket_number} "
+                    f"(HTTP {result.get('status')})."
+                )
+            else:
+                reason = result.get("error") or "unknown"
+                if result.get("status"):
+                    reason = f"{reason} {result.get('status')}"
+                config.emit(
+                    f"[DISCORD] Ticket alert not delivered for ticket "
+                    f"#{ticket_number}: {reason}"
                 )
             return result
         except Exception as exc:  # a notification must never crash a worker
-            config.emit(f"[DISCORD] Ticket alert failed: {exc.__class__.__name__}")
+            config.emit(
+                f"[DISCORD] Ticket alert failed for ticket #{ticket_number}: "
+                f"{exc.__class__.__name__}"
+            )
             return {"ok": False, "error": "exception"}
 
     if background:
         try:
             threading.Thread(target=deliver, daemon=True).start()
-        except Exception:
+        except Exception as exc:
+            config.emit(
+                f"[DISCORD] Ticket alert failed for ticket #{ticket_number}: "
+                f"thread error ({exc.__class__.__name__})."
+            )
             return False
         return True
     try:

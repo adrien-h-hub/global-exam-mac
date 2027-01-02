@@ -125,6 +125,24 @@ RESULT_RETURN_LABELS = (
     "Back to course",
     "Back to path",
 )
+# End-of-activity page: the last "Valider" becomes one of these buttons (or
+# the end-of-activity page shows them next to "Retour au parcours").
+RESULT_END_LABELS = (
+    "Activité suivante",
+    "Prochaine activité",
+    "Exercice suivant",
+    "Questionnaire suivant",
+    "Terminer l'activité",
+    "Fin de l'activité",
+    "Voir mes résultats",
+    "Voir les résultats",
+    "Mes résultats",
+    "Next activity",
+    "Next exercise",
+    "Finish activity",
+    "See my results",
+    "View results",
+)
 # These generic close controls also match the activity page's own X button.
 # They are only safe inside a real pop-up/dialog container on activity pages.
 POPUP_GENERIC_CLOSE_SELECTORS = (
@@ -585,20 +603,39 @@ _CLICK_CURRENT_CONTINUE_SCRIPT = r"""
         return rect.width >= 8 && rect.height >= 8
             && style.display !== 'none' && style.visibility !== 'hidden';
     };
+    const labelOf = (el) => norm(el.innerText || el.textContent || el.getAttribute('aria-label') || '');
+    const isContinue = (el) => {
+        const text = labelOf(el);
+        return text === 'continuer' || text === 'reprendre'
+            || text === 'continue' || text === 'resume'
+            || text.startsWith('continuer ') || text.startsWith('reprendre ');
+    };
+    const isActivityLink = (el) => {
+        const href = String(el.getAttribute('href') || el.getAttribute('data-href') || '');
+        return href.includes('/activity/');
+    };
+    const inCurrentCard = (button) => {
+        let parent = button.parentElement;
+        for (let depth = 0; depth < 8 && parent; depth += 1, parent = parent.parentElement) {
+            const text = norm(parent.innerText || parent.textContent || '');
+            if (text.includes('en cours') || text.includes('in progress')) return true;
+        }
+        return false;
+    };
+    const click = (button, label) => {
+        button.scrollIntoView({ block: 'center', inline: 'center' });
+        button.click();
+        return { clicked: true, text: label };
+    };
     const buttons = Array.from(document.querySelectorAll('button, a, [role="button"]'))
         .filter((el) => visible(el) && !el.disabled);
-    for (const button of buttons) {
-        if (norm(button.innerText || button.textContent || '') !== 'continuer') continue;
-        let parent = button.parentElement;
-        for (let depth = 0; depth < 5 && parent; depth += 1, parent = parent.parentElement) {
-            const text = norm(parent.innerText || parent.textContent || '');
-            if (text.includes('en cours')) {
-                button.scrollIntoView({ block: 'center', inline: 'center' });
-                button.click();
-                return { clicked: true, text: 'Continuer' };
-            }
-        }
-    }
+    const candidates = buttons.filter((el) => isContinue(el) || isActivityLink(el));
+    const current = candidates.find((el) => inCurrentCard(el));
+    if (current) return click(current, labelOf(current) || 'Continuer');
+    const link = candidates.find((el) => isActivityLink(el) && isContinue(el));
+    if (link) return click(link, labelOf(link) || 'Continuer');
+    const fallback = candidates.find((el) => isContinue(el));
+    if (fallback) return click(fallback, labelOf(fallback) || 'Continuer');
     return { clicked: false };
 }
 """
@@ -620,15 +657,19 @@ _CLICK_MODULE_HEADER_SCRIPT = r"""
     };
     const wantedTitle = norm(moduleTitle);
     const number = parseInt(moduleNumber, 10);
-    const headers = Array.from(document.querySelectorAll('button'))
-        .filter((el) => visible(el) && /^module\s+\d+/i.test(norm(el.innerText || el.textContent || '')));
+    const headerWords = 'module|partie|part|unité|unite|séquence|sequence|chapitre|chapter|section|thème|theme';
+    const headerStart = new RegExp('^(?:' + headerWords + ')[ ]*[0-9]+', 'i');
+    const headerText = (el) => norm(el.innerText || el.textContent || el.getAttribute('aria-label') || '');
+    const headers = Array.from(document.querySelectorAll('button, [role="button"]'))
+        .filter((el) => visible(el) && headerStart.test(headerText(el)));
     let target = null;
     if (Number.isFinite(number) && number > 0) {
-        const pattern = new RegExp('^module\\s+' + number + '\\b', 'i');
-        target = headers.find((el) => pattern.test(norm(el.innerText || el.textContent || ''))) || null;
+        const pattern = new RegExp('^(?:' + headerWords + ')[ ]*' + number + '($|[^0-9])', 'i');
+        target = headers.find((el) => pattern.test(headerText(el))) || null;
     }
     if (!target && wantedTitle) {
-        target = headers.find((el) => norm(el.innerText || el.textContent || '').includes(wantedTitle)) || null;
+        target = headers.find((el) => headerText(el).includes(wantedTitle))
+            || headers.find((el) => norm(el.getAttribute('aria-expanded')) === 'true') || null;
     }
     if (!target) return { clicked: false, reason: 'module-header-not-found' };
     const label = norm(target.innerText || target.textContent || '');
@@ -719,29 +760,42 @@ _RESULT_PAGE_TEXT_SCRIPT = r"""
         .toLowerCase();
     const body = norm(document.body ? (document.body.innerText || document.body.textContent) : '');
     const bravo = /bravo pour ce (resultat|score)/.test(body);
+    // End-of-activity page text, or the last question whose footer button
+    // turned into "Activité suivante" / "Voir mes résultats".
+    const finished = /(activite (bien )?terminee|fin de l'activite|resultats? de l'activite|activity (is )?(completed|finished)|quiz (is )?completed)/.test(body);
     const back = body.includes('retour au parcours')
         || body.includes('back to course')
         || body.includes('back to path');
+    const endPattern = /^(activites? suivantes?|prochaines? activites?|exercices? suivants?|questionnaires? suivants?|terminer l'activite|fin de l'activite|voir (mes |les )?resultats?|mes resultats|passer a la suite|next activit(y|ies)|next exercise|finish (the )?activity|see (my )?results|view results)($|[^a-z])/;
     const answerControls = Array.from(document.querySelectorAll(
         'input[type="radio"], input[type="checkbox"], textarea, select'
     )).some((el) => {
         const rect = el.getBoundingClientRect();
         return !el.disabled && rect.width >= 4 && rect.height >= 4;
     });
-    const activeControl = Array.from(document.querySelectorAll(
+    const controls = Array.from(document.querySelectorAll(
         'button, [role="button"], input[type="submit"], input[type="button"]'
-    )).some((el) => {
+    )).filter((el) => {
         if (el.disabled) return false;
         const rect = el.getBoundingClientRect();
-        if (rect.width < 8 || rect.height < 8) return false;
-        const text = norm(el.innerText || el.value || el.getAttribute('aria-label') || '');
-        return /^(valider|verifier|validate|submit|suivant|suiv\\.|next|continuer|terminer|finish)\b/.test(text);
+        return rect.width >= 8 && rect.height >= 8;
+    });
+    const controlText = (el) => norm(el.innerText || el.value || el.getAttribute('aria-label') || '');
+    const endControl = controls.some((el) => endPattern.test(controlText(el)));
+    // Only the controls that submit or finish an answer block a result page.
+    // "Suivant" / "Continuer" / end-of-activity CTAs do not.
+    const activeControl = controls.some((el) => {
+        const text = controlText(el);
+        if (endPattern.test(text)) return false;
+        return /^(valider|verifier|validate|submit|terminer|finish)($|[^a-z])/.test(text);
     });
     return {
         bravo: bravo,
+        finished: finished,
         back: back,
         answer_controls: answerControls,
         active_control: activeControl,
+        end_control: endControl,
     };
 }
 """
@@ -751,13 +805,15 @@ def result_signature_is_result(info):
     """True when the page text signature shows the end-of-activity result page."""
     if not isinstance(info, dict):
         return False
-    if info.get("bravo"):
+    if info.get("bravo") or info.get("finished"):
         return True
-    return bool(
-        info.get("back")
-        and not info.get("answer_controls")
-        and not info.get("active_control")
-    )
+    if not info.get("back"):
+        return False
+    if info.get("answer_controls"):
+        return False
+    if info.get("end_control"):
+        return True
+    return not info.get("active_control")
 
 
 async def page_shows_result(page):
@@ -1564,6 +1620,32 @@ async def _open_levels_page(page, *, log=None, sleep=asyncio.sleep, timeout=15.0
                 page, is_levels_page, min(5.0, max(1.0, float(timeout))), sleep=sleep
             )
             await close_popups(page, log=log, sleep=sleep)
+        # End-of-activity page: the footer CTA is "Activité suivante" (or
+        # "Voir mes résultats", "Terminer l'activité"...).  Use it when the
+        # "Retour au parcours" link did not leave the page.
+        if not is_levels_page(getattr(page, "url", "")) and await page_shows_result(page):
+            clicked_next = await _click_control(
+                page, (), RESULT_END_LABELS, log=log
+            )
+            if clicked_next:
+                if log:
+                    log("[GLOBALEXAM] Result page 'next activity' button clicked.")
+                await _sleep(sleep, 1.0)
+                try:
+                    await _maybe_await(page.wait_for_load_state("domcontentloaded", timeout=10000))
+                except Exception:
+                    pass
+                await _wait_for_url(
+                    page,
+                    lambda url: is_levels_page(url) or is_activity_page(url),
+                    min(5.0, max(1.0, float(timeout))),
+                    sleep=sleep,
+                )
+                await close_popups(page, log=log, sleep=sleep)
+    if is_activity_page(getattr(page, "url", "")) and not await page_shows_result(page):
+        # The end-of-activity button opened the next activity directly.
+        await close_popups(page, log=log, sleep=sleep)
+        return False
     if not is_levels_page(getattr(page, "url", "")) and is_globalexam_url(nav_before) and not is_login_url(nav_before):
         clicked_link = await _click_control(
             page, HOME_CONTINUE_SELECTORS, HOME_CONTINUE_LABELS, log=log
@@ -1819,6 +1901,13 @@ async def open_activity(
         log("[GLOBALEXAM] Opening the active parcours...")
     await _open_levels_page(page, log=log, sleep=sleep, timeout=timeout)
     await _close_popups_until_clear(page, log=log, sleep=sleep, rounds=2)
+    if is_activity_page(getattr(page, "url", "")) and not await page_shows_result(page):
+        # The end-of-activity CTA ("Activité suivante") opened an activity directly.
+        await _sleep(sleep, 0.4)
+        await close_popups(page, log=log, sleep=sleep)
+        if log:
+            log("[GLOBALEXAM] Activity page opened from the result page button.")
+        return True
 
     # Read the fresh parcours JSON to pick the next not-DONE activity.
     deadline = time.monotonic() + max(1.0, min(10.0, float(timeout)))
@@ -1953,6 +2042,18 @@ async def open_activity(
         await close_popups(page, log=log, sleep=sleep)
         if log:
             log("[GLOBALEXAM] Activity page opened.")
+        return True
+    clicked_again = await _click_control(
+        page,
+        (),
+        ("Continuer", "Reprendre", "Continuer l'activité", "Reprendre l'activité"),
+        log=log,
+    )
+    if clicked_again and await _wait_for_url(page, is_activity_page, min(8.0, max(1.0, float(timeout))), sleep=sleep):
+        await _sleep(sleep, 0.4)
+        await close_popups(page, log=log, sleep=sleep)
+        if log:
+            log("[GLOBALEXAM] Activity page opened with the 'Continuer' button.")
         return True
     if log:
         log("[GLOBALEXAM] The activity page did not open in time.")

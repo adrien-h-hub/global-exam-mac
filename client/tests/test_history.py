@@ -1,5 +1,6 @@
 import csv
 import io
+from datetime import datetime, timezone
 import json
 import os
 import stat
@@ -101,6 +102,7 @@ def test_record_batch_keeps_newest_first_and_permissions(tmp_path):
 
 def test_record_batch_caps_the_history(tmp_path):
     path = tmp_path / "history.json"
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     for index in range(history.MAX_RECORDS + 5):
         assert history.record_batch(
             str(path),
@@ -108,7 +110,7 @@ def test_record_batch_caps_the_history(tmp_path):
             5,
             15,
             85,
-            finished_at=f"2026-01-01T00:{index % 60:02d}:{index % 60:02d}Z",
+            finished_at=f"{today}T00:{index % 60:02d}:{index % 60:02d}Z",
         )
     assert len(history.load_history(str(path))) == history.MAX_RECORDS
 

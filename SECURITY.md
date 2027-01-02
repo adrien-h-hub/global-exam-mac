@@ -1,6 +1,6 @@
 # OrbitAutoPilot security and data note
 
-Last updated: 2026-12-31 · Current release: 3.7.41
+Last updated: 2027-01-02 · Current release: 3.7.42
 
 OrbitAutoPilot (published as **Global Exam Bot**) is a desktop application for
 macOS 11 or newer (Universal2) and Windows 10 or newer (x64). This document
@@ -160,7 +160,8 @@ confirmation.
   git-ignored and is never committed.
 - The GitHub Actions secret `GE_SECRETS_JSON` holds the same URL and publishable
   key only; `DISCORD_WEBHOOK_URL` (or the same key inside `GE_SECRETS_JSON`) is
-  added to the bundled `ge_secrets.json` for support ticket alerts. The database
+  required and added to the bundled `ge_secrets.json` for support ticket alerts;
+  the build fails without it. The database
   password, service-role key and JWT signing keys stay server-side and are
   never put in the client, a build artifact, a Gist or Git.
 - The SQL migrations in `supabase/migrations/` define the licence tables, RPCs
@@ -169,7 +170,7 @@ confirmation.
 - The distributed macOS and Windows builds are unsigned unless the signing
   secrets are configured. The updater relies on HTTPS and the manifest SHA-256
   digest, and reports `signed` and `notarized` from the manifest.
-- Supported installs are 3.6.0 and newer. The current release is 3.7.41, which
+- Supported installs are 3.6.0 and newer. The current release is 3.7.42, which
   gives the Mac app the same self-update path as Windows: it reads the GitHub
   release manifest, offers the same "Update now" / "Later" popup, installs
   itself in `/Applications` when opened from a DMG or Downloads folder, and the

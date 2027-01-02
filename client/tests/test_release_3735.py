@@ -20,7 +20,7 @@ import types
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-from client.orbit import engine, globalexam, state
+from client.orbit import engine, globalexam, i18n, state
 from client.tests.test_engine_recovery import make_controller
 
 ACTIVITY_101_URL = "https://general.global-exam.com/activity/101/content/1"
@@ -405,17 +405,24 @@ def test_resume_on_counted_result_does_not_reopen_the_same_activity(monkeypatch)
 
 
 def test_same_counted_result_page_never_sticks_on_the_result_page(monkeypatch):
-    """A result page already counted does not block: the bot leaves for the parcours."""
+    """3.7.42: after the retry budget the bot reloads the whole page and continues."""
     site = FakeSite()
     site.result_url_mode = True
     page = EngineSitePage(site)
-    logs = []
-    controller = make_controller(logs=logs)
+    logs, events, statuses = [], [], []
+    controller = make_controller(logs=logs, statuses=statuses, events=events)
     calls = {"open": 0}
 
     monkeypatch.setattr(engine.orbit_state, "load_batch", lambda *a, **k: None)
     monkeypatch.setattr(engine.orbit_state, "save_batch", lambda *a, **k: None)
     _wire_engine(monkeypatch, controller, site, page, target=2)
+
+    def on_event(name, payload):
+        events.append((name, payload))
+        if name == "batch_complete":
+            controller.shutdown_requested = True
+
+    controller.event_callback = on_event
 
     original_open = globalexam.open_activity
 
@@ -433,27 +440,33 @@ def test_same_counted_result_page_never_sticks_on_the_result_page(monkeypatch):
             )
             active_page.url = RESULT_101_URL
             return True
-        return False
-
-    async def stop_now(step, labels=(), tried=None):
-        controller.running = False
-        controller.shutdown_requested = True
+        # The next activity never opens until the full page reload (home -> parcours).
+        if page.gotos.count(globalexam.LEVELS_URL) >= 2:
+            return await original_open(active_page, **kwargs)
         return False
 
     monkeypatch.setattr(globalexam, "open_activity", stuck_open)
-    controller._page_changed_failure = stop_now
 
     _run_engine(monkeypatch, controller)
 
     # The result page was handled once and never answered again.
-    assert site.visited == [101]
-    assert len(site.solve_calls) == 1
-    assert sum("[COMPLETED]" in line for line in logs) == 1
+    assert site.visited == [101, 102]
+    assert len(site.solve_calls) == 2
+    assert sum("[COMPLETED]" in line for line in logs) == 2
     assert not any("did not change after validation" in line for line in logs)
-    # It tried to open the next activity from the parcours, skipping 101,
-    # and retried (same retry budget as a batch start) before pausing.
-    assert calls["open"] == 2 + engine.ACTIVITY_OPEN_RETRIES
-    assert site.opened == [((), ()), (("101",), ("First",))]
+    # It tried the next activity from the parcours, skipping 101, for the
+    # whole retry budget; then it did a full page reload and opened 102.
+    assert calls["open"] == 1 + engine.ACTIVITY_OPEN_RETRIES + 1
+    assert site.opened[0] == ((), ())
+    assert site.opened[1] == (("101",), ("First",))
+    assert site.opened[-1] == (("101",), ("First",))
+    assert page.gotos[-2:] == [globalexam.HOME_URL, globalexam.LEVELS_URL]
+    assert i18n.t("engine.activity_full_reload") in logs
+    assert any(line == i18n.t("engine.activity_recovered_status") for line in statuses)
+    assert statuses[-1] != i18n.t("engine.recovery_status", attempt=5, max=5)
+    complete = [payload for name, payload in events if name == "batch_complete"]
+    assert complete and complete[-1]["completed"] == 2
+    assert controller.running is False
 
 
 def test_legacy_saved_batch_skips_from_the_result_url():
@@ -520,7 +533,7 @@ def test_release_3735_docs_and_wiring():
 
     root = Path(__file__).resolve().parents[2]
     version = (root / "client" / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "3.7.41"
+    assert version == "3.7.42"
     notes = (root / "RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "## 3.7.35" in notes
     section = notes.split("## 3.7.35", 1)[1].split("\n## ", 1)[0]
@@ -530,10 +543,10 @@ def test_release_3735_docs_and_wiring():
     assert "Global-Exam-Bot-3.7.35-macOS.dmg" in section
     assert "3.7.34" in section
     security = (root / "SECURITY.md").read_text(encoding="utf-8")
-    assert "Current release: 3.7.41" in security
+    assert "Current release: 3.7.42" in security
     for name in ("README.md", "README.fr.md", "CONTRACTS.md", "requirements.txt"):
         text = (root / name).read_text(encoding="utf-8")
-        assert "3.7.41" in text
+        assert "3.7.42" in text
         assert "3.7.20" not in text
     migrations = list((root / "supabase" / "migrations").glob("*.sql"))
     assert not any("3735" in item.name for item in migrations)

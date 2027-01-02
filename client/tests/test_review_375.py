@@ -2,6 +2,7 @@
 
 import re
 import time
+from datetime import datetime, timezone
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -256,14 +257,15 @@ def test_11_dashboard_geometry_uses_design_constants_and_clamps_remembered():
 
 def test_12_history_keeps_the_completed_row_after_stop_resume_complete(tmp_path):
     path = tmp_path / "history.jsonl"
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     history.record_batch(
-        str(path), 5, 1, 15, 85, status="stopped", batch_id="same", finished_at="2026-01-01T10:00:00Z"
+        str(path), 5, 1, 15, 85, status="stopped", batch_id="same", finished_at=f"{today}T10:00:00Z"
     )
     history.record_batch(
-        str(path), 5, 2, 15, 85, status="stopped", batch_id="same", finished_at="2026-01-01T10:10:00Z"
+        str(path), 5, 2, 15, 85, status="stopped", batch_id="same", finished_at=f"{today}T10:10:00Z"
     )
     history.record_batch(
-        str(path), 5, 5, 15, 85, status="completed", batch_id="same", finished_at="2026-01-01T10:20:00Z"
+        str(path), 5, 5, 15, 85, status="completed", batch_id="same", finished_at=f"{today}T10:20:00Z"
     )
     entries = history.load_entries(str(path))
     assert len(entries) == 1
